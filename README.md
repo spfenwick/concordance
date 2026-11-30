@@ -60,11 +60,6 @@ concordance-web/tests/smoke.sh    # the web image (see concordance-web/README.md
 
 Releases: see [RELEASING.md](RELEASING.md).
 
-Concordance moved here from
-[spfenwick/koreader-stuff](https://github.com/spfenwick/koreader-stuff),
-with its history; releases up to then, and Concordance web images tagged
-`web-X.Y.Z` and `concordance-X.Y.Z`, are from there.
-
 ## License
 
 AGPL-3.0, the same as KOReader.
