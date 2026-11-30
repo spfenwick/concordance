@@ -17,11 +17,15 @@ local DIR = TMP .. "/devices/dev1"
 S.mkdirp(DIR)
 
 local LUA = os.getenv("LUA") or "luajit"
+-- The exit status comes from the shell: LuaJIT's close() on a popen
+-- handle doesn't give it (without its Lua 5.2 compatibility).
 local function dump(args)
-    local p = io.popen(LUA .. " tools/concordance-dump.lua " .. args .. " 2>&1")
+    local p = io.popen(LUA .. " tools/concordance-dump.lua " .. args .. " 2>&1; echo \"exit=$?\"")
     local out = p:read("*a")
-    local ok = p:close()
-    return out, ok
+    p:close()
+    local status = tonumber(out:match("exit=(%d+)\n?$"))
+    out = out:gsub("exit=%d+\n?$", "")
+    return out, status == 0
 end
 local function lines(out)
     local t = {}

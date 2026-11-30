@@ -70,20 +70,12 @@ else
     echo "smoke: $moby doesn't list its two files" >&2
     fail=1
 fi
-# The app's version at the bottom of every page.
-web_version=$(sed -n 's/^VERSION = "\([0-9][0-9.]*\)".*/\1/p' "$(dirname "$0")/../app/version.py")
-if curl -sf "$base/" | grep -q "Concordance web $web_version[ <]"; then
-    echo "200 version $web_version shown"
+# The version at the bottom of every page: the Concordance release's.
+version=$(sed -n 's/^ *version = "\([0-9][0-9.]*\)".*/\1/p' "$(dirname "$0")/../../concordance.koplugin/_meta.lua")
+if curl -sf "$base/" | grep -q "Concordance web $version<"; then
+    echo "200 version $version shown"
 else
-    echo "smoke: version $web_version not shown at the bottom of the page" >&2
-    fail=1
-fi
-# The version of the plugin code the image runs, beside it.
-plugin_version=$(sed -n 's/^ *version = "\([0-9][0-9.]*\)".*/\1/p' "$(dirname "$0")/../../concordance.koplugin/_meta.lua")
-if curl -sf "$base/" | grep -q "Concordance $plugin_version<"; then
-    echo "200 Concordance version $plugin_version shown"
-else
-    echo "smoke: Concordance version $plugin_version not shown at the bottom of the page" >&2
+    echo "smoke: version $version not shown at the bottom of the page" >&2
     fail=1
 fi
 # Plugin versions on the status page, the Pixel's Concordance marked as behind.
