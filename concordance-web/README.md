@@ -64,9 +64,9 @@ docker run -d --name concordance-web -p 8080:8080 -e TZ=Pacific/Auckland \
   ghcr.io/spfenwick/concordance-web:latest
 ```
 
-Image tags: `latest` (newest build from main), `web-X.Y.Z` (this app's version,
-shown at the bottom of every page), `concordance-X.Y.Z` (built with that
-Concordance version's code), `sha-<commit>`.
+Image tags: `latest` (the newest release), `X.Y.Z` (released with Concordance
+X.Y.Z, and built with its code; the version shown at the bottom of every
+page), `sha-<commit>` (every release).
 
 | Setting | Default | |
 |---|---|---|
@@ -118,11 +118,11 @@ KOReader (custom metadata) come first.
 
 ## Publishing the image
 
-`.github/workflows/web-image.yml` builds the image on every push to main
-that changes `concordance-web/` or the plugin's modules, tests it
-(`tests/smoke.sh`: sample data, every page), then pushes it for amd64 and
-arm64. Pull requests are built and tested but not pushed. To publish without
-a change, run it from Actions → "Concordance web image" → Run workflow.
+The image is released with the plugin (`.github/workflows/release.yml`; see
+[RELEASING.md](../RELEASING.md)): each Concordance release builds it, tests
+it (`tests/smoke.sh`: sample data, every page) and pushes it for amd64 and
+arm64, tagged with the release's version. `.github/workflows/ci.yml` builds
+and tests it on every push and pull request without pushing it.
 
 Test a local build the same way: `docker build -f concordance-web/Dockerfile -t
 concordance-web .` from the repository root, then `concordance-web/tests/smoke.sh`.

@@ -1,6 +1,5 @@
--- Tests the updater the plugins share (shared/updatecore.lua): that every
--- plugin's copy matches it, versions, zip paths, release information, and
--- the check flow with the network faked. KOReader's modules are stubbed.
+-- Tests the plugin's updater (concordance.koplugin/concordance/updatecore.lua):
+-- versions, zip paths, release information, and the check flow with the network faked. KOReader's modules are stubbed.
 
 local failures, count = 0, 0
 local function check(cond, msg)
@@ -19,23 +18,12 @@ local function read(path)
     return d
 end
 
--- Copies ----------------------------------------------------------------------
-
-local canonical = read("shared/updatecore.lua")
-for _, copy in ipairs({
-    "knuthplass.koplugin/knuthplass_updatecore.lua",
-    "concordance.koplugin/concordance/updatecore.lua",
-    "athenaeum.koplugin/athenaeum/updatecore.lua",
-}) do
-    check(read(copy) == canonical, copy .. " differs from shared/updatecore.lua (run scripts/sync-updatecore.sh)")
-end
-
--- Every plugin has a release version.
+-- The plugin has a release version.
 local function stub(name, value) package.loaded[name] = value end
 stub("gettext", setmetatable({}, { __call = function(_, s) return s end }))
-for _, name in ipairs({ "knuthplass", "concordance", "athenaeum" }) do
-    local meta = dofile(name .. ".koplugin/_meta.lua")
-    check(type(meta.version) == "string" and meta.version:match("^%d+%.%d+%.%d+$"), name .. " _meta.lua version")
+do
+    local meta = dofile("concordance.koplugin/_meta.lua")
+    check(type(meta.version) == "string" and meta.version:match("^%d+%.%d+%.%d+$"), "_meta.lua version")
 end
 
 -- Stubs -------------------------------------------------------------------------
@@ -69,7 +57,7 @@ G_reader_settings = {
     saveSetting = function(_, k, v) store[k] = v end,
 }
 
-local UpdateCore = dofile("shared/updatecore.lua")
+local UpdateCore = dofile("concordance.koplugin/concordance/updatecore.lua")
 
 -- Versions, paths, release information ------------------------------------------
 

@@ -1,179 +1,144 @@
-# Publishes releases of the plugins for their updater:
+# Releases Concordance: the plugin's zip for its updater, and the
+# Concordance web image, both from the same commit and version.
 #
-# - automatically, when a push to main changes a plugin's version (its
-#   _meta.lua): every plugin whose version has no <plugin>-vX.Y.Z release
-#   yet is released, tagging the commit pushed;
-# - when a <plugin>-vX.Y.Z tag is pushed (e.g. concordance-v1.0.0; the version
-#   must match the plugin's _meta.lua); or
-# - by hand (Actions → Release plugin → Run workflow, on main, choosing the
-#   plugin), which tags the commit with the version in its _meta.lua.
+# Runs:
+# - on a push to main that changes concordance.koplugin/_meta.lua, when its
+#   version has no vX.Y.Z release yet (tagging the commit pushed);
+# - when a vX.Y.Z tag is pushed (it must match _meta.lua's version); or
+# - by hand (Actions → Release → Run workflow, on main), for _meta.lua's
+#   version, when it isn't released yet.
 #
-# The zip and plugin.json go on the versioned release (<plugin>-vX.Y.Z), and
-# plugin.json is also put on the plugin's rolling release, named after the
-# plugin, where its updater (shared/updatecore.lua) finds it:
+# Every push to main runs the tests (ci.yml). A release publishes, once they
+# pass:
+# - release vX.Y.Z with concordance.koplugin.zip and plugin.json (version,
+#   URL, SHA-256);
+# - ghcr.io/<owner>/concordance-web:X.Y.Z, :latest and :sha-<commit>, for
+#   amd64 and arm64 (smoke-tested first);
+# - and last, plugin.json on the rolling release "concordance", where the
+#   updater looks:
+#     https://github.com/<repo>/releases/download/concordance/plugin.json
 #
-#   https://github.com/<repo>/releases/download/<plugin>/plugin.json
-#
-# (A fixed tag per plugin, so the plugins' releases can't hide each other the
-# way they could with "latest". Like "engine", these are prereleases.)
-#
-# Tags made here use the workflow's token, so they don't start this workflow
-# again.
-#
-# Knuth–Plass releases before 0.6 were tagged vX.Y.Z; its rolling release
-# ("knuthplass") is the same, so installed copies keep updating.
-name: Release plugin
+# Tags made here use the workflow's token, so they don't start this
+# workflow again.
+name: Release
 
 on:
   push:
     branches: [main]
-    paths: ["*.koplugin/_meta.lua"]
-    tags: ["*-v*.*.*"]
+    tags: ["v*.*.*"]
   workflow_dispatch:
-    inputs:
-      plugin:
-        description: Plugin to release
-        type: choice
-        options: [knuthplass, concordance, athenaeum]
 
 permissions:
   contents: write
+  packages: write
 
-# One run at a time, so a run sees the releases the previous one made.
 concurrency:
-  group: plugin-release
+  group: release
   cancel-in-progress: false
 
 env:
-  PLUGINS: knuthplass concordance athenaeum
+  PLUGIN: concordance
+  IMAGE: ghcr.io/${{ github.repository_owner }}/concordance-web
 
 jobs:
-  # Which plugins to release: the tag's, the one chosen, or (on a push to
-  # main) every plugin whose version isn't released yet.
+  # The version to release, or none.
   plan:
     runs-on: ubuntu-latest
     outputs:
-      plugins: ${{ steps.plan.outputs.plugins }}
+      version: ${{ steps.plan.outputs.version }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-
       - id: plan
         env:
-          EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
-          INPUT_PLUGIN: ${{ inputs.plugin }}
         run: |
           set -euo pipefail
-          released() {
-            gh release view "$1" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-              || git ls-remote --exit-code --tags origin "refs/tags/$1" >/dev/null
-          }
-          version() {
-            sed -n 's/^ *version = "\([0-9]*\.[0-9]*\.[0-9]*\)",$/\1/p' "$1.koplugin/_meta.lua"
-          }
-          list=""
-          case "$EVENT:$REF" in
-            push:refs/tags/*) list=${REF_NAME%-v*} ;;
-            workflow_dispatch:*) list=$INPUT_PLUGIN ;;
-            push:refs/heads/main)
-              for p in $PLUGINS; do
-                v=$(version "$p")
-                if [ -z "$v" ]; then
-                  echo "::warning::no version in $p.koplugin/_meta.lua"
-                elif released "$p-v$v"; then
-                  echo "$p $v: already released"
-                else
-                  echo "$p $v: new version"
-                  list="$list $p"
-                fi
-              done
-              ;;
-          esac
-          json=$(printf '%s\n' $list | jq -R . | jq -sc 'map(select(. != ""))')
-          echo "Releasing: $json"
-          echo "plugins=$json" >> "$GITHUB_OUTPUT"
-
-  # All plugins' tests, once: they share the updater. (athenaeum's own
-  # tests need a KOReader emulator build, so here its files are only
-  # syntax-checked, by scripts/test.sh; run tests/athenaeum/run_tests.sh
-  # before releasing it.)
-  test:
-    needs: plan
-    if: needs.plan.outputs.plugins != '[]'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y luajit lua-filesystem libsqlite3-0 libzstd1 rclone
-          sh scripts/test.sh
-          sh scripts/test-concordance.sh
-
-  release:
-    needs: [plan, test]
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        plugin: ${{ fromJSON(needs.plan.outputs.plugins) }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check plugin and version
-        env:
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-          REF_NAME: ${{ github.ref_name }}
-          plugin: ${{ matrix.plugin }}
-        run: |
-          set -euo pipefail
-          is_tag=false
-          case "$REF" in refs/tags/*) is_tag=true ;; esac
-          if [ "$is_tag" = false ] && [ "$REF" != "refs/heads/main" ]; then
-            echo "::error::run it on main (not $REF_NAME)"
-            exit 1
-          fi
-          case " $PLUGINS " in
-            *" $plugin "*) ;;
-            *) echo "::error::unknown plugin '$plugin'"; exit 1 ;;
-          esac
-          meta="$plugin.koplugin/_meta.lua"
+          meta="$PLUGIN.koplugin/_meta.lua"
           version=$(sed -n 's/^ *version = "\([0-9]*\.[0-9]*\.[0-9]*\)",$/\1/p' "$meta")
           [ -n "$version" ] || { echo "::error::no version in $meta"; exit 1; }
-          title=$(sed -n 's/^ *fullname = _("\(.*\)"),$/\1/p' "$meta")
-          [ -n "$title" ] || title=$plugin
-          tag="$plugin-v$version"
-          if [ "$is_tag" = true ]; then
-            if [ "$tag" != "$REF_NAME" ]; then
-              echo "::error::tag $REF_NAME does not match $meta version $version"
-              exit 1
-            fi
-          elif gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-              || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            echo "::error::$tag already exists: bump version in $meta first"
-            exit 1
-          fi
-          echo "Releasing $title $version as $tag"
-          {
-            echo "PLUGIN=$plugin"
-            echo "VERSION=$version"
-            echo "TAG=$tag"
-            echo "TITLE=$title"
-          } >> "$GITHUB_ENV"
+          case "$REF" in
+            refs/tags/*)
+              if [ "$REF_NAME" != "v$version" ]; then
+                echo "::error::tag $REF_NAME does not match $meta version $version"
+                exit 1
+              fi
+              ;;
+            refs/heads/main)
+              if gh release view "v$version" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+                  || git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+                echo "v$version is already released: nothing to do"
+                version=""
+              fi
+              ;;
+            *) echo "::error::run it on main (not $REF_NAME)"; exit 1 ;;
+          esac
+          echo "Releasing: ${version:-nothing}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # Every push to main is tested, released or not.
+  test:
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    needs: [plan, test]
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ needs.plan.outputs.version }}
+            type=sha,format=long
+          labels: |
+            org.opencontainers.image.title=Concordance web
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.description=Browse the books, highlights and reading statistics Concordance keeps on a WebDAV server
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: concordance-web/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=web-image
+          cache-to: type=gha,scope=web-image,mode=max
+
+  release:
+    needs: [plan, test, image]
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Package
         run: |
           set -euo pipefail
+          tag="v$VERSION"
           mkdir -p out
           zip -qrX "out/$PLUGIN.koplugin.zip" "$PLUGIN.koplugin"
           sha=$(sha256sum "out/$PLUGIN.koplugin.zip" | cut -d' ' -f1)
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$PLUGIN.koplugin.zip"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$PLUGIN.koplugin.zip"
           jq -n --arg v "$VERSION" --arg file "$PLUGIN.koplugin.zip" --arg url "$url" --arg sha "$sha" \
             '{version: $v, file: $file, url: $url, sha256: $sha}' \
             > out/plugin.json
@@ -183,8 +148,9 @@ jobs:
       - name: Publish
         run: |
           set -euo pipefail
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest=false --target "$GITHUB_SHA" \
-            --title "$TITLE $VERSION" --generate-notes \
+          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Concordance $VERSION" --generate-notes \
+            --notes "Concordance web: \`ghcr.io/$GITHUB_REPOSITORY_OWNER/concordance-web:$VERSION\`" \
             "out/$PLUGIN.koplugin.zip" out/plugin.json
 
       # Last, so the updater only sees plugin.json once the zip is up.
@@ -193,7 +159,7 @@ jobs:
           set -euo pipefail
           if ! gh release view "$PLUGIN" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$PLUGIN" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
-              --target "$GITHUB_SHA" --title "$TITLE updates" \
-              --notes "plugin.json for the plugin's updater; points at the newest $PLUGIN-vX.Y.Z release."
+              --target "$GITHUB_SHA" --title "Concordance updates" \
+              --notes "plugin.json for the plugin's updater; points at the newest vX.Y.Z release."
           fi
           gh release upload "$PLUGIN" -R "$GITHUB_REPOSITORY" --clobber out/plugin.json

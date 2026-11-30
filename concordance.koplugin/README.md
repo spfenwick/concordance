@@ -155,33 +155,22 @@ started from the menu. The code is in `concordance/problems.lua`.
 
 ## Updates
 
-Concordance checks for new versions of itself and of Athenaeum (if it's
-installed and enabled) together, through one connection:
+Concordance updates itself from this repository's releases
+(`concordance/updatecore.lua`). Athenæum checks for its own updates.
 
-- **Check for updates** shows one message listing both plugins: up to date,
-  a new version, or couldn't check. When there's an update, the dialog
-  offers to install it (**Install all** when both have one). Cloud
-  library's own "Check for updates" runs the same check while Concordance is
-  running.
-- **Automatic updates** has a setting for each plugin: off, notify (the
-  default: asks first) or install. Once a day, when KOReader is already
-  online, Concordance checks both. Plugins set to install are installed, and
-  those set to notify are offered in one dialog, which can skip those
-  versions. Athenaeum leaves its automatic check to Concordance (an
-  older Athenaeum keeps its own).
-- After installing, there's one restart prompt naming what was updated,
-  and any that failed.
+- **Check for updates** checks now, and offers to install a new version.
+- **Automatic updates**: off, notify (the default: asks first) or install.
+  Once a day, when KOReader is already online, Concordance checks.
 
-Each plugin keeps its own update settings (Athenaeum's in its own
-settings file). An update is checked (checksum, complete plugin) before
-it replaces the installed one, and takes effect after a restart. Don't
-also copy this plugin between devices with settings sync: it never syncs
-this plugin's folder, as the two would fight over it.
+An update is checked (checksum, complete plugin) before it replaces the
+installed one, and takes effect after a restart. Don't also copy this
+plugin between devices with settings sync: it never syncs this plugin's
+folder, as the two would fight over it.
 
 ## Tests
 
 ```
-scripts/test.sh                    # settings sync (and the other plugins)
+scripts/test.sh                    # settings sync and the updater
 scripts/test-concordance.sh          # statistics and highlights: unit, integration and plugin tests
 scripts/test-concordance.sh unit     # unit tests only
 scripts/test-concordance.sh bench    # 5-year benchmark

@@ -695,9 +695,13 @@ do
     end
     local v = P.pluginVersions()
     check(v and v.concordance == metaVersion("concordance.koplugin/_meta.lua"), "Concordance's version")
-    check(v.athenaeum == metaVersion("athenaeum.koplugin/_meta.lua"), "Athenaeum's version, when installed")
+    local ath = TMP .. "/versions-athenaeum"
+    check(P.pluginVersions(ath).athenaeum == nil, "no Athenaeum version when it isn't installed")
+    S.mkdirp(ath .. "/athenaeum.koplugin")
+    S.writeFile(ath .. "/athenaeum.koplugin/_meta.lua", 'return { name = "athenaeum", version = "0.9.6" }\n')
+    check(P.pluginVersions(ath).athenaeum == "0.9.6", "Athenaeum's version, when installed")
     settings_data.plugins_disabled = { athenaeum = true }
-    check(P.pluginVersions().athenaeum == nil, "no Athenaeum version when it's turned off")
+    check(P.pluginVersions(ath).athenaeum == nil, "no Athenaeum version when it's turned off")
     settings_data.plugins_disabled = nil
 
     -- KOReader's version and ZenOS's.

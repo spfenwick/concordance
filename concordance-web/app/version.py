@@ -1,15 +1,11 @@
-"""Concordance web's own version, shown at the bottom of every page. Raise it
-with each change worth telling apart (the image is also tagged web-X.Y.Z).
-
-CONCORDANCE_VERSION is the version of the plugin code the ingester runs (its
-_meta.lua, copied into the image beside it), shown beside it."""
+"""Concordance web's version, shown at the bottom of every page: the version of
+Concordance it's released with, read from the plugin's _meta.lua (copied into
+the image beside the plugin code the ingester runs). The image is tagged
+with it too."""
 
 import os
 import re
 from pathlib import Path
-
-VERSION = "0.2.8"
-
 
 def _concordance_version() -> str | None:
     lib = os.environ.get("CONCORDANCE_LIB")
@@ -29,3 +25,4 @@ def _concordance_version() -> str | None:
 
 
 CONCORDANCE_VERSION = _concordance_version()
+VERSION = CONCORDANCE_VERSION or "unknown"

@@ -1,11 +1,10 @@
 --[[--
-Updates a plugin from this repository's GitHub releases.
+Updates a plugin from its GitHub releases.
 
-Shared by the plugins in this repository. The canonical copy is
-shared/updatecore.lua; each plugin carries an identical copy under its own
-module name (plugins share package.loaded, so a common name would let one
-plugin's copy stand in for another's). scripts/sync-updatecore.sh copies it,
-and the tests check the copies match.
+Started as the updater shared by the plugins in spfenwick/koreader-stuff;
+each plugin now keeps its own copy, under its own module name (plugins
+share package.loaded, so a common name would let one plugin's copy stand in
+for another's).
 
 Each plugin has a rolling release, named after the plugin (e.g. "statsync"),
 holding plugin.json for its newest version:
@@ -38,7 +37,7 @@ local T = require("ffi/util").template
 
 local UpdateCore = {}
 
-UpdateCore.REPO = "spfenwick/koreader-stuff"
+UpdateCore.REPO = "spfenwick/concordance"
 
 -- Versions ------------------------------------------------------------------
 
