@@ -1,23 +1,34 @@
-# koreader-stuff
+<img src="assets/logos/concordance.svg" width="64" alt="">
 
-KOReader plugins for syncing your reading between devices, browsing an
-online library, and better justified text, plus a web app for the reading
-data.
+# Concordance
 
-| | What it does | Docs |
-| --- | --- | --- |
-| <img src="assets/logos/concordance.svg" width="20" alt=""> **Concordance** (`concordance.koplugin`) | Keeps settings, reading statistics, highlights, bookmarks, book status, collections and history the same on every device, through your own WebDAV (or Dropbox) server | [README](concordance.koplugin/README.md) |
-| **Concordance web** (`concordance-web/`) | A web app that shows what Concordance keeps on the server: books, highlights, reading statistics | [README](concordance-web/README.md) |
-| <img src="assets/logos/athenaeum.svg" width="20" alt=""> **Athenæum** (`athenaeum.koplugin`, formerly Cloud library) | Lists every book in your Calibre-Web Automated library in the file browser, downloaded or not (needs ZenOS) | [User guide](USER_GUIDE.md#athenaeum) |
-| **Knuth–Plass justification** (`knuthplass.koplugin`) | Knuth–Plass paragraph line breaking, with a custom KOReader engine it installs itself | [README](knuthplass.koplugin/README.md) |
+A KOReader plugin that keeps settings, reading statistics, highlights,
+bookmarks, book status, collections and history the same on every device,
+through your own WebDAV (or Dropbox) server, plus **Concordance web**, a web
+app that shows what Concordance keeps on the server: books, highlights,
+reading statistics.
 
-See the [user guide](USER_GUIDE.md) for using Athenæum and Concordance,
-together or on their own.
+| | Docs |
+| --- | --- |
+| **Concordance** (`concordance.koplugin`) | [README](concordance.koplugin/README.md) |
+| **Concordance web** (`concordance-web/`) | [README](concordance-web/README.md) |
+
+See the [user guide](USER_GUIDE.md), which also covers using Concordance
+with [Athenæum](https://github.com/spfenwick/athenaeum).
+
+## Installing the plugin
+
+Download `concordance.koplugin.zip` from
+[Releases](https://github.com/spfenwick/concordance/releases), unzip it
+into KOReader's `plugins/` folder and restart KOReader. After that it
+updates itself: Tools → Concordance → Check for updates, or Automatic
+updates (once a day, asking first by default).
 
 ## Concordance web
 
-The image is `ghcr.io/spfenwick/concordance-web` (amd64 and arm64). Run it
-on the machine that holds Concordance's WebDAV files; it only reads them.
+The image is `ghcr.io/spfenwick/concordance-web` (amd64 and arm64),
+released with the plugin. Run it on the machine that holds Concordance's
+WebDAV files; it only reads them.
 
 ```sh
 docker run -d --name concordance-web -p 8080:8080 -e TZ=Pacific/Auckland \
@@ -32,33 +43,27 @@ password.
 
 | Tag | |
 | --- | --- |
-| `latest` | The newest build from main |
-| `concordance-X.Y.Z` | Built with Concordance X.Y.Z's code |
-| `sha-<commit>` | Every build |
+| `latest` | The newest release |
+| `X.Y.Z` | Released with Concordance X.Y.Z, built with its code |
+| `sha-<commit>` | Each release's commit |
 
 [concordance-web/README.md](concordance-web/README.md) has the full
 settings, a `compose.yaml` and what each page shows.
 
-## Installing the plugins
-
-Download a plugin's zip from [Releases](https://github.com/spfenwick/koreader-stuff/releases),
-unzip it into KOReader's `plugins/` folder and restart KOReader. After that,
-each plugin updates itself: Tools → the plugin → Check for updates, or
-Automatic updates (once a day, asking first by default).
-
-Athenæum and Concordance are moving to their own repositories
-(`spfenwick/athenaeum` and `spfenwick/concordance`); from their next
-versions, each updates itself from there.
-
 ## Development
 
 ```sh
-scripts/test.sh                   # all plugins' quick tests
-scripts/test-concordance.sh       # Concordance's statistics and highlights tests (LuaJIT, rclone)
-tests/athenaeum/run_tests.sh      # Athenæum (needs a KOReader emulator build)
+scripts/test.sh                   # quick tests: syntax, the updater, settings sync
+scripts/test-concordance.sh       # statistics and highlights tests (LuaJIT, rclone)
+concordance-web/tests/smoke.sh    # the web image (see concordance-web/README.md)
 ```
 
 Releases: see [RELEASING.md](RELEASING.md).
+
+Concordance moved here from
+[spfenwick/koreader-stuff](https://github.com/spfenwick/koreader-stuff),
+with its history; releases up to then, and Concordance web images tagged
+`web-X.Y.Z` and `concordance-X.Y.Z`, are from there.
 
 ## License
 
