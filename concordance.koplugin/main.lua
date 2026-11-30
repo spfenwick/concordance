@@ -35,8 +35,8 @@ local Updater = require("concordance/updatecore").new{
     title = _("Concordance"),
     settings_key = "concordance_updates",
     log_prefix = "Concordance:",
+    repo = "spfenwick/concordance",
 }
-local Updates = require("concordance/updates")
 
 local STARTUP_DELAY = 20 -- s: let KOReader settle (and Wi-Fi come up) first
 local CLOSE_DELAY = 2    -- s: after the statistics plugin has written the closed book
@@ -123,8 +123,7 @@ function Concordance:init()
             self.trigger("start")
         end)
     end
-    Updates.register(function() return self:updateEntries() end)
-    Updates.scheduleCheck()
+    Updater.scheduleCheck(self)
     -- Pulled settings put in place quietly; only a failure is reported.
     if startup and not startup.shown then
         startup.shown = true
@@ -976,31 +975,8 @@ Turn off KOReader's "Export annotations on book closing" (in the reader's Bookma
         },
     }
     for _i, item in ipairs(more) do table.insert(items, item) end
-    for _i, item in ipairs(Updates.menuItems()) do table.insert(items, item) end
+    for _i, item in ipairs(Updater.menuItems(self)) do table.insert(items, item) end
     return items
-end
-
---- Athenaeum's running instance and its own updater, when it's
--- installed and enabled (it loaded its updater at start).
-function Concordance:athenaeum()
-    local ui = self.ui or {}
-    local updater = package.loaded["athenaeum/updater"]
-    local plugin = ui.athenaeum
-    if plugin and plugin.path and plugin.version and type(updater) == "table" and updater.check then
-        return plugin, updater
-    end
-end
-
---- The plugins checked together for updates (concordance/updates.lua): this
--- one and Athenaeum, each with its own updater and settings. An Athenaeum
--- from before it handed its automatic check to Concordance keeps it.
-function Concordance:updateEntries()
-    local entries = { { updater = Updater, plugin = self } }
-    local plugin, updater = self:athenaeum()
-    if plugin then
-        table.insert(entries, { updater = updater, plugin = plugin, own_automatic = not updater.defers_to_concordance })
-    end
-    return entries
 end
 
 function Concordance:addToMainMenu(menu_items)

@@ -44,8 +44,11 @@ settings, a `compose.yaml` and what each page shows.
 Download a plugin's zip from [Releases](https://github.com/spfenwick/koreader-stuff/releases),
 unzip it into KOReader's `plugins/` folder and restart KOReader. After that,
 each plugin updates itself: Tools → the plugin → Check for updates, or
-Automatic updates (once a day, asking first by default). Concordance checks
-for Athenæum's updates too.
+Automatic updates (once a day, asking first by default).
+
+Athenæum and Concordance are moving to their own repositories
+(`spfenwick/athenaeum` and `spfenwick/concordance`); from their next
+versions, each updates itself from there.
 
 ## Development
 

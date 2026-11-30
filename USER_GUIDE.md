@@ -78,7 +78,7 @@ Automatic quick syncs can be turned off (**Quick sync automatically**); full syn
 | Mark books not in the catalog | Crossed-out cloud on folder books missing from the catalog (off) |
 | Status | Catalog, folder, book and cover counts, last syncs and any problems |
 | Timings | How long each step took, for tracking down slowness |
-| Check for updates / Automatic updates | Handled together with Concordance when it's installed |
+| Check for updates / Automatic updates | Athenæum's own updates, from its GitHub releases |
 
 If a KOReader or ZenOS update breaks part of Athenæum, it turns that part off and says so; your books and the file browser keep working.
 
@@ -169,7 +169,7 @@ Tools → Concordance, in the file browser and the reader:
 | Status | Server, last syncs and errors, devices seen, books in several versions |
 | Troubleshooting → Rebuild from server | Imports every device's files again; deletes nothing |
 | Troubleshooting → Reset device ID | For a device restored from another's backup |
-| Check for updates / Automatic updates | Updates Concordance and Athenæum together |
+| Check for updates / Automatic updates | Concordance's own updates; Athenæum checks for its own |
 
 Each sync is also a gesture under General ("Concordance: sync statistics and highlights", "Concordance: sync settings", and so on).
 
@@ -198,7 +198,6 @@ With both installed, Athenæum knows what you've read on every device, and a boo
 - **History includes cloud books.** A book you read on another device appears in History under its title even if it isn't downloaded here; tap it to see its details and download it, or long-press it to remove it from History (in ZenOS, also from Home's Recently read). Once downloaded, the entry becomes the file.
 - **Metadata edits sync.** With Concordance syncing (a WebDAV server set up), ZenOS's metadata editor keeps an EPUB's edits in KOReader's custom metadata rather than writing them into the file, so they reach your other devices. On library books they show over the catalog's metadata.
 - **Downloads open where you left off.** A book Athenæum has just downloaded is matched at once, so it opens with its status and highlights from other devices.
-- **One update check.** Concordance checks both plugins in one go and offers to install both; there's one restart prompt afterwards.
 
 ### Book versions
 

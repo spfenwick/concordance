@@ -193,19 +193,6 @@ local function item(...)
 end
 check(item("Check for updates") and item("Automatic updates"), "update items in the menu")
 
--- Updates for both plugins are checked together (concordance/updates.lua,
--- tested in test_concordance_updates.lua): Athenaeum joins when loaded.
-local Updates = require("concordance/updates")
-check(Updates.active() and #plugin:updateEntries() == 1, "no Athenaeum: Concordance only")
-local cl_updater = { check = function() end, defers_to_concordance = true }
-package.loaded["athenaeum/updater"] = cl_updater
-ui.athenaeum = { path = TMP .. "/plugins/athenaeum.koplugin", version = "0.3.0" }
-local entries = plugin:updateEntries()
-check(#entries == 2 and entries[2].updater == cl_updater and entries[2].plugin == ui.athenaeum
-    and not entries[2].own_automatic, "Athenaeum checked with its own updater")
-cl_updater.defers_to_concordance = nil
-check(plugin:updateEntries()[2].own_automatic, "an older Athenaeum keeps its automatic check")
-ui.athenaeum, package.loaded["athenaeum/updater"] = nil, nil
 check(menu.sub_item_table_func()[1].text == "Sync now" and item("Statistics", "Sync now")
     and item("Highlights and books", "Sync now"), "a top-level Sync now and one per kind")
 
