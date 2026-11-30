@@ -39,6 +39,13 @@ Concordance replaced Settings sync (`rclonesync`) and Statistics sync
 then Concordance (`concordance`, versions from 0.1.0 again). No copies under
 the old names are left, so nothing moves from them any more.
 
+Athenæum and Concordance are moving to their own repositories. Their
+updaters already look there (`repo = "spfenwick/athenaeum"` /
+`"spfenwick/concordance"` in each plugin's `UpdateCore.new{}`), so a
+version built from this branch has to be installed on each device by hand,
+and later versions are released from the new repositories. Each plugin
+checks for its own updates; Concordance no longer checks for Athenæum's.
+
 ## The shared updater
 
 `shared/updatecore.lua` is the canonical copy. Each plugin carries an
