@@ -558,7 +558,7 @@ end
 -- The book identity's joined groups (id_groups in the state database, kept
 -- by idstore.lua) say which MD5s are one book. Readings stay under the MD5
 -- they were made with on the server; on this device, the readings of a
--- book's versions gather in one row (see IDENTITY.md, Statistics):
+-- book's versions gather in one row (see docs/IDENTITY.md, Statistics):
 --
 -- - the row they go to: the most recently opened row this device uses for
 --   any of the versions, else (a book only known from other devices) the

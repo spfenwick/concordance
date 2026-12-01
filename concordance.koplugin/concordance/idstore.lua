@@ -36,7 +36,7 @@ local SqlStore = require("concordance/sqlstore")
 local IdStore = {}
 IdStore.__index = IdStore
 
---- Groups with more bodies than this aren't joined (see IDENTITY.md):
+--- Groups with more bodies than this aren't joined (see docs/IDENTITY.md):
 -- files sharing a body signature count once, a file without one as one.
 IdStore.MAX_GROUP = 32
 --- A UUID carried by more files than this joins nothing: some tool's

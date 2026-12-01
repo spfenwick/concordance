@@ -60,7 +60,7 @@ BookFormat.CLOSED_PROPS = { status = true, rating = true, note = true }
 for _, k in ipairs(BookFormat.META_KEYS) do BookFormat.CLOSED_PROPS["meta." .. k] = true end
 
 --- Properties about the book rather than places in it: every version of a
--- book (files sharing a UUID, see IDENTITY.md) shares them. The handmade
+-- book (files sharing a UUID, see docs/IDENTITY.md) shares them. The handmade
 -- TOC and flows hold positions, so they're only shared by versions whose
 -- positions match (see isPositionProp).
 -- Collection memberships are shared too (see isGroupProp), and so is
@@ -78,7 +78,7 @@ BookFormat.COLLECTIONS = "collections"
 -- is recorded under its catalog ID: "uuid:" and the UUID, lowercase. Not
 -- hex, so no MD5 clashes; older versions keep it as one more book. An
 -- identity link names the UUID, so every device joins it to the book's
--- files like any version of the book (see IDENTITY.md, "Cloud books").
+-- files like any version of the book (see docs/IDENTITY.md, "Cloud books").
 BookFormat.UUID_PREFIX = "uuid:"
 
 --- The key for the catalog book with this UUID (normalized, lowercase).
@@ -107,7 +107,7 @@ function BookFormat.isGroupProp(prop)
 end
 
 --- Is this property shared by versions of a book whose positions match
--- (the same body: level 2 in IDENTITY.md)? The handmade TOC and flows.
+-- (the same body: level 2 in docs/IDENTITY.md)? The handmade TOC and flows.
 function BookFormat.isPositionProp(prop)
     local what = type(prop) == "string" and prop:match("^(%a+)%.%a+$")
     return what == "toc" or what == "flows"

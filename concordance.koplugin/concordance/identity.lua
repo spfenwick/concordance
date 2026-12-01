@@ -2,7 +2,7 @@
 What Concordance tells other plugins about books, by book ID (a UUID the
 book's files carry), and what they can tell it. Athenaeum uses it,
 finding it as package.loaded["concordance/identity"] (nothing is shared when
-Concordance isn't installed). See IDENTITY.md, "Athenaeum's side".
+Concordance isn't installed). See docs/IDENTITY.md, "Athenaeum's side".
 
     Identity.available()        true once Concordance has set it up
     Identity.bookState(uuids)   { status, status_at, rating, last_read,

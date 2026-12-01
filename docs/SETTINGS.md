@@ -3,7 +3,7 @@
 Keeps KOReader's settings, chosen plugins and patches, dictionaries, fonts
 and style tweaks the same on several devices, through a Dropbox or WebDAV
 server from Cloud storage. (This was OmniSync, and before that SuperSync and Settings sync.)
-See [README.md](README.md) for installing and the menu.
+See [PLUGIN.md](PLUGIN.md) for installing and the menu.
 
 List what to sync in `settings/concordance/sync.txt` (below). Tools →
 Concordance → Sync Settings → "Sync now" syncs; "Preview changes" shows what a

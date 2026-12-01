@@ -2,7 +2,7 @@
 Book identity records and segment files for Concordance's fourth stream: which
 book files carry which book IDs, so different files of the same book (a
 copy rewritten by Calibre after a metadata or cover edit) can be told
-apart from different books. See IDENTITY.md.
+apart from different books. See docs/IDENTITY.md.
 
 A record is a fact about a file, identified by its partial MD5:
 

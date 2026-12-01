@@ -121,7 +121,7 @@ An optional web app that shows what Concordance keeps on your server. It runs as
 - **Versions**: books known in more than one file, and how they were matched.
 - Covers, descriptions, tags and series can come from your Calibre-Web Automated server.
 
-Start it with `docker compose up -d`, setting `READING_DIR` to your server's `<folder>/Reading`, then open `http://<server>:8080`. Set `WEB_USERNAME` and `WEB_PASSWORD` to require a password. See [concordance-web/README.md](concordance-web/README.md).
+Start it with `docker compose up -d`, setting `READING_DIR` to your server's `<folder>/Reading`, then open `http://<server>:8080`. Set `WEB_USERNAME` and `WEB_PASSWORD` to require a password. See [concordance-web/README.md](../concordance-web/README.md).
 
 ## Using them together
 
@@ -174,4 +174,4 @@ Things to avoid:
 
 Log lines start with `Athenaeum:` or `Concordance:` in KOReader's `crash.log`.
 
-For more detail, see [concordance.koplugin/README.md](concordance.koplugin/README.md), [SETTINGS.md](concordance.koplugin/SETTINGS.md), [STATISTICS.md](concordance.koplugin/STATISTICS.md) and [IDENTITY.md](concordance.koplugin/IDENTITY.md).
+For more detail, see [PLUGIN.md](PLUGIN.md), [SETTINGS.md](SETTINGS.md), [STATISTICS.md](STATISTICS.md) and [IDENTITY.md](IDENTITY.md).

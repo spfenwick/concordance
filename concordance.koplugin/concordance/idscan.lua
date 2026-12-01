@@ -1,7 +1,7 @@
 --[[--
 Reads what identifies a book file: the UUIDs in its package file, and its
 body signature. EPUB only. Runs in the sync's subprocess (a few tenths of a
-second per book on a Kobo; see IDENTITY.md).
+second per book on a Kobo; see docs/IDENTITY.md).
 
 The body signature: for each spine item in order, the element tag sequence
 and the whitespace-collapsed text of its <body>, hashed; the per-item

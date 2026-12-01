@@ -10,10 +10,10 @@ reading statistics.
 
 | | Docs |
 | --- | --- |
-| **Concordance** (`concordance.koplugin`) | [README](concordance.koplugin/README.md) |
+| **Concordance** (`concordance.koplugin`) | [Plugin guide](docs/PLUGIN.md) |
 | **Concordance web** (`concordance-web/`) | [README](concordance-web/README.md) |
 
-See the [user guide](USER_GUIDE.md), which also covers using Concordance
+See the [user guide](docs/USER_GUIDE.md), which also covers using Concordance
 with [Athenæum](https://github.com/spfenwick/athenaeum).
 
 ## Installing the plugin
