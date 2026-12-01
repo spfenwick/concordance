@@ -104,7 +104,7 @@ differently from what is written below:
 ### Phase 3: identity (design changes, bigger)
 
 Done 11 November 2026, with tests; all suites pass. How it was built is in
-`concordance.koplugin/IDENTITY.md` ("Guards, as built now" and the notes on
+`docs/IDENTITY.md` ("Guards, as built now" and the notes on
 withdrawn links). Differences from the steps below:
 
 - **Step 12:** links and unlinks carry a number, so a withdrawn match can

@@ -27,7 +27,7 @@ from pathlib import Path
 
 COLLECTIONS_MD5 = "collections"
 # A catalog book's key: its status or rating set on a device with no file of
-# it (a cloud book in Athenaeum). See the plugin's IDENTITY.md, "Cloud books".
+# it (a cloud book in Athenaeum). See docs/IDENTITY.md, "Cloud books".
 CLOUD_PREFIX = "uuid:"
 META_KEYS = ("title", "authors", "series", "series_index", "keywords", "language", "description")
 GROUP_PROPS = {"status", "rating", "note", "hist"} | {f"meta.{k}" for k in META_KEYS}
@@ -212,7 +212,7 @@ class Edition:
     first_read: int | None = None
     last_read: int | None = None
     progress: float | None = None  # furthest page read / total pages
-    # Book identity: what devices said about this file (IDENTITY.md).
+    # Book identity: what devices said about this file (docs/IDENTITY.md).
     uuids: set = field(default_factory=set)
     sig: str | None = None  # body signature, read from the file itself
     sources: set = field(default_factory=set)  # "file", "sidecar", "link"
@@ -397,7 +397,7 @@ class Book:
 
     @property
     def levels(self) -> list[dict]:
-        """Its files grouped by how they're joined (IDENTITY.md, "Two levels"):
+        """Its files grouped by how they're joined (docs/IDENTITY.md, "Two levels"):
         each set sharing positions, then the rest sharing the book ID, then
         files joined by title. Each: level, texts (letters), editions."""
         out: list[dict] = []

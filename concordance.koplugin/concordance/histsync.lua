@@ -1,10 +1,10 @@
 --[[--
 Reading history sync inside KOReader. Synced with book data, in its stream
-(see bookformat.lua and BOOKDATA.md):
+(see bookformat.lua and docs/BOOKDATA.md):
 
 - When a book was last opened is the book property `hist` (epoch seconds),
   under the book's partial MD5, so it doesn't matter where each device
-  keeps the file. The latest time wins. Versions of a book (IDENTITY.md)
+  keeps the file. The latest time wins. Versions of a book (docs/IDENTITY.md)
   share it.
 - Only openings are synced, never removals: an entry removed here (by
   hand, by KOReader's size limit, or because the file is gone) stays

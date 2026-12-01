@@ -1,11 +1,11 @@
 --[[--
 Collections and favorites sync inside KOReader. Synced with book data, in
-its stream (see bookformat.lua and BOOKDATA.md):
+its stream (see bookformat.lua and docs/BOOKDATA.md):
 
 - A book's membership of a collection is the book property coll.<id>
   (true, or cleared when it's taken out), under the book's partial MD5, so
   it doesn't matter where each device keeps the file. Versions of a book
-  (IDENTITY.md) share it.
+  (docs/IDENTITY.md) share it.
 - Collections are properties of the "collections" record: coll.<id> ->
   { name }, cleared when the collection is removed.
 

@@ -387,7 +387,7 @@ do
     check(not b.store:files()[pb], "deleted book forgotten")
 end
 
--- Versions of a book (IDENTITY.md, level 1) ---------------------------------------------------
+-- Versions of a book (docs/IDENTITY.md, level 1) ---------------------------------------------------
 do
     local a, b = newDev("ver-a"), newDev("ver-b")
     -- A has the file as first downloaded (X); B downloaded it after the

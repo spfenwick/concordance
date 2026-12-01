@@ -10,7 +10,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # KOReader's own files, pinned to the commits the plugin is tested against
-# (concordance.koplugin/DESIGN.md): lua-ljsqlite3, its FFI headers, sha2 (for the
+# (docs/DESIGN.md): lua-ljsqlite3, its FFI headers, sha2 (for the
 # same content hashes devices compute), and the statistics plugin (for its schema).
 ARG KOREADER_BASE_REV=12807cac21c14533fef359ce7b64ed702f88a312
 ARG KOREADER_REV=b166eb52be2e604adf20343d7c426c283307c378

@@ -1,6 +1,6 @@
 --[[--
 Concordance: a one-off timing of the body signature planned in
-concordance.koplugin/IDENTITY.md, on a real device.
+docs/IDENTITY.md, on a real device.
 
 1. Copy this file to koreader/patches/ and restart KOReader.
 2. Ten seconds after start it times up to 30 EPUBs from the home folder
@@ -15,7 +15,7 @@ folder, prints each book's signature, and writes no report.)
 Nothing is written except the report. The real thing would run in a
 subprocess, once per file; the CPU time is the same.
 
-Signature, per IDENTITY.md: for each spine item in order, the element tag
+Signature, per docs/IDENTITY.md: for each spine item in order, the element tag
 sequence and the whitespace-collapsed text of its <body>, hashed. The book
 is read in one pass in storage order (reading out of order makes the
 archiver reopen the file); per-file hashes are combined in spine order.
