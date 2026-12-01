@@ -16,6 +16,12 @@ data side is concordance/book/store.lua.
 - A book whose settings were reset (KOReader's "Reset settings", or a
   missing sidecar) is looked at as if for the first time, so that doesn't
   clear anything on other devices; the merged values are put back instead.
+- Reading progress (percent_finished, for display): read from closed
+  books, and from the open book once its place has changed since it was
+  opened (so opening a book where another device's progress was written
+  doesn't send this device's older place). Written into closed books with a
+  status, never into the open one. ZenOS's "mark unread" (status, progress
+  and place all removed) sends a clear.
 --]]
 
 local BookFormat = require("concordance/book/format")
@@ -207,9 +213,22 @@ function BookSync:readClosed(path, ds)
         end
         values["flows." .. kind] = handmadeValue(flows, enabled, kind)
     end
+    values[BookFormat.PROGRESS] = BookFormat.progressValue(ds:readSetting("percent_finished")) or false
+    local sidecar = DocSettings.findSidecarFile and DocSettings:findSidecarFile(path)
+    local t = sidecar and self:_lfs().attributes(sidecar, "modification")
+    if t then times[BookFormat.PROGRESS] = t end
     -- No status: a new or reset sidecar.
-    local fresh = values.status == false or ds:readSetting("docsettings_reset_done") == true
-    return { md5 = md5, title = props.display_title or props.title, authors = props.authors }, values, times, fresh, ds
+    local reset_marker = ds:readSetting("docsettings_reset_done") == true
+    local fresh = values.status == false or reset_marker
+    local book = { md5 = md5, title = props.display_title or props.title, authors = props.authors }
+    -- ZenOS's "mark unread" removes the status, the progress and the place
+    -- (KOReader's "Reset settings" keeps the place and leaves its marker):
+    -- the progress is then cleared everywhere.
+    if values.status == false and values[BookFormat.PROGRESS] == false and not reset_marker
+            and ds:readSetting("last_xpointer") == nil and ds:readSetting("last_page") == nil then
+        book.clear_ok = { [BookFormat.PROGRESS] = true }
+    end
+    return book, values, times, fresh, ds
 end
 
 --- The sidecar's and custom metadata file's size and time, or nil without a sidecar.
@@ -237,12 +256,46 @@ function BookSync:onReadSettings(ui, config)
         or config:readSetting("docsettings_reset_done") == true }
 end
 
+--- The open book's progress now (as KOReader will save it), rounded, or nil.
+function BookSync:_liveProgress(ui)
+    local footer = ui.view and ui.view.footer
+    local v = footer and footer.percent_finished
+    if v == nil and ui.doc_settings then v = ui.doc_settings:readSetting("percent_finished") end
+    return BookFormat.progressValue(v)
+end
+
+--- The open book's progress, if it's to be recorded: once its place has
+-- changed since it was opened (by reading, or by KOReader's progress sync
+-- moving it). Until then, the sidecar's progress may be one written from
+-- another device while the book shows this device's older place.
+-- Returns the value, or nil and the unchanged value (or nil).
+function BookSync:_openProgress(ui)
+    local base = self.progress_base
+    if not (base and base.ui == ui) then return nil end
+    local live = self:_liveProgress(ui)
+    if live == nil then return nil end
+    if base.value == nil and not base.moved then
+        base.value = live -- KOReader had no place yet when the book was ready
+        return nil, live
+    end
+    if base.moved or live ~= base.value then
+        base.moved = true
+        return live
+    end
+    return nil, live
+end
+
 --- Records the open book's changes. Returns the summary (see
 -- BookStore:observe) and the book, or nil and why.
 function BookSync:observe(ui)
     local book, why = self:bookOf(ui)
     if not book then return nil, why end
     local values, times = self:readOpen(ui, book)
+    local progress, unchanged = self:_openProgress(ui)
+    if progress then
+        values[BookFormat.PROGRESS] = progress
+        times[BookFormat.PROGRESS] = self.deps.now() -- changed while open: now, even on a first look
+    end
     local fresh = self.loaded and self.loaded.ui == ui and self.loaded.fresh
     if fresh and not (values.status == "reading" and self.deps.store:statusCleared(book.md5)) then
         -- KOReader filled in "reading": not the user's. Unless the book was
@@ -254,6 +307,11 @@ function BookSync:observe(ui)
         device = self.deps.getDeviceId(), title = book.title, authors = book.authors, path = book.path,
     }
     if fresh then self.loaded.fresh = false end
+    if unchanged then
+        -- Not moved: what's in the sidecar now is this device's own place,
+        -- not a change; the merged progress goes back in once it's closed.
+        self.deps.store:applied(book.md5, { [BookFormat.PROGRESS] = unchanged })
+    end
     if res.skipped > 0 then self.log.warn("Concordance:", res.skipped, "book properties of", book.path, "can't be synced") end
     return res, book
 end
@@ -457,6 +515,7 @@ function BookSync:_observeClosed(path, sig)
     self.deps.store:observe{
         md5 = book.md5, values = values, times = times, fresh = fresh, now = self.deps.now(),
         device = self.deps.getDeviceId(), title = book.title, authors = book.authors, path = path, sig = sig,
+        clear_ok = book.clear_ok,
     }
     return book, values, ds
 end
@@ -472,20 +531,33 @@ function BookSync:writeClosed(path)
         if BookFormat.CLOSED_PROPS[prop] then closed[prop] = v end
     end
     local ops = store:plan(book.md5, closed)
-    local summary_ops, meta_ops = {}, {}
+    local summary_ops, meta_ops, progress_op = {}, {}, nil
     for _, op in ipairs(ops) do
-        table.insert(BookFormat.metaKey(op.prop) and meta_ops or summary_ops, op)
+        if op.prop == BookFormat.PROGRESS then progress_op = op
+        else table.insert(BookFormat.metaKey(op.prop) and meta_ops or summary_ops, op) end
     end
     local n = 0
-    if #summary_ops > 0 then
-        local summary = ds:readSetting("summary")
-        summary = type(summary) == "table" and summary or {}
-        if applySummary(summary, summary_ops, self.deps.now()) then
-            ds:saveSetting("summary", summary)
-            ds:flush()
-            n = n + #summary_ops
+    local summary = ds:readSetting("summary")
+    summary = type(summary) == "table" and summary or {}
+    local dirty = false
+    if #summary_ops > 0 and applySummary(summary, summary_ops, self.deps.now()) then
+        ds:saveSetting("summary", summary)
+        dirty = true
+        n = n + #summary_ops
+    end
+    if progress_op then
+        if progress_op.value == nil then
+            ds:delSetting("percent_finished")
+            dirty = true
+            n = n + 1
+        elseif BookFormat.STATUSES[summary.status] then
+            -- Not into a book without a status: ZenOS would show it as being read.
+            ds:saveSetting("percent_finished", progress_op.value)
+            dirty = true
+            n = n + 1
         end
     end
+    if dirty then ds:flush() end
     if #meta_ops > 0 and self:_writeMeta(path, ds, meta_ops) then n = n + #meta_ops end
     if n > 0 then
         local BookList = self:_bookList()
@@ -615,6 +687,8 @@ end
 
 --- A book was opened (after KOReader has finished loading it).
 function BookSync:onReaderReady(ui)
+    -- The place it opened at: progress is recorded once that changes.
+    self.progress_base = { ui = ui, value = self:_liveProgress(ui) }
     local ok, err = pcall(function()
         local res, why = self:observe(ui)
         if not res then
@@ -637,6 +711,7 @@ function BookSync:onClose(ui)
         Problems.report("book:close", "Recording a book's status and details on closing failed", err)
     end
     if self.loaded and self.loaded.ui == ui then self.loaded = nil end
+    if self.progress_base and self.progress_base.ui == ui then self.progress_base = nil end
 end
 
 --- Before a sync: the open book's changes.

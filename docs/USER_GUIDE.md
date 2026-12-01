@@ -41,6 +41,7 @@ This relies on two things: each device's clock being roughly right (KOReader set
 | Reading statistics (time per page) | WebDAV | Automatically |
 | Highlights, notes and page bookmarks | WebDAV | Automatically |
 | Book status, rating, review, custom metadata | WebDAV | Automatically |
+| Reading progress (the percentage shown in the file browser) | WebDAV | Automatically |
 | Handmade table of contents, hidden flows | WebDAV | Automatically |
 | Collections, favorites and reading history | WebDAV | Automatically |
 
@@ -91,6 +92,7 @@ Turn off KOReader's "Export annotations on book closing", and leave "Write highl
 - Collections and favorites follow the book, not its folder, so devices can organise files differently. Each device keeps its own sort order.
 - Books read on another device appear in this device's History at the time they were read: after that device has synced (on opening the book if its Wi-Fi is on, otherwise at its next sync) and this one syncs next. The latest book read anywhere is the one KOReader reopens.
 - A device's first sync doesn't overwrite what other devices already have.
+- How far you've read shows in the file browser on every device, without opening the book (only on books that have a status there). It's for display: where a book opens is still up to KOReader's Progress sync. Opening a book doesn't send your older place unless you move. Marking a book unread in ZenOS clears its progress on the other devices. A Wallabag article at 100% on another device is archived as if you'd finished it here.
 
 ### Menu
 
@@ -143,6 +145,7 @@ Editing a book on the server (a new cover, new tags) rewrites its file, so KORea
 | Shared between versions | Same book ID | Same text too |
 | --- | --- | --- |
 | Status, rating, review, custom metadata | Yes | Yes |
+| Reading progress (percentage) | No | Yes |
 | Reading statistics | Yes | Yes |
 | Highlights, bookmarks, handmade table of contents, hidden flows | No | Yes |
 | Reading position (with KOReader's Progress sync on) | No | Yes |

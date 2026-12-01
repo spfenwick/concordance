@@ -14,7 +14,7 @@ BOOKDATA.md; Athenæum's `store.lua`, `library.lua`, `zenos_source.lua` and
 | Your metadata overrides | `custom_metadata.lua` | same | Concordance `meta.<key>` |
 | Dynamic per-book data (status, rating, review, annotations, TOC, collections, history) | Sidecar or KOReader settings file on each device | `book_merged` in `state.sqlite3` holds the combined value | Concordance |
 | Reading statistics | `statistics.sqlite3` on each device | same | Concordance `seg-` files |
-| Progress | kosync server | sidecar | kosync, with Concordance's hook for other versions of a book |
+| Progress | kosync server | sidecar | kosync, with Concordance's hook for other versions of a book; the percentage (display only) also by Concordance (BOOKDATA.md, Reading progress) |
 | Identity (which files are the same book) | Concordance `id-` facts, plus links from Athenæum | `id_groups`, `id_pos` | Concordance |
 
 What works well:

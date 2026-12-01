@@ -6,10 +6,12 @@ Concordance isn't installed). See docs/IDENTITY.md, "Athenaeum's side".
 
     Identity.available()        true once Concordance has set it up
     Identity.bookState(uuids)   { status, status_at, rating, last_read,
-                                last_device } for the book with one of these
-                                UUIDs, from every device's book data, or nil;
-                                status_at is when the status was set (Unix
-                                time, 0 when not known)
+                                last_device, progress } for the book with one
+                                of these UUIDs, from every device's book data,
+                                or nil; status_at is when the status was set
+                                (Unix time, 0 when not known); progress is
+                                the latest reading progress (0 to 1), only
+                                with a status
     Identity.fileAdded(path)    a book file just arrived (a download): read
                                 its identity now, so its versions' book data
                                 and annotations apply when it's first opened
@@ -102,7 +104,7 @@ function Identity.bookState(uuids)
     end
     if not found then return nil end
     local out = { status = found.status, status_at = found.status_at, rating = found.rating,
-                  last_read = found.last_read }
+                  last_read = found.last_read, progress = found.progress }
     if found.last_device then
         if found.last_device == deps.device_id() then
             out.last_device = Identity.THIS_DEVICE
