@@ -114,7 +114,7 @@ local function newDev(name)
     d.store = BookStore.new{ sq3 = S.SQ3, state_path = dir .. "/state.sqlite3", md5 = digest }
     local common = {
         store = d.store, getDeviceId = function() return name end, now = function() return clock end,
-        logger = quiet, enabled = function() return true end,
+        logger = quiet,
         schedule = function(_, fn) table.insert(d.scheduled, fn) end,
         lfs = lfs, realpath = function(p) return p end,
         idle = function() return d.idle end,

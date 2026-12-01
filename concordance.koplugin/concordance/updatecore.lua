@@ -6,11 +6,11 @@ each plugin now keeps its own copy, under its own module name (plugins
 share package.loaded, so a common name would let one plugin's copy stand in
 for another's).
 
-Each plugin has a rolling release, named after the plugin (e.g. "statsync"),
+Each plugin has a rolling release, named after the plugin (e.g. "concordance"),
 holding plugin.json for its newest version:
 
-    { "version": "X.Y.Z", "file": "statsync.koplugin.zip",
-      "url": "https://…/statsync-vX.Y.Z/statsync.koplugin.zip", "sha256": "…" }
+    { "version": "X.Y.Z", "file": "concordance.koplugin.zip",
+      "url": "https://…/concordance-vX.Y.Z/concordance.koplugin.zip", "sha256": "…" }
 
 The update is unpacked next to the plugin (as <name>.koplugin.new, which
 KOReader doesn't load), checked (checksum, complete, advertised version),
@@ -18,12 +18,12 @@ and swapped in by renaming, so a failed download or unpack leaves the
 installed plugin as it was. It takes effect after a restart.
 
     local Updater = require("<plugin>_updatecore").new{
-        name = "statsync",                     -- folder <name>.koplugin, rolling release <name>
-        title = _("Statistics sync"),          -- shown to the user
-        settings_key = "statsync_updates",     -- in settings.reader.lua
+        name = "concordance",                  -- folder <name>.koplugin, rolling release <name>
+        title = _("Concordance"),              -- shown to the user
+        settings_key = "concordance_updates",  -- in settings.reader.lua
         settings = nil,                        -- optional: function() -> a LuaSettings
                                                -- to keep it in instead
-        log_prefix = "StatSync:",
+        log_prefix = "Concordance:",
         after_check = nil,                     -- optional, see check()
     }
     Updater.check(plugin, interactive)         -- plugin.path, plugin.version (from _meta.lua)
@@ -155,7 +155,7 @@ local function removeTree(path)
 end
 
 --- A zip entry's path inside the plugin folder `folder` (e.g.
--- "statsync.koplugin"), or nil if it's outside it or unsafe.
+-- "concordance.koplugin"), or nil if it's outside it or unsafe.
 function UpdateCore.entryPath(path, folder)
     local top, rel = path:match("^([^/]+)/(.*)$")
     if not top or top ~= folder or rel == "" then return nil end

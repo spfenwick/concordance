@@ -11,6 +11,8 @@ Messages are shown only once Problems.enable() has run (KOReader's main
 process, after start), never in a subprocess or in tests.
 --]]
 
+local Util = require("concordance/util")
+
 local Problems = {
     list = {},      -- key -> { text, detail, count, first, last }
     order = {},     -- keys, in the order first reported
@@ -19,10 +21,7 @@ local Problems = {
     scheduled = false,
 }
 
-local function tr(s)
-    local ok, gettext = pcall(require, "gettext")
-    return ok and gettext(s) or s
-end
+local tr = Util.gettext
 
 local function oneLine(s)
     s = tostring(s or "")

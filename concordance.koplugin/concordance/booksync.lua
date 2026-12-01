@@ -29,7 +29,7 @@ BookSync.RETRY_DELAY = 2     -- s between tries while the user is busy
 BookSync.RETRY_TRIES = 90
 
 --- deps: store (BookStore), getDeviceId(), now(), logger, schedule(delay, fn),
--- enabled(), ui_manager, and optionally readerUI(), docsettings, readhistory,
+-- ui_manager, and optionally readerUI(), docsettings, readhistory,
 -- lfs, booklist, event, global_settings (G_reader_settings), incognito()
 -- (ZenOS's incognito mode is on: the open book isn't read or written, nor
 -- closed books written)
@@ -615,7 +615,6 @@ end
 
 --- A book was opened (after KOReader has finished loading it).
 function BookSync:onReaderReady(ui)
-    if not self.deps.enabled() then return end
     local ok, err = pcall(function()
         local res, why = self:observe(ui)
         if not res then
@@ -632,7 +631,6 @@ end
 
 --- The book is closing (KOReader has saved its settings).
 function BookSync:onClose(ui)
-    if not self.deps.enabled() then return end
     local ok, err = pcall(self.observe, self, ui)
     if not ok then
         self.log.warn("Concordance: recording book data on close failed:", err)
@@ -664,7 +662,7 @@ function BookSync:_applyLater(tries)
     self.retrying = true
     self.deps.schedule(BookSync.RETRY_DELAY, function()
         local ui = self:_readerUI()
-        if not (ui and self:bookOf(ui)) or not self.deps.enabled() then
+        if not (ui and self:bookOf(ui)) then
             self.retrying = false
             return
         end

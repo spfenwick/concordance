@@ -94,6 +94,7 @@ local BookFormat = require("concordance/bookformat")
 local IdFormat = require("concordance/idformat")
 local Codec = require("concordance/codec")
 local Pack = require("concordance/pack")
+local Util = require("concordance/util")
 
 local NetJob = {}
 
@@ -119,13 +120,7 @@ function NetJob.validDeviceId(id)
     return type(id) == "string" and #id >= 4 and #id <= 64 and not id:find("[^%w%-_]")
 end
 
-local function fileSize(path)
-    local f = io.open(path, "rb")
-    if not f then return nil end
-    local size = f:seek("end")
-    f:close()
-    return size
-end
+local fileSize = Util.fileSize
 
 NetJob.STREAMS = {
     stats = { name = Codec.segmentName, seq = Codec.segmentSeq, result = "uploaded", err = "upload_error" },

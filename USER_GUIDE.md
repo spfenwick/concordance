@@ -172,6 +172,6 @@ Things to avoid:
 - Reading statistics and history entries you remove on one device stay on the others: to clear statistics everywhere, reset them on every device and remove the server's files by hand. Other deletions (highlights, ratings, reviews, collections, listed settings files) do sync.
 - Notes and reviews are sent as plain text to your server; passwords are never logged.
 
-Log lines start with `Athenaeum:`, `Concordance:` or `StatSync:` in KOReader's `crash.log`.
+Log lines start with `Athenaeum:` or `Concordance:` in KOReader's `crash.log`.
 
 For more detail, see [concordance.koplugin/README.md](concordance.koplugin/README.md), [SETTINGS.md](concordance.koplugin/SETTINGS.md), [STATISTICS.md](concordance.koplugin/STATISTICS.md) and [IDENTITY.md](concordance.koplugin/IDENTITY.md).

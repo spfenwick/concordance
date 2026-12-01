@@ -314,5 +314,5 @@ Details in [IDENTITY.md](IDENTITY.md).
 - **Starting over**: choose another folder on every device. Each device
   then uploads its whole history (including what it got from the others)
   there on its next syncs.
-- **Logs**: messages start with `StatSync:` in KOReader's `crash.log`.
+- **Logs**: messages start with `Concordance:` in KOReader's `crash.log`.
   Passwords are never logged.

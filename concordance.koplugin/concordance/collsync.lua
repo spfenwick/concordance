@@ -39,7 +39,7 @@ local COLLS = BookFormat.COLLECTIONS
 local FAV = BookFormat.FAVORITES
 
 --- deps: store (BookStore), getDeviceId(), now(), logger, schedule(delay, fn),
--- enabled(), and optionally readcollection, docsettings, lfs, partial_md5(path),
+-- and optionally readcollection, docsettings, lfs, partial_md5(path),
 -- realpath(path), idle() (no menu or dialog open), refresh_ui(), random_id()
 function CollSync.new(deps)
     local self = setmetatable({ deps = deps }, CollSync)
@@ -504,10 +504,6 @@ function CollSync:_applyLater(tries)
     if self.retrying and tries == 0 then return end
     self.retrying = true
     self.deps.schedule(CollSync.RETRY_DELAY, function()
-        if not self.deps.enabled() then
-            self.retrying = false
-            return
-        end
         local ok, n, why = pcall(self.apply, self)
         if ok and not n and why == "busy" and tries + 1 < CollSync.RETRY_TRIES then
             return self:_applyLater(tries + 1)
@@ -523,7 +519,7 @@ end
 --- A book was opened (book data has recorded where it is): put it in the
 -- collections it belongs to here, in case it's new to this device.
 function CollSync:onBookOpened(md5)
-    if not self.deps.enabled() or type(md5) ~= "string" then return end
+    if type(md5) ~= "string" then return end
     local ok, err = pcall(self.apply, self, true, { [md5] = true })
     if not ok then
         self.log.warn("Concordance: collections on open failed:", err)

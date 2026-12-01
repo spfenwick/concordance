@@ -15,6 +15,7 @@ opened with that engine.
 
 local AnnFormat = require("concordance/annformat")
 local Problems = require("concordance/problems")
+local Util = require("concordance/util")
 
 local AnnSync = {}
 AnnSync.__index = AnnSync
@@ -25,7 +26,7 @@ AnnSync.MIN_DOM_VERSION = 20200223
 AnnSync.SCAN_CHUNK = 20
 
 --- deps: store (AnnStore), getDeviceId(), now(), logger, schedule(delay, fn),
--- enabled(), ui_manager (UIManager), and optionally readerUI() (the open
+-- ui_manager (UIManager), and optionally readerUI() (the open
 -- ReaderUI or nil), event (ui/event), docsettings, readhistory, lfs,
 -- confirm(opts) (shows the held-deletion question), saveScanned(time),
 -- incognito() (ZenOS's incognito mode is on: the open book isn't read or
@@ -89,7 +90,7 @@ function AnnSync:observe(ui)
         device = self.deps.getDeviceId(), title = book.title, authors = book.authors, path = book.path,
     }
     if res.skipped > 0 then
-        self.log.warn("StatSync:", res.skipped, "annotations in", book.path, "can't be synced")
+        self.log.warn("Concordance:", res.skipped, "annotations in", book.path, "can't be synced")
     end
     return res, book
 end
@@ -180,7 +181,7 @@ function AnnSync:apply(ui, force)
     local um = self.deps.ui_manager
     if um and um.setDirty then um:setDirty(ui.dialog or ui, "ui") end
     store:applied(book.md5, book.kind, list)
-    self.log.info("StatSync: applied", #ops, "annotation changes to", book.path)
+    self.log.info("Concordance: applied", #ops, "annotation changes to", book.path)
     return #ops
 end
 
@@ -189,18 +190,17 @@ end
 --- A book was opened (after KOReader has loaded its annotations). Returns
 -- the number of deletions newly held (e.g. its sidecar was reset).
 function AnnSync:onReaderReady(ui)
-    if not self.deps.enabled() then return 0 end
     local ok, held = pcall(function()
         local res, why = self:observe(ui)
         if not res then
-            self.log.dbg("StatSync: annotations not synced for this book:", why)
+            self.log.dbg("Concordance: annotations not synced for this book:", why)
             return 0
         end
         self:apply(ui, true)
         return res.held
     end)
     if not ok then
-        self.log.warn("StatSync: annotations on open failed:", held)
+        self.log.warn("Concordance: annotations on open failed:", held)
         Problems.report("ann:open", "Bringing an opened book's highlights up to date failed", held)
         return 0
     end
@@ -210,10 +210,9 @@ end
 --- The book is closing (KOReader has saved its annotations). Returns the
 -- number of deletions newly held for the user.
 function AnnSync:onClose(ui)
-    if not self.deps.enabled() then return 0 end
     local ok, res = pcall(self.observe, self, ui)
     if not ok then
-        self.log.warn("StatSync: recording annotation changes on close failed:", res)
+        self.log.warn("Concordance: recording annotation changes on close failed:", res)
         Problems.report("ann:close", "Recording a book's highlight changes on closing failed", res)
         return 0
     end
@@ -303,7 +302,7 @@ function AnnSync:writeClosed(path, md5, kind)
     deps.store:applied(md5, kind, list)
     local BookList = self:_bookList()
     if BookList and BookList.resetBookInfoCache then BookList.resetBookInfoCache(path) end
-    self.log.info("StatSync: wrote", #ops, "annotation changes into", path)
+    self.log.info("Concordance: wrote", #ops, "annotation changes into", path)
     return #ops, res.held
 end
 
@@ -313,7 +312,7 @@ function AnnSync:writeAll(done)
     -- ZenOS's incognito mode drops sidecar writes: wait until it's off
     -- (the changes stay to do; the next sync writes them).
     if self:_incognito() then return false end
-    if self.writing or not self.deps.enabled() then return false end
+    if self.writing then return false end
     self.writing = true
     local ui = self:_readerUI()
     local open_file = ui and ui.document and ui.document.file
@@ -328,7 +327,7 @@ function AnnSync:writeAll(done)
             local w = list[i]
             if not w then
                 self.writing = false
-                if written > 0 then self.log.info("StatSync: wrote", written, "annotation changes into closed books") end
+                if written > 0 then self.log.info("Concordance: wrote", written, "annotation changes into closed books") end
                 if done then done(written, held) end
                 return
             end
@@ -336,7 +335,7 @@ function AnnSync:writeAll(done)
             if ok then
                 written, held = written + n, held + h
             else
-                self.log.warn("StatSync: writing annotations into", w.path, "failed:", n)
+                self.log.warn("Concordance: writing annotations into", w.path, "failed:", n)
                 Problems.report("ann:write", "Writing highlights into a book that isn't open failed", n)
             end
         end
@@ -356,7 +355,7 @@ function AnnSync:_applyLater(tries)
     self.deps.schedule(AnnSync.RETRY_DELAY, function()
         local ui = self:_readerUI()
         local book = ui and self:bookOf(ui)
-        if not book or not self.deps.enabled() or not self.deps.store:isPending(book.md5, book.kind) then
+        if not book or not self.deps.store:isPending(book.md5, book.kind) then
             self.retrying = false
             return
         end
@@ -368,7 +367,7 @@ function AnnSync:_applyLater(tries)
             return self:_applyLater(tries + 1)
         end
         if not ok then
-            self.log.warn("StatSync: applying annotations failed:", n)
+            self.log.warn("Concordance: applying annotations failed:", n)
             Problems.report("ann:apply", "Applying highlights and bookmarks failed", n)
         end
         self.retrying = false
@@ -377,16 +376,8 @@ end
 
 -- Held deletions ------------------------------------------------------------------------
 
-local function gettext(s)
-    local ok, _ = pcall(require, "gettext")
-    return ok and _(s) or s
-end
-
--- ffi/util's template, for "%1"-style placeholders.
-local function T(s, ...)
-    local args = { ... }
-    return (s:gsub("%%(%d)", function(i) return tostring(args[tonumber(i)]) end))
-end
+local gettext = Util.gettext
+local T = Util.template
 
 function AnnSync:heldText(h)
     local _ = gettext
@@ -397,7 +388,7 @@ end
 --- Asks about each book with held deletions in turn. "Ask later" leaves the
 -- rest for the next close or sync.
 function AnnSync:askHeld()
-    if self.asking or not self.deps.enabled() then return end
+    if self.asking then return end
     local held = self.deps.store:held()
     if #held == 0 then return end
     self.asking = true
@@ -438,7 +429,7 @@ end
 --- Carries out an answer. A restore of the open book is applied at once.
 function AnnSync:resolve(h, answer)
     local n = self.deps.store:resolveHeld(h.md5, h.kind, answer, self.deps.now(), self.deps.getDeviceId())
-    self.log.info("StatSync: held deletions in", h.title or h.md5, answer == "remove"
+    self.log.info("Concordance: held deletions in", h.title or h.md5, answer == "remove"
         and ("removed everywhere (" .. n .. ")") or "restored")
     if answer == "restore" then
         local ui = self:_readerUI()
@@ -506,13 +497,13 @@ function AnnSync:scan(done)
                 if not files[i] then return end
                 local fok, ferr = pcall(scanFile, files[i])
                 if not fok then
-                    self.log.warn("StatSync: reading annotations of", files[i], "failed:", ferr)
+                    self.log.warn("Concordance: reading annotations of", files[i], "failed:", ferr)
                     Problems.report("ann:scan-file", "Reading a book's highlights failed", ferr)
                 end
             end
         end)
         if not ok then
-            self.log.warn("StatSync: annotation scan failed:", err)
+            self.log.warn("Concordance: annotation scan failed:", err)
             Problems.report("ann:scan", "Reading the highlights of books in the history failed", err)
         end
         if ok and files[i] then
@@ -521,7 +512,7 @@ function AnnSync:scan(done)
         end
         self.scanning = false
         if ok and deps.saveScanned then deps.saveScanned(deps.now()) end
-        self.log.info(string.format("StatSync: annotation scan: %d books, %d lists, %d deletions held",
+        self.log.info(string.format("Concordance: annotation scan: %d books, %d lists, %d deletions held",
             stats.books, stats.lists, stats.held))
         if done then done(stats, not ok and err or nil) end
     end
