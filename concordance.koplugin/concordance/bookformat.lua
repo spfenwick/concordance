@@ -36,6 +36,7 @@ know are kept and passed on, but never applied.
 
 local AnnFormat = require("concordance/annformat")
 local Codec = require("concordance/codec")
+local Segment = require("concordance/segment")
 
 local BookFormat = {}
 
@@ -118,13 +119,7 @@ for _, k in ipairs(BookFormat.META_KEYS) do META["meta." .. k] = k end
 --- The custom metadata key of a property, or nil.
 function BookFormat.metaKey(prop) return META[prop] end
 
-local function isInt(v, min, max)
-    return type(v) == "number" and v % 1 == 0 and v >= (min or -2^53) and v < (max or 2^53)
-end
-
-local function isToken(v, max)
-    return type(v) == "string" and #v > 0 and #v <= (max or 64) and not v:find("[%c\"\\]")
-end
+local isInt, isToken = Segment.isInt, Segment.isToken
 
 -- Handmade TOC and hidden flows items: the position is an XPointer
 -- (rolling) or a page number (paging).
@@ -187,10 +182,7 @@ end
 local enc = Codec.encodeString
 
 function BookFormat.headerLine(device_id, created)
-    return Codec.encode{
-        t = "h", format = BookFormat.FORMAT, v = BookFormat.VERSION, minor = BookFormat.MINOR,
-        device = device_id, created = created,
-    }
+    return Segment.headerLine(BookFormat.FORMAT, BookFormat.VERSION, BookFormat.MINOR, device_id, created)
 end
 
 BookFormat.bookLine = AnnFormat.bookLine
@@ -224,69 +216,32 @@ local function validRecord(rec)
     return true
 end
 
+local SPEC = {
+    format = BookFormat.FORMAT, versions = { [BookFormat.VERSION] = true }, check_device = true,
+    book = Segment.validBook,
+    records = {},
+    count = "records", handler = "record",
+    before_book = "record before its book record", count_error = "record counts don't match trailer",
+}
+for _, t in ipairs({ "p", "x" }) do
+    SPEC.records[t] = function(rec, header)
+        local ok, err = validRecord(rec)
+        if not ok then return nil, err end
+        rec.dev = rec.dev or header.device
+        if t == "p" then rec.value_json = Codec.encode(rec.v) end
+        return true
+    end
+end
+
 --- Reads a book data segment. handlers.book(rec), handlers.record(rec)
 -- (rec.t "p" or "x"; for "p", rec.value_json is the canonical JSON of rec.v)
 -- are called in file order. Returns the header (with counts), or nil and an
 -- error; callers must roll back what the callbacks did on error.
 function BookFormat.readSegment(path, handlers)
-    handlers = handlers or {}
-    local f, ferr = io.open(path, "rb")
-    if not f then return nil, ferr end
-    local header, trailer, err
-    local nbooks, nrecords, lineno = 0, 0, 0
-    local books_seen = {}
-    for line in f:lines() do
-        lineno = lineno + 1
-        if line:sub(-1) == "\r" then line = line:sub(1, -2) end
-        if trailer then err = "data after trailer"; break end
-        local rec, derr = Codec.decode(line)
-        if type(rec) ~= "table" or type(rec.t) ~= "string" then err = derr or "not a record"; break end
-        local t = rec.t
-        if lineno == 1 then
-            if t ~= "h" or rec.format ~= BookFormat.FORMAT then err = "missing header"; break end
-            if rec.v ~= BookFormat.VERSION then err = "unsupported format version " .. tostring(rec.v); break end
-            if not isToken(rec.device) then err = "bad device in header"; break end
-            header = rec
-        elseif t == "h" then
-            err = "second header"; break
-        elseif t == "b" then
-            if not isToken(rec.md5) then err = "bad md5"; break end
-            if (rec.title ~= nil and type(rec.title) ~= "string") or (rec.authors ~= nil and type(rec.authors) ~= "string") then
-                err = "bad book record"; break
-            end
-            nbooks = nbooks + 1
-            books_seen[rec.md5] = true
-            if handlers.book then handlers.book(rec) end
-        elseif t == "p" or t == "x" then
-            local ok, verr = validRecord(rec)
-            if not ok then err = verr; break end
-            if not books_seen[rec.md5] then err = "record before its book record"; break end
-            rec.dev = rec.dev or header.device
-            if t == "p" then rec.value_json = Codec.encode(rec.v) end
-            nrecords = nrecords + 1
-            if handlers.record then handlers.record(rec) end
-        elseif t == "end" then
-            if rec.books ~= nbooks or rec.records ~= nrecords then err = "record counts don't match trailer"; break end
-            trailer = rec
-        end
-        -- Other record types: a newer minor version, skipped.
-    end
-    f:close()
-    if err then return nil, string.format("line %d: %s", lineno, err) end
-    if not header then return nil, "empty file" end
-    if not trailer then return nil, "truncated (no trailer)" end
-    header.books, header.records = nbooks, nrecords
-    return header
+    return Segment.read(path, SPEC, handlers)
 end
 
 --- Segment file names: book-<10-digit sequence>.jsonl.zst
-function BookFormat.segmentName(seq)
-    return string.format("book-%010d.jsonl.zst", seq)
-end
-
-function BookFormat.segmentSeq(name)
-    local n = type(name) == "string" and name:match("^book%-(%d+)%.jsonl%.zst$")
-    return n and tonumber(n)
-end
+BookFormat.segmentName, BookFormat.segmentSeq = Segment.naming("book")
 
 return BookFormat
