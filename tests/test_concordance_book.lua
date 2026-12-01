@@ -619,6 +619,143 @@ do
     check(cm and cm.custom_props.title == "The Tome", "open book: custom metadata file written")
 end
 
+-- Reading progress (percent_finished, for display only) ----------------------------------
+do
+    check(BookFormat.known("progress") and BookFormat.CLOSED_PROPS.progress and not BookFormat.isGroupProp("progress")
+        and BookFormat.isPositionProp("progress"), "progress: known, written into closed books, shared by matching versions")
+    check(BookFormat.validValue("progress", 0.5) and not BookFormat.validValue("progress", 1.5)
+        and not BookFormat.validValue("progress", "half"), "progress: a number from 0 to 1")
+    check(BookFormat.progressValue(0.123456) == BookFormat.progressValue(0.12351) and BookFormat.progressValue(2) == 1
+        and BookFormat.progressValue(-1) == nil and BookFormat.progressValue(nil) == nil, "progress rounded and checked")
+
+    local a, b = newDev("prog-a"), newDev("prog-b")
+    local MD = string.rep("9", 32)
+    local XA, XB = "/body/DocFragment[20]/body/p/text().0", "/body/DocFragment[3]/body/p/text().0"
+    local pa = a:book("saga", { partial_md5_checksum = MD, summary = { status = "reading", modified = "2026-01-01" },
+                                percent_finished = 0.1, last_xpointer = XB })
+    local pb = b:book("saga", { partial_md5_checksum = MD, summary = { status = "reading", modified = "2026-01-01" },
+                                percent_finished = 0.1, last_xpointer = XB })
+    a.sync:refresh(); a:run()
+    b.sync:refresh(); b:run()
+    a:send(b); b:send(a)
+
+    -- A reads on to 42% (KOReader saves the place and the progress on closing).
+    tick(100)
+    local da = readSidecar(pa)
+    da.percent_finished, da.last_xpointer = 0.42, XA
+    writeSidecar(pa, da)
+    lfs.touch(sdrDir(pa) .. "/metadata.epub.lua", clock, clock)
+    a.sync:refresh(); a:run()
+    check(a:merged(MD, "progress") == BookFormat.progressValue(0.42), "progress from a closed book recorded")
+    check(a:send(b) == 1, "one change sent")
+    b.sync:afterSync(nil); b:run()
+    local db = readSidecar(pb)
+    check(db.percent_finished == BookFormat.progressValue(0.42), "written into B's closed book: " .. tostring(db.percent_finished))
+    check(db.last_xpointer == XB, "B's place left alone (progress sync's)")
+    check(b.store:counts().write == 0 and b.store:counts().outbox == 0, "nothing left to write, nothing echoed back")
+    b.sync:refresh(); b:run()
+    check(b.store:counts().outbox == 0, "B's refresh after writing finds no changes")
+
+    -- B opens the book: its place is still its own (10%) until progress sync
+    -- moves it. Closing without moving sends nothing, and A's progress goes back in.
+    local function reader(dev, path, live)
+        local doc = readSidecar(path)
+        local ui = {
+            rolling = true, document = { file = path }, doc_props = { title = "Saga" },
+            doc_settings = { readSetting = function(_, k) return doc[k] end, saveSetting = function(_, k, v) doc[k] = v end,
+                             getCustomMetadataFile = function() end },
+            view = { footer = { percent_finished = live } },
+        }
+        ui.dialog = ui
+        ui._doc = doc
+        dev.ui = ui
+        return ui
+    end
+    local function close(dev, ui)
+        ui._doc.percent_finished = ui.view.footer.percent_finished -- KOReader saves it
+        writeSidecar(ui.document.file, ui._doc)
+        dev.sync:onClose(ui)
+        dev.ui = nil
+    end
+    tick(100)
+    local ub = reader(b, pb, 0.1)
+    b.sync:onReadSettings(ub, { readSetting = function(_, k) return ub._doc[k] end })
+    b.sync:onReaderReady(ub)
+    b.sync:collect()
+    check(b.store:counts().outbox == 0, "opened, not moved: B's older place isn't sent")
+    tick(5)
+    close(b, ub)
+    check(b.store:counts().outbox == 0, "closed without moving: nothing sent")
+    check(a:merged(MD, "progress") == b:merged(MD, "progress"), "B's merged progress is still A's")
+    b.sync:refresh(); b:run()
+    check(b.store:counts().outbox == 0, "closed without moving: the sidecar's own progress isn't a change")
+    b.sync:afterSync(nil); b:run()
+    check(readSidecar(pb).percent_finished == BookFormat.progressValue(0.42), "A's progress put back after closing")
+
+    -- B opens it again; progress sync moves it on, and B reads to 60%.
+    tick(100)
+    ub = reader(b, pb, 0.42)
+    b.sync:onReaderReady(ub)
+    tick(5)
+    ub.view.footer.percent_finished = 0.6
+    close(b, ub)
+    check(b:merged(MD, "progress") == BookFormat.progressValue(0.6), "moved while open: recorded")
+    b:send(a)
+    a.sync:afterSync(nil); a:run()
+    check(readSidecar(pa).percent_finished == BookFormat.progressValue(0.6), "written into A's closed book")
+    -- Moving back to where it opened still counts.
+    tick(100)
+    ub = reader(b, pb, 0.6)
+    b.sync:onReaderReady(ub)
+    ub.view.footer.percent_finished = 0.7
+    b.sync:collect()
+    ub.view.footer.percent_finished = 0.6
+    tick(5)
+    close(b, ub)
+    check(b:merged(MD, "progress") == BookFormat.progressValue(0.6), "moved and back: the place it ended at")
+    b:send(a)
+
+    -- Not into a book without a status (ZenOS would show it as being read).
+    local MD3 = string.rep("8", 32)
+    local p3a = a:book("fresh", { partial_md5_checksum = MD3, summary = { status = "reading", modified = "2026-01-01" },
+                                  percent_finished = 0.3 })
+    local p3b = b:book("fresh", { partial_md5_checksum = MD3 })
+    a.sync:refresh(); a:run()
+    b.sync:refresh(); b:run()
+    -- Marked unread (Athenaeum's button): no device has a status for it.
+    tick(5)
+    a.store:setBook(MD3, { status = false }, { now = clock, device = "prog-a" })
+    a:send(b)
+    check(b.store:counts().write == 0, "a book without a status: nothing to write")
+    b.sync:afterSync(nil); b:run()
+    check(readSidecar(p3b).percent_finished == nil, "no progress written into a book without a status")
+    check(p3a, "book")
+
+    -- KOReader's "Reset settings" (place kept, reset marker) clears nothing.
+    tick(100)
+    writeSidecar(pb, { partial_md5_checksum = MD, docsettings_reset_done = true, last_xpointer = XA })
+    b.sync:refresh(); b:run()
+    check(b.store:counts().outbox == 0, "reset settings: nothing sent")
+
+    -- ZenOS's "mark unread" (status, progress and place removed) clears it everywhere.
+    tick(100)
+    da = readSidecar(pa)
+    da.summary.status, da.percent_finished, da.last_xpointer = nil, nil, nil
+    writeSidecar(pa, da)
+    lfs.touch(sdrDir(pa) .. "/metadata.epub.lua", clock, clock)
+    a.sync:refresh(); a:run()
+    check(a:merged(MD, "progress") == "(cleared)", "mark unread: progress cleared")
+    check(a:merged(MD, "status") == "reading", "mark unread: the status isn't (as before)")
+    writeSidecar(pb, { partial_md5_checksum = MD, summary = { status = "complete", modified = "2026-01-01" },
+                       percent_finished = 0.6, last_xpointer = XA })
+    b.sync:refresh(); b:run()
+    a:send(b)
+    b.sync:afterSync(nil); b:run()
+    db = readSidecar(pb)
+    check(db.percent_finished == nil and db.last_xpointer == XA and db.summary.status == "complete",
+        "the clear removes B's progress, not its place or status")
+end
+
 -- Unread: a cleared status (a cloud book marked unread in Athenaeum) ----------------------
 do
     local a, b = newDev("unread-a"), newDev("unread-b")

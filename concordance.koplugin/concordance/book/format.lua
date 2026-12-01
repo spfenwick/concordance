@@ -12,6 +12,9 @@ device. Each is a property of a book, identified by (md5, prop):
     flows.<kind>        hidden flows, { enabled, items }
     coll.<id>           in collection <id> (favorites, or one of the user's): true
     hist                last opened (epoch seconds), from the reading history
+    progress            how far through the book (0 to 1), KOReader's
+                        percent_finished: for display only, positions are
+                        KOReader's progress sync's
 
 Collections themselves are properties of a record that isn't a book, its
 MD5 "collections" (BookFormat.COLLECTIONS): coll.<id> -> { name }. The ID
@@ -42,7 +45,7 @@ local BookFormat = {}
 
 BookFormat.FORMAT = "statsync-book"
 BookFormat.VERSION = 1
-BookFormat.MINOR = 2
+BookFormat.MINOR = 3
 --- Version number recorded with bad segments (apart from the other streams').
 BookFormat.BAD_VERSION = 200000 + BookFormat.VERSION * 1000 + BookFormat.MINOR
 
@@ -70,6 +73,25 @@ for prop in pairs(BookFormat.CLOSED_PROPS) do BookFormat.GROUP_PROPS[prop] = tru
 
 --- The reading history property (see book/hist.lua).
 BookFormat.HISTORY = "hist"
+
+--- Reading progress: the sidecar's percent_finished, rounded to
+-- 1 / BookFormat.PROGRESS_SCALE. Shown in the file browser (and by Athenaeum for
+-- cloud books); never used to move to a place in the book, which stays
+-- KOReader's progress sync's. Written into closed books that have a status
+-- (a percentage would make ZenOS show a book without one as being read),
+-- not into the open book (see docs/BOOKDATA.md, Reading progress).
+BookFormat.PROGRESS = "progress"
+BookFormat.PROGRESS_SCALE = 10000 -- 0.01 %: the value survives KOReader saving it (14 digits)
+BookFormat.CLOSED_PROPS[BookFormat.PROGRESS] = true
+
+--- A percent_finished value as recorded (rounded), or nil if it isn't one.
+function BookFormat.progressValue(v)
+    v = tonumber(v)
+    if not v or v ~= v or v < 0 then return nil end
+    if v > 1 then v = 1 end
+    local scale = BookFormat.PROGRESS_SCALE
+    return math.floor(v * scale + 0.5) / scale
+end
 
 --- The record holding the collections (not a book; not hex, so no MD5 clashes).
 BookFormat.COLLECTIONS = "collections"
@@ -107,8 +129,10 @@ function BookFormat.isGroupProp(prop)
 end
 
 --- Is this property shared by versions of a book whose positions match
--- (the same body: level 2 in docs/IDENTITY.md)? The handmade TOC and flows.
+-- (the same body: level 2 in docs/IDENTITY.md)? The handmade TOC and flows,
+-- and the reading progress (a share of the same text).
 function BookFormat.isPositionProp(prop)
+    if prop == BookFormat.PROGRESS then return true end
     local what = type(prop) == "string" and prop:match("^(%a+)%.%a+$")
     return what == "toc" or what == "flows"
 end
@@ -152,6 +176,8 @@ function BookFormat.validValue(prop, v)
         if type(v) ~= "string" and type(v) ~= "number" then return nil, "bad " .. prop end
     elseif prop == BookFormat.HISTORY then
         if not isInt(v, 0) then return nil, "bad hist" end
+    elseif prop == BookFormat.PROGRESS then
+        if type(v) ~= "number" or v ~= v or v < 0 or v > 1 then return nil, "bad progress" end
     elseif BookFormat.collId(prop) then
         -- A book's membership, or a collection (on the collections record).
         if v ~= true and not (type(v) == "table" and type(v.name) == "string" and v.name ~= "") then
@@ -171,7 +197,7 @@ end
 --- Is this a property this version applies?
 function BookFormat.known(prop)
     if prop == "status" or prop == "rating" or prop == "note" or META[prop] then return true end
-    if prop == BookFormat.HISTORY then return true end
+    if prop == BookFormat.HISTORY or prop == BookFormat.PROGRESS then return true end
     if BookFormat.collId(prop) then return true end
     local what, kind = prop:match("^(%a+)%.(%a+)$")
     return (what == "toc" or what == "flows") and AnnFormat.KINDS[kind] or false
