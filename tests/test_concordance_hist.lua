@@ -11,11 +11,11 @@ local BookStore = require("concordance/book/store")
 local CollSync = require("concordance/book/coll")
 local HistSync = require("concordance/book/hist")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/hist"
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "/hist"
 S.rmrf(TMP)
 S.mkdirp(TMP)
 
-local quiet = { info = function() end, warn = function(...) if os.getenv("STATSYNC_VERBOSE") then print(...) end end,
+local quiet = { info = function() end, warn = function(...) if os.getenv("CONCORDANCE_VERBOSE") then print(...) end end,
                 dbg = function() end, err = print }
 local lfs = require("lfs")
 

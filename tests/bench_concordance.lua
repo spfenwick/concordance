@@ -4,7 +4,7 @@
 --   1. a device publishing its whole history for the first time,
 --   2. a new device joining and importing everyone's history,
 --   3. an incremental sync after one reading session.
--- Run with scripts/test-statsync.sh bench. Desktop timings: an e-reader's
+-- Run with scripts/test-concordance.sh bench. Desktop timings: an e-reader's
 -- CPU and storage are several times slower.
 
 local S = dofile("tests/concordance/support.lua")
@@ -13,10 +13,10 @@ local Engine = require("concordance/sync/engine")
 local Store = require("concordance/stats/store")
 local WebDav = require("concordance/sync/webdav")
 
-local TMP = assert(os.getenv("STATSYNC_TMP")) .. "/bench"
+local TMP = assert(os.getenv("CONCORDANCE_TMP")) .. "/bench"
 S.rmrf(TMP)
 S.mkdirp(TMP)
-local EVENTS = tonumber(os.getenv("STATSYNC_BENCH_EVENTS")) or 100000
+local EVENTS = tonumber(os.getenv("CONCORDANCE_BENCH_EVENTS")) or 100000
 
 local server = assert(S.startWebDav(TMP .. "/server", "u", "p"))
 local loop = S.Loop.new()

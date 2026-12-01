@@ -11,7 +11,7 @@ local S = dofile("tests/concordance/support.lua")
 local check = S.check
 local Codec = require("concordance/core/codec")
 
-local TMP = assert(os.getenv("STATSYNC_TMP")) .. "/plugin"
+local TMP = assert(os.getenv("CONCORDANCE_TMP")) .. "/plugin"
 S.rmrf(TMP)
 S.mkdirp(TMP)
 local server, serr = S.startWebDav(TMP .. "/server", "u", "p")
@@ -51,7 +51,7 @@ local function stub(name, value) package.loaded[name] = value end
 stub("datastorage", { getDataDir = function() return TMP .. "/data" end, getSettingsDir = function() return dev.dir end })
 S.mkdirp(TMP .. "/data")
 stub("device", { model = "Test device" })
-stub("logger", { info = function() end, warn = function(...) if os.getenv("STATSYNC_VERBOSE") then print(...) end end,
+stub("logger", { info = function() end, warn = function(...) if os.getenv("CONCORDANCE_VERBOSE") then print(...) end end,
                  dbg = function() end, err = print })
 stub("ui/network/manager", {
     isConnected = function() return connected end,

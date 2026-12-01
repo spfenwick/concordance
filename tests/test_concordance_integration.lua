@@ -20,7 +20,7 @@ local IdStore = require("concordance/id/store")
 local Store = require("concordance/stats/store")
 local WebDav = require("concordance/sync/webdav")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/integration"
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "/integration"
 S.rmrf(TMP)
 S.mkdirp(TMP)
 
@@ -35,7 +35,7 @@ local REMOTE = server.dir .. "/books/statsync"
 
 local loop = S.Loop.new()
 local quiet = { info = function() end, warn = function() end, dbg = function() end, err = print }
-local verbose = os.getenv("STATSYNC_VERBOSE") and { info = print, warn = print, dbg = function() end, err = print }
+local verbose = os.getenv("CONCORDANCE_VERBOSE") and { info = print, warn = print, dbg = function() end, err = print }
 
 local Sim = {}
 Sim.__index = Sim
@@ -142,7 +142,7 @@ local function converge(label, list)
         if other ~= ref then
             same = false
             print(string.format("  %s: %s differs from %s", label, list[i].name, list[1].name))
-            if os.getenv("STATSYNC_VERBOSE") then
+            if os.getenv("CONCORDANCE_VERBOSE") then
                 local a, b = {}, {}
                 for l in ref:gmatch("[^\n]+") do a[l] = true end
                 for l in other:gmatch("[^\n]+") do b[l] = true end
