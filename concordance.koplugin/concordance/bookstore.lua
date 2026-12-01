@@ -44,11 +44,10 @@ changes and devices without the groups carry on as before.
 local AnnFormat = require("concordance/annformat")
 local BookFormat = require("concordance/bookformat")
 local Schema = require("concordance/schema")
+local SqlStore = require("concordance/sqlstore")
 
 local BookStore = {}
 BookStore.__index = BookStore
-
-local BUSY_TIMEOUT_MS = 5000
 
 -- (No semicolons in SQL comments: ljsqlite3's exec splits on them.)
 -- Databases this store's schema is known to be in (see schema.lua).
@@ -116,7 +115,7 @@ local SCHEMA = [[
     );
 ]]
 
-local function num(v) return v ~= nil and tonumber(v) or nil end
+local num = SqlStore.num
 
 --- opts: sq3, state_path, md5 (function: string -> hex digest; default ffi/sha2)
 function BookStore.new(opts)
@@ -128,97 +127,29 @@ function BookStore.new(opts)
 end
 
 function BookStore:open()
-    local conn = self.SQ3.open(self.state_path)
-    conn:set_busy_timeout(BUSY_TIMEOUT_MS)
+    local conn = SqlStore.connect(self.SQ3, self.state_path)
     Schema.ensure(conn, self.state_path, SCHEMA, schema_known)
     return conn
 end
 
-local function packn(...) return { n = select("#", ...), ... } end
+local packn = SqlStore.packn
+local prep, rows, cachedRows = SqlStore.prep, SqlStore.rows, SqlStore.cachedRows
 
--- Prepared statements, kept for the rest of a connection's call (_tx or
--- _read) so a call over many books prepares each one once: on a Kobo a
--- prepare costs about as much as the lookup it's for. conn -> { sql -> stmt }.
-local stmt_cache = setmetatable({}, { __mode = "k" })
-
---- The statement for sql on conn, ready to bind (kept: don't close it).
-local function prep(conn, sql)
-    local c = stmt_cache[conn]
-    if not c then
-        c = {}
-        stmt_cache[conn] = c
-    end
-    local stmt = c[sql]
-    if stmt then
-        stmt:reset()
-        stmt:clearbind()
-    else
-        stmt = conn:prepare(sql)
-        c[sql] = stmt
-    end
-    return stmt
-end
-
-local function closeConn(conn)
-    stmt_cache[conn] = nil
-    conn:close() -- closes its statements too
-end
-
+-- Lists read by files() are kept only until the next write (see files()).
 function BookStore:_tx(fn)
-    self.listed = nil -- see files()
-    local conn = self:open()
-    conn:exec("BEGIN IMMEDIATE;")
-    local res = packn(pcall(fn, conn))
-    if res[1] then
-        local ok, err = pcall(conn.exec, conn, "COMMIT;")
-        if not ok then res = { false, err, n = 2 } end
-    end
-    if not res[1] then pcall(conn.exec, conn, "ROLLBACK;") end
-    closeConn(conn)
+    self.listed = nil
+    local res = packn(pcall(SqlStore.transaction, self:open(), fn))
     self.listed = nil
     if not res[1] then error(res[2], 0) end
     return unpack(res, 2, res.n)
 end
 
 function BookStore:_read(fn)
-    local conn = self:open()
-    local res = packn(pcall(fn, conn))
-    closeConn(conn)
-    if not res[1] then error(res[2], 0) end
-    return unpack(res, 2, res.n)
-end
-
---- Every row of stmt; closes it.
-local function rows(stmt)
-    local out = {}
-    local r = stmt:step()
-    while r do
-        out[#out + 1] = r
-        r = stmt:step()
-    end
-    stmt:close()
-    return out
-end
-
---- Every row of a statement from prep() (left open, for the next use).
-local function cachedRows(stmt)
-    local out = {}
-    local r = stmt:step()
-    while r do
-        out[#out + 1] = r
-        r = stmt:step()
-    end
-    return out
+    return SqlStore.withConn(self:open(), fn)
 end
 
 --- Does record a win over record b (either may be nil)?
-function BookStore.wins(a, b)
-    if not a then return false end
-    if not b then return true end
-    if a.updated ~= b.updated then return a.updated > b.updated end
-    if a.device ~= b.device then return a.device > b.device end
-    return a.hash > b.hash
-end
+BookStore.wins = SqlStore.wins
 
 local function mergedRecord(r, first)
     return { updated = num(r[first]), device = r[first + 1], deleted = num(r[first + 2]) == 1,
