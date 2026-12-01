@@ -5,7 +5,7 @@ provides a fork-based subprocess runner and a minimal HTTP client with
 LuaSocket's http.request interface, for running without KOReader.
 
 KOREADER_SRC must point at a folder holding koreader/ and koreader-base/
-checkouts (scripts/test-statsync.sh clones them).
+checkouts (scripts/test-concordance.sh clones them).
 --]]
 
 local S = {}

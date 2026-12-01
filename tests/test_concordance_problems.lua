@@ -141,7 +141,7 @@ do
 
     Problems.reset()
     local Store = require("concordance/stats/store")
-    local dir = assert(os.getenv("STATSYNC_TMP")) .. "/problems"
+    local dir = assert(os.getenv("CONCORDANCE_TMP")) .. "/problems"
     S.rmrf(dir)
     S.mkdirp(dir)
     local d = S.newDevice("P", dir .. "/dev")

@@ -11,7 +11,7 @@ local BookFormat = require("concordance/book/format")
 local IdFormat = require("concordance/id/format")
 local Zstd = require("concordance/core/zstd")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/dump"
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "/dump"
 S.rmrf(TMP)
 local DIR = TMP .. "/devices/dev1"
 S.mkdirp(DIR)

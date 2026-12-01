@@ -19,7 +19,7 @@ local AnnStore = require("concordance/ann/store")
 local BookFormat = require("concordance/book/format")
 local BookStore = require("concordance/book/store")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/converge"
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "/converge"
 S.rmrf(TMP)
 S.mkdirp(TMP)
 

@@ -11,7 +11,7 @@ local IdScan = require("concordance/id/scan")
 local IdStore = require("concordance/id/store")
 local Pack = require("concordance/sync/pack")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/id"
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "/id"
 S.rmrf(TMP)
 S.mkdirp(TMP)
 
