@@ -15,11 +15,10 @@ doesn't depend on order).
 
 local Codec = require("concordance/codec")
 local Schema = require("concordance/schema")
+local SqlStore = require("concordance/sqlstore")
 
 local Store = {}
 Store.__index = Store
-
-local BUSY_TIMEOUT_MS = 5000
 
 -- Same as STATISTICS_SQL_BOOK_TOTALS_QUERY in statistics.koplugin/main.lua,
 -- which insertDB() stores in book.total_read_pages/total_read_time. The
@@ -75,7 +74,7 @@ local STATE_SCHEMA = [[
     );
 ]]
 
-local function num(v) return v ~= nil and tonumber(v) or nil end
+local num = SqlStore.num
 
 --- opts: sq3 (lua-ljsqlite3 module), stats_path, state_path, logger (optional),
 -- join_versions (default true: readings of a book's other versions go into
@@ -100,9 +99,7 @@ function Store:_openMd5()
 end
 
 function Store:_open(path)
-    local conn = self.SQ3.open(path)
-    conn:set_busy_timeout(BUSY_TIMEOUT_MS)
-    return conn
+    return SqlStore.connect(self.SQ3, path)
 end
 
 function Store:openState()
@@ -170,14 +167,8 @@ function Store:statsSchemaProblem()
     if ok and kind == "schema" then return why end
 end
 
-local function packn(...) return { n = select("#", ...), ... } end
-
-local function withConn(conn, fn)
-    local res = packn(pcall(fn, conn))
-    conn:close()
-    if not res[1] then error(res[2], 0) end
-    return unpack(res, 2, res.n)
-end
+local packn = SqlStore.packn
+local withConn = SqlStore.withConn
 
 local function rollback(conn)
     pcall(conn.exec, conn, "ROLLBACK;")
