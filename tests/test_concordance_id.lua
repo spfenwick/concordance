@@ -1,15 +1,15 @@
 -- Unit tests for Concordance's book identity: the record format
--- (concordance/idformat.lua), reading book files (concordance/idscan.lua, with
--- archives stood in for), the store (concordance/idstore.lua) and packing.
+-- (concordance/id/format.lua), reading book files (concordance/id/scan.lua, with
+-- archives stood in for), the store (concordance/id/store.lua) and packing.
 -- Run through scripts/test-concordance.sh, which sets KOREADER_SRC.
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local IdFormat = require("concordance/idformat")
-local IdScan = require("concordance/idscan")
-local IdStore = require("concordance/idstore")
-local Pack = require("concordance/pack")
+local IdFormat = require("concordance/id/format")
+local IdScan = require("concordance/id/scan")
+local IdStore = require("concordance/id/store")
+local Pack = require("concordance/sync/pack")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/id"
 S.rmrf(TMP)
@@ -400,7 +400,7 @@ end
 -- Progress sync hook ---------------------------------------------------------------------------
 
 do
-    local ProgressHook = require("concordance/progresshook")
+    local ProgressHook = require("concordance/id/progresshook")
     local P = ProgressHook.pick
     check(P({ percentage = 0.2, timestamp = 10 }, { { percentage = 0.1, timestamp = 20 } }).timestamp == 20,
         "pick: newest wins, even if behind")
@@ -503,10 +503,10 @@ end
 -- Athenaeum's side: links, files never opened, book states ---------------------------------
 
 do
-    local BookStore = require("concordance/bookstore")
-    local AnnFormat = require("concordance/annformat")
+    local BookStore = require("concordance/book/store")
+    local AnnFormat = require("concordance/ann/format")
     local Identity = require("concordance/identity")
-    local BookFormat = require("concordance/bookformat")
+    local BookFormat = require("concordance/book/format")
     local L = newStore("L")
     local U = {}
     for i = 1, 9 do U[i] = string.format("00000000-0000-4000-8000-%012d", i) end
@@ -838,7 +838,7 @@ do
     -- Through the interface: a file's links are found under its sidecar's
     -- MD5 or its own.
     local Identity = require("concordance/identity")
-    local BookStore = require("concordance/bookstore")
+    local BookStore = require("concordance/book/store")
     local R = newStore("RI")
     Identity.setup{
         id_store = function() return R end,

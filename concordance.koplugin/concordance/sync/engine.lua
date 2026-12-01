@@ -13,7 +13,7 @@ is synced whenever annotations are.
 
 Everything KOReader-specific is passed in (`deps`), so tests can drive it:
 
-    store                 concordance/store instance (joinVersions after the
+    store                 concordance/stats/store instance (joinVersions after the
                           book identity's groups change)
     makeTransport()       -> transport (called in the subprocess)
     spawn(fn)             -> handle | nil, err     run fn in a subprocess
@@ -34,15 +34,15 @@ Everything KOReader-specific is passed in (`deps`), so tests can drive it:
     logger, time_limit, poll_interval, max_events, max_download_bytes
     clock()               optional, -> milliseconds, for the timings (a
                           monotonic wall clock on a device; os.clock by default)
-    zstd                  optional, concordance/zstd by default
-    ann                   optional, annotation sync: { store (concordance/annstore),
+    zstd                  optional, concordance/core/zstd by default
+    ann                   optional, annotation sync: { store (concordance/ann/store),
                           enabled() -> bool (optional), collect() (record the open book's
                           changes), afterSync(run), max_records }
     book                  optional, book data sync, synced with annotations:
-                          { store (concordance/bookstore), collect(), afterSync(run),
+                          { store (concordance/book/store), collect(), afterSync(run),
                           max_records }
     id                    optional, book identity, synced with annotations:
-                          { store (concordance/idstore), files() -> { { path, md5,
+                          { store (concordance/id/store), files() -> { { path, md5,
                           size, mtime }, … } (book files to read, main process),
                           scan(item) -> info | nil, why (reads one, in the
                           subprocess), collect() (optional: record facts from
@@ -55,12 +55,12 @@ Segments are written and read as plain .jsonl here; they're compressed
 just before upload and decompressed just before import.
 --]]
 
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local IdFormat = require("concordance/idformat")
-local Codec = require("concordance/codec")
-local NetJob = require("concordance/netjob")
-local Pack = require("concordance/pack")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local IdFormat = require("concordance/id/format")
+local Codec = require("concordance/core/codec")
+local NetJob = require("concordance/sync/netjob")
+local Pack = require("concordance/sync/pack")
 local Problems = require("concordance/problems")
 local Util = require("concordance/util")
 
@@ -124,7 +124,7 @@ local DEFAULTS = {
     full_list_interval = 24 * 3600, -- seconds between full listings of every device folder
     full_list_max_interval = 7 * 24 * 3600, -- a full listing at least this often, even with nothing sent
     pack_grace = Pack.GRACE,   -- seconds between a pack appearing and its segments being deleted
-    pack = true,               -- pack this device's small segments (see pack.lua)
+    pack = true,               -- pack this device's small segments (see sync/pack.lua)
     max_id_records = 5000,     -- identity records per uploaded segment
     id_scan_seconds = 60,      -- reading book files after the network step
     id_scan_seconds_interactive = 5,
@@ -346,7 +346,7 @@ function Engine:_step(run, stage)
 end
 
 function Engine:_zstd()
-    if not self.deps.zstd then self.deps.zstd = require("concordance/zstd") end
+    if not self.deps.zstd then self.deps.zstd = require("concordance/core/zstd") end
     return self.deps.zstd
 end
 
@@ -504,7 +504,7 @@ function Engine:_export(run)
     })
     run.meta_key = Codec.encode{ name = name, packed = packed, versions = versions or {} }
     tl = self:_lap(run, "export", "metadata", tl)
-    -- Packing, on full listings (see netjob.lua and pack.lua).
+    -- Packing, on full listings (see sync/netjob.lua and sync/pack.lua).
     local pack_params
     if run.full_list and d.pack then
         pack_params = self:_packParams()
@@ -515,7 +515,7 @@ function Engine:_export(run)
         end
     end
     -- Folders are skipped only once this server's folder dates are known
-    -- to follow changes (see netjob.lua).
+    -- to follow changes (see sync/netjob.lua).
     local dates_known = self.status.folder_dates == "reliable"
     local dates_ok = self.status.folder_dates ~= "unreliable"
     -- This device has sent files to the folder before: they must be there.
@@ -1103,7 +1103,7 @@ function Engine:_finishStatus(run)
     local d = self.deps
     local tl = d.clock()
     if run.missing_own then
-        -- Not this device's folder after all (see netjob.lua): don't take it
+        -- Not this device's folder after all (see sync/netjob.lua): don't take it
         -- as where segments go, so the right one, once set, isn't new.
         local ok, err = pcall(d.store.forgetLocation, d.store)
         if not ok then self:_problem("engine:forget", "Forgetting the old server folder failed", "Concordance: forgetting the folder failed:", err) end

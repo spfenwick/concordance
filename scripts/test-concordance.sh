@@ -32,7 +32,7 @@ export KOREADER_SRC
 STATSYNC_TMP=${STATSYNC_TMP:-$(mktemp -d "${TMPDIR:-/tmp}/statsync-test.XXXXXX")}
 export STATSYNC_TMP
 
-"$lua_bin" tests/check_lua_syntax.lua concordance.koplugin/*.lua concordance.koplugin/concordance/*.lua
+"$lua_bin" tests/check_lua_syntax.lua concordance.koplugin/*.lua concordance.koplugin/concordance/*.lua concordance.koplugin/concordance/*/*.lua
 
 what=${1:-all}
 case "$what" in

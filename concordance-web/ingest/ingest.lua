@@ -18,15 +18,15 @@ package.path = script_dir .. "/?.lua;" .. package.path
 
 local K = require("koreader")
 local lfs = require("lfs")
-local Codec = require("concordance/codec")
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local IdFormat = require("concordance/idformat")
-local Store = require("concordance/store")
-local AnnStore = require("concordance/annstore")
-local BookStore = require("concordance/bookstore")
-local IdStore = require("concordance/idstore")
-local Zstd = require("concordance/zstd")
+local Codec = require("concordance/core/codec")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local IdFormat = require("concordance/id/format")
+local Store = require("concordance/stats/store")
+local AnnStore = require("concordance/ann/store")
+local BookStore = require("concordance/book/store")
+local IdStore = require("concordance/id/store")
+local Zstd = require("concordance/core/zstd")
 local md5 = require("ffi/sha2").md5
 
 local reading_dir, data_dir = arg[1], arg[2]

@@ -4,8 +4,8 @@
 -- order). After everyone has synced, every device must hold the same
 -- highlights and the same book data.
 --
--- The stores are driven directly (concordance/annstore.lua,
--- concordance/bookstore.lua), as annsync.lua and booksync.lua drive them:
+-- The stores are driven directly (concordance/ann/store.lua,
+-- concordance/book/store.lua), as ann/sync.lua and book/sync.lua drive them:
 -- observe the local state, export, import, plan, apply, applied.
 -- Run through scripts/test-concordance.sh, which sets KOREADER_SRC.
 --
@@ -14,10 +14,10 @@
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local AnnFormat = require("concordance/annformat")
-local AnnStore = require("concordance/annstore")
-local BookFormat = require("concordance/bookformat")
-local BookStore = require("concordance/bookstore")
+local AnnFormat = require("concordance/ann/format")
+local AnnStore = require("concordance/ann/store")
+local BookFormat = require("concordance/book/format")
+local BookStore = require("concordance/book/store")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/converge"
 S.rmrf(TMP)

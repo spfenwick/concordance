@@ -9,7 +9,7 @@
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
-local Codec = require("concordance/codec")
+local Codec = require("concordance/core/codec")
 
 local TMP = assert(os.getenv("STATSYNC_TMP")) .. "/plugin"
 S.rmrf(TMP)
@@ -251,13 +251,13 @@ connected = true
 -- Another device's reading of the open book shows up in the open book's totals
 local other = S.newDevice("other", TMP .. "/other")
 other:read(book, { { 10, 5000, 100 }, { 11, 5100, 100 } })
-local Store = require("concordance/store")
-local WebDav = require("concordance/webdav")
+local Store = require("concordance/stats/store")
+local WebDav = require("concordance/sync/webdav")
 local ost = Store.new{ sq3 = S.SQ3, stats_path = other.db, state_path = other.state }
 local seg = TMP .. "/other.jsonl"
 ost:export{ device_id = "otherdev", out_path = seg, now = 1, max_events = 1000 }
 local dav = WebDav.new{ http = S.Http.new(), address = server.url, username = "u", password = "p", root = "KOReader/Reading" }
-check(require("concordance/zstd").compressFile(seg, seg .. ".zst"), "other device's segment compressed")
+check(require("concordance/core/zstd").compressFile(seg, seg .. ".zst"), "other device's segment compressed")
 dav:mkdir("devices/otherdev")
 check(dav:put_new("devices/otherdev/seg-0000000001.jsonl.zst", seg .. ".zst"), "other device's segment uploaded")
 local time_before = stats.book_read_time
@@ -389,7 +389,7 @@ reader.dialog = reader
 reader.annotation.annotations = { sidecar.annotations[1] }
 package.loaded["apps/reader/readerui"].instance = reader
 local other_seg = TMP .. "/other-ann.jsonl"
-local AnnFormat = require("concordance/annformat")
+local AnnFormat = require("concordance/ann/format")
 local XP2 = "/body/DocFragment[5]/body/p[1]/text().0"
 S.writeFile(other_seg, table.concat({
     AnnFormat.headerLine("otherdev", 1),
@@ -400,7 +400,7 @@ S.writeFile(other_seg, table.concat({
     AnnFormat.trailerLine(1, 1),
 }, "\n") .. "\n")
 local fresh = WebDav.new{ http = S.Http.new(), address = server.url, username = "u", password = "p", root = FRESH }
-check(require("concordance/zstd").compressFile(other_seg, other_seg .. ".zst"), "other device's annotations compressed")
+check(require("concordance/core/zstd").compressFile(other_seg, other_seg .. ".zst"), "other device's annotations compressed")
 fresh:mkdir("devices/otherdev")
 check(fresh:put_new("devices/otherdev/ann-0000000001.jsonl.zst", other_seg .. ".zst"), "other device's annotations uploaded")
 item("Highlights and books", "Sync now").callback()

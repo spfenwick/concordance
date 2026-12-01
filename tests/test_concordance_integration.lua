@@ -8,17 +8,17 @@
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local AnnFormat = require("concordance/annformat")
-local AnnStore = require("concordance/annstore")
-local BookFormat = require("concordance/bookformat")
-local BookStore = require("concordance/bookstore")
-local Codec = require("concordance/codec")
-local Zstd = require("concordance/zstd")
-local Engine = require("concordance/engine")
-local IdFormat = require("concordance/idformat")
-local IdStore = require("concordance/idstore")
-local Store = require("concordance/store")
-local WebDav = require("concordance/webdav")
+local AnnFormat = require("concordance/ann/format")
+local AnnStore = require("concordance/ann/store")
+local BookFormat = require("concordance/book/format")
+local BookStore = require("concordance/book/store")
+local Codec = require("concordance/core/codec")
+local Zstd = require("concordance/core/zstd")
+local Engine = require("concordance/sync/engine")
+local IdFormat = require("concordance/id/format")
+local IdStore = require("concordance/id/store")
+local Store = require("concordance/stats/store")
+local WebDav = require("concordance/sync/webdav")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/integration"
 S.rmrf(TMP)
@@ -647,7 +647,7 @@ check(#aplan == 1 and aplan[1].op == "add" and aplan[1].item.note == "from B's f
 -- 10. Packs ---------------------------------------------------------------------------------------
 -- Packing needs only a few segments here, and deleting waits for nothing,
 -- so it all happens in this test.
-local Pack = require("concordance/pack")
+local Pack = require("concordance/sync/pack")
 Pack.MIN = 3
 for _, d in ipairs(devices) do d.engine.deps.pack_grace = 0 end
 local function fullListingNext(list)

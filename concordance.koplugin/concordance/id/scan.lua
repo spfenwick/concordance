@@ -20,7 +20,7 @@ IdScan.scan(path, deps) -> info or nil, why
 info = { md5 (the file's own partial MD5), uuids, ids, title, authors, sig }
 --]]
 
-local IdFormat = require("concordance/idformat")
+local IdFormat = require("concordance/id/format")
 
 local IdScan = {}
 

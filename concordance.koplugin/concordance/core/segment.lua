@@ -1,6 +1,6 @@
 --[[--
-What the four segment formats share (statistics: codec.lua, annotations:
-annformat.lua, book data: bookformat.lua, book identity: idformat.lua).
+What the four segment formats share (statistics: core/codec.lua, annotations:
+ann/format.lua, book data: book/format.lua, book identity: id/format.lua).
 
 A segment is JSON lines: a header ({"t":"h","format":…,"v":…,"minor":…,
 "device":…,"created":…}), then records, then a trailer ({"t":"end",…})
@@ -9,7 +9,7 @@ records about it. A reader rejects another major version (v) and skips
 record types it doesn't know (a newer minor version).
 --]]
 
-local Codec = require("concordance/codec")
+local Codec = require("concordance/core/codec")
 
 local Segment = {}
 

@@ -348,8 +348,8 @@ end
 -- that write as they go must roll back on error.
 function Codec.readSegment(path, handlers)
     -- Required here, not at the top: tools/concordance-dump.lua embeds this
-    -- file on its own, and segment.lua requires this one.
-    local Segment = require("concordance/segment")
+    -- file on its own, and core/segment.lua requires this one.
+    local Segment = require("concordance/core/segment")
     local function valid() return true end -- parseLine has checked it
     return Segment.read(path, {
         format = Codec.FORMAT, versions = { [Codec.VERSION] = true }, check_device = true,

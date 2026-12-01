@@ -1,6 +1,6 @@
 --[[--
 Collections and favorites sync inside KOReader. Synced with book data, in
-its stream (see bookformat.lua and docs/BOOKDATA.md):
+its stream (see book/format.lua and docs/BOOKDATA.md):
 
 - A book's membership of a collection is the book property coll.<id>
   (true, or cleared when it's taken out), under the book's partial MD5, so
@@ -25,7 +25,7 @@ collections (KOReader drops missing files): what this device saw of it is
 forgotten, and the book is put back in its collections if it comes back.
 --]]
 
-local BookFormat = require("concordance/bookformat")
+local BookFormat = require("concordance/book/format")
 local Problems = require("concordance/problems")
 
 local CollSync = {}

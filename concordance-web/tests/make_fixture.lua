@@ -13,11 +13,11 @@ local script_dir = (arg[0]:match("^(.*)/") or ".")
 package.path = script_dir .. "/../ingest/?.lua;" .. package.path
 require("koreader")
 local lfs = require("lfs")
-local Codec = require("concordance/codec")
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local IdFormat = require("concordance/idformat")
-local Zstd = require("concordance/zstd")
+local Codec = require("concordance/core/codec")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local IdFormat = require("concordance/id/format")
+local Zstd = require("concordance/core/zstd")
 local md5 = require("ffi/sha2").md5
 
 local out = assert(arg[1], "usage: luajit make_fixture.lua <Reading folder>")

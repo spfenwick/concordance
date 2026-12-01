@@ -70,7 +70,7 @@ Done 11 November 2026, with tests for each; all suites pass.
    later.
 4. **KEPUB:** save as `.kepub.epub`.
 5. **Passwords with `%`:** build the `Authorization` header by hand in
-   `athenaeum/http.lua`, as `webdav.lua` does.
+   `athenaeum/http.lua`, as `sync/webdav.lua` does.
 
 ### Phase 2: sync correctness
 
@@ -88,7 +88,7 @@ differently from what is written below:
 
 6. **Finding 6:** when the device's last-seen hash equals the merged
    record's, stamp the edit `max(now, merged.updated + 1)` in
-   `annstore.lua` and `bookstore.lua`. Add a test with one device's clock
+   `ann/store.lua` and `book/store.lua`. Add a test with one device's clock
    ahead.
 7. **Finding 2:** refuse `settings.reader.lua` and `defaults.custom.lua` in
    `Engine.excluded` with a logged reason, and say so in `SETTINGS.md`.

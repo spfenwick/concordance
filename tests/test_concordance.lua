@@ -9,11 +9,11 @@
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local Codec = require("concordance/codec")
-local Store = require("concordance/store")
-local NetJob = require("concordance/netjob")
-local Engine = require("concordance/engine")
-local WebDav = require("concordance/webdav")
+local Codec = require("concordance/core/codec")
+local Store = require("concordance/stats/store")
+local NetJob = require("concordance/sync/netjob")
+local Engine = require("concordance/sync/engine")
+local WebDav = require("concordance/sync/webdav")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set")
 S.rmrf(TMP)
@@ -58,7 +58,7 @@ do
     check(Codec.segmentSeq("seg-0000000007.jsonl") == nil, "0.2.2's uncompressed segments not taken for these")
 
     -- zstd
-    local Zstd = require("concordance/zstd")
+    local Zstd = require("concordance/core/zstd")
     local text = string.rep('{"t":"e","md5":"0123456789abcdef0123456789abcdef","page":1,"start":1,"dur":5,"tp":9}\n', 500)
     local packed = assert(Zstd.compress(text))
     check(#packed < #text / 10 and Zstd.decompress(packed) == text, "zstd round trip (" .. #text .. " -> " .. #packed .. ")")
@@ -814,10 +814,10 @@ end
 -- Engine: what goes wrong with highlights, book data and book identity ---------------------
 
 local Problems = require("concordance/problems")
-local Zstd = require("concordance/zstd")
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local IdFormat = require("concordance/idformat")
+local Zstd = require("concordance/core/zstd")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local IdFormat = require("concordance/id/format")
 
 -- The three streams synced with annotations, as the engine names them in
 -- its messages and run fields.
@@ -1022,12 +1022,12 @@ do -- a stream's segment that comes in while that stream is off, or can't be unp
 end
 
 -- Packs ------------------------------------------------------------------------------------
-local Pack = require("concordance/pack")
-local AnnFormat = require("concordance/annformat")
-local AnnStore = require("concordance/annstore")
-local BookFormat = require("concordance/bookformat")
-local BookStore = require("concordance/bookstore")
-local Zstd = require("concordance/zstd")
+local Pack = require("concordance/sync/pack")
+local AnnFormat = require("concordance/ann/format")
+local AnnStore = require("concordance/ann/store")
+local BookFormat = require("concordance/book/format")
+local BookStore = require("concordance/book/store")
+local Zstd = require("concordance/core/zstd")
 
 
 -- A pack leaves the database exactly as importing its segments does.

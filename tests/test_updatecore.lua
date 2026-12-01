@@ -68,7 +68,7 @@ check(UpdateCore.isNewer("0.10.0", "0.9.9") and not UpdateCore.isNewer("0.1.0", 
 local U = UpdateCore.new{ name = "concordance", title = "Concordance", settings_key = "concordance_updates" }
 check(U.release_tag == "concordance" and U.folder == "concordance.koplugin", "release tag and folder from the name")
 check(U.entryPath("concordance.koplugin/main.lua") == "main.lua", "entry in the plugin folder")
-check(U.entryPath("concordance.koplugin/concordance/store.lua") == "concordance/store.lua", "entry in a subfolder")
+check(U.entryPath("concordance.koplugin/concordance/stats/store.lua") == "concordance/stats/store.lua", "entry in a subfolder")
 check(U.entryPath("knuthplass.koplugin/main.lua") == nil, "another plugin's folder rejected")
 check(U.entryPath("concordance.koplugin/") == nil and U.entryPath("main.lua") == nil, "no file / no folder rejected")
 check(U.entryPath("concordance.koplugin/../evil.lua") == nil and U.entryPath("concordance.koplugin/a/../../x") == nil,
