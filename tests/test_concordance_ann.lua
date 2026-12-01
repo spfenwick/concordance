@@ -100,7 +100,7 @@ local function newDev(name)
     dev.store = AnnStore.new{ sq3 = S.SQ3, state_path = dir .. "/statsync.sqlite3" }
     dev.sync = AnnSync.new{
         store = dev.store, getDeviceId = function() return dev.id end, now = function() return clock end,
-        logger = quiet, enabled = function() return true end,
+        logger = quiet,
         schedule = function(delay, fn) if delay > 0 then dev.later = fn else fn() end end,
         readerUI = function() return dev.ui end,
         event = { new = function(_, name, args) return { name = name, args = args } end },

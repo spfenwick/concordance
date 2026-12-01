@@ -81,7 +81,7 @@ local function newDev(name)
     d.store = BookStore.new{ sq3 = S.SQ3, state_path = dir .. "/state.sqlite3", md5 = digest }
     d.sync = CollSync.new{
         store = d.store, getDeviceId = function() return name end, now = function() return clock end,
-        logger = quiet, enabled = function() return true end,
+        logger = quiet,
         schedule = function(_, fn) table.insert(d.scheduled, fn) end,
         readcollection = d.rc, docsettings = false, lfs = lfs,
         partial_md5 = function(path) return digest(S.readFile(path)) end,

@@ -141,8 +141,7 @@ Also: `cache/concordance/` (temporary files, and settings sync's checksums),
 and the updater's setting (`concordance_updates` in
 `settings.reader.lua`, kept per device).
 
-Logs: statistics and highlights messages start with `StatSync:`, the rest
-with `Concordance:`, in KOReader's `crash.log`. Passwords are never logged.
+Logs: messages start with `Concordance:` in KOReader's `crash.log`. Passwords are never logged.
 
 Problems are also shown on screen: when something Concordance relies on in
 KOReader or ZenOS is missing or has changed (checked at start and when the

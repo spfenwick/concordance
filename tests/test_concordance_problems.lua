@@ -105,7 +105,7 @@ do
         store = { observeMany = function() return {} end, history = function() return { x = { hash = 1, seen = 2, group = {} } } end },
         finder = { md5s = function() return {} end, paths = function() return {} end, findMd5s = function() end },
         getDeviceId = function() return "d" end, now = os.time, logger = quiet,
-        schedule = function() end, enabled = function() return true end,
+        schedule = function() end,
         readhistory = { reload = function() end }, idle = function() return true end,
     }
     local n, why = h:apply(true)
@@ -114,7 +114,7 @@ do
     local CollSync = require("concordance/collsync")
     local c = CollSync.new{
         store = {}, getDeviceId = function() return "d" end, now = os.time, logger = quiet,
-        schedule = function() end, enabled = function() return true end,
+        schedule = function() end,
         readcollection = { write = function() end }, docsettings = false,
     }
     check(c:observe() == 0 and Problems.has("check:ReadCollection.coll"), "no ReadCollection.coll: reported, nothing done")
