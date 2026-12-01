@@ -811,6 +811,216 @@ do -- the statistics export failing in the subprocess fails the sync, before any
     check(not e.running, "the engine is idle afterwards")
 end
 
+-- Engine: what goes wrong with highlights, book data and book identity ---------------------
+
+local Problems = require("concordance/problems")
+local Zstd = require("concordance/zstd")
+local AnnFormat = require("concordance/annformat")
+local BookFormat = require("concordance/bookformat")
+local IdFormat = require("concordance/idformat")
+
+-- The three streams synced with annotations, as the engine names them in
+-- its messages and run fields.
+local ENGINE_STREAMS = {
+    { id = "ann", label = "annotations", collect = "engine:ann-collect", record = "engine:record-ann-upload",
+      off = "annotation sync is off", upload = "annotation upload failed" },
+    { id = "book", label = "book data", collect = "engine:book-collect", record = "engine:record-book-upload",
+      off = "book data sync is off", upload = "book data upload failed" },
+    { id = "id", label = "book identity", collect = "engine:id-matches", record = "engine:record-id-upload",
+      off = "book identity sync is off", upload = "book identity upload failed" },
+}
+
+-- A stream's deps with a store that has `records` (a number, or nil for
+-- nothing) to send; opts.collect_fails, opts.record_fails.
+local function fakeStream(records, opts)
+    opts = opts or {}
+    local f = { imported = 0 }
+    f.dep = {
+        store = {
+            export = function(_, o)
+                if not records then return nil end
+                S.writeFile(o.out_path, string.rep("x", 100) .. "\n")
+                return { records = records, size = 101 }
+            end,
+            markExported = function()
+                if opts.record_fails then error("state database is read-only") end
+                return records
+            end,
+            importSegment = function()
+                f.imported = f.imported + 1
+                return { records = 1, applied = 1, affected = {} }
+            end,
+        },
+        collect = function() if opts.collect_fails then error("sidecar unreadable") end end,
+        files = function() return {} end,
+    }
+    return f
+end
+
+-- An engine whose statistics have nothing to send, and whose network step
+-- runs at once against transport (by default an empty in-memory server).
+-- Returns the engine, the run as onDone got it, and the warnings logged.
+local function streamEngine(name, deps)
+    local tasks, out = {}, { warnings = {}, debug = {} }
+    local d = {
+        store = {
+            export = function() return nil end,
+            seenSegments = function() return {} end,
+            badSegments = function() return {} end,
+            recordBad = function(_, ...) out.bad = { ... } end,
+        },
+        work_dir = TMP .. "/" .. name, tmp_dir = TMP .. "/" .. name .. "/in",
+        logger = { info = function() end, dbg = function(...) out.debug[#out.debug + 1] = table.concat({ ... }, " ") end,
+                   warn = function(...)
+                       local parts = {}
+                       for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
+                       out.warnings[#out.warnings + 1] = table.concat(parts, " ")
+                   end },
+        schedule = function(_, fn) table.insert(tasks, fn) end,
+        now = function() return 1700000000 end,
+        canRun = function() return true end,
+        flush = function() end,
+        getDeviceId = function() return "dev1" end,
+        spawn = function(fn) return { fn = fn } end,
+        isDone = function(h)
+            if not h.ran then h.ran = true; h.fn(); collectgarbage("restart") end
+            return true
+        end,
+        kill = function() end,
+        makeTransport = function() return memTransport() end,
+        saveStatus = function(st) out.status = st end,
+        onDone = function(_, run) out.run = run end,
+        pack = false,
+    }
+    for k, v in pairs(deps) do d[k] = v end
+    local e = Engine.new(d)
+    function out.sync()
+        Problems.reset()
+        out.run, out.warnings, out.debug = nil, {}, {}
+        e:request(name)
+        while #tasks > 0 do table.remove(tasks, 1)() end
+        return out.run
+    end
+    return e, out
+end
+
+local function logged(lines, text)
+    for _, l in ipairs(lines) do
+        if l:find(text, 1, true) then return true end
+    end
+    return false
+end
+
+do -- compressing a stream's changes fails: the sync fails before the network step
+    for _, s in ipairs(ENGINE_STREAMS) do
+        local deps = { zstd = { compressFile = function() return nil, "no space left" end } }
+        for _, o in ipairs(ENGINE_STREAMS) do deps[o.id] = fakeStream(o == s and 3 or nil).dep end
+        local made = false
+        deps.makeTransport = function() made = true; return memTransport() end
+        local _, out = streamEngine("engine-compress-" .. s.id, deps)
+        local run = out.sync()
+        check(run and run.error == "compressing " .. s.label .. ": no space left",
+            s.id .. ": a compression failure fails the sync (" .. tostring(run and run.error) .. ")")
+        check(not made, s.id .. ": and the network step doesn't start")
+    end
+end
+
+do -- collecting a stream's changes fails: reported, and the sync carries on
+    local deps = {}
+    for _, s in ipairs(ENGINE_STREAMS) do deps[s.id] = fakeStream(1, { collect_fails = true }).dep end
+    local transport = memTransport()
+    deps.makeTransport = function() return transport end
+    local _, out = streamEngine("engine-collect-fail", deps)
+    local run = out.sync()
+    check(run and not run.error, "a failed collect doesn't fail the sync (" .. tostring(run and run.error) .. ")")
+    for _, s in ipairs(ENGINE_STREAMS) do
+        check(Problems.has(s.collect), s.id .. ": the failed collect is reported (" .. s.collect .. ")")
+        check(run and run[s.id .. "_uploaded"], s.id .. ": what was recorded before is still sent")
+    end
+end
+
+do -- an upload that can't be recorded: reported, not counted, and not a failed sync
+    local deps = {}
+    for _, s in ipairs(ENGINE_STREAMS) do deps[s.id] = fakeStream(2, { record_fails = true }).dep end
+    local transport = memTransport()
+    deps.makeTransport = function() return transport end
+    local _, out = streamEngine("engine-record-fail", deps)
+    local run = out.sync()
+    check(run and not run.error, "the sync itself succeeds (" .. tostring(run and run.error) .. ")")
+    for _, s in ipairs(ENGINE_STREAMS) do
+        check(Problems.has(s.record), s.id .. ": the upload not recorded is reported (" .. s.record .. ")")
+        check(run and run[s.id .. "_uploaded"] == nil and run[s.id .. "_uploaded_records"] == 0,
+            s.id .. ": and not counted as sent")
+        check(logged(out.warnings, "state database is read-only"), s.id .. ": and the error is logged")
+    end
+    local sent = 0
+    for p in pairs(transport.files) do
+        if p:find("/dev1/", 1, true) and p:find("%.jsonl%.zst$") then sent = sent + 1 end
+    end
+    check(sent == 3, "the uploads themselves went to the server (" .. sent .. ")")
+end
+
+do -- an upload that fails: kept as the stream's error, and the status's
+    local deps = {}
+    for _, s in ipairs(ENGINE_STREAMS) do deps[s.id] = fakeStream(2).dep end
+    deps.makeTransport = function()
+        local t = memTransport()
+        function t:put_new() return nil, "HTTP 507" end
+        return t
+    end
+    local _, out = streamEngine("engine-upload-fail", deps)
+    local run = out.sync()
+    for _, s in ipairs(ENGINE_STREAMS) do
+        local err = run and run[s.id .. "_upload_error"]
+        check(type(err) == "string" and err ~= "", s.id .. ": the failed upload is kept (" .. tostring(err) .. ")")
+        check(logged(out.warnings, s.upload),
+            s.id .. ": and logged")
+        check(run and run[s.id .. "_uploaded"] == nil, s.id .. ": nothing counted as sent")
+    end
+    check(out.status and out.status.last_error == run.ann_upload_error,
+        "the status's last error is the first stream's (" .. tostring(out.status and out.status.last_error) .. ")")
+end
+
+do -- a stream's segment that comes in while that stream is off, or can't be unpacked
+    for _, s in ipairs(ENGINE_STREAMS) do
+        local f = fakeStream(nil)
+        local e, out = streamEngine("engine-import-" .. s.id, { [s.id] = f.dep })
+        local dir = TMP .. "/engine-import-" .. s.id
+        S.mkdirp(dir)
+        local function item(data)
+            local path = dir .. "/" .. s.id .. "-0000000001.jsonl.zst"
+            S.writeFile(path, data)
+            return { stream = s.id, device = "dev2", name = s.id .. "-0000000001.jsonl.zst", size = #data, path = path }
+        end
+        local function newRun(on)
+            local run = { qi = 1, timing = {}, segments_bad = 0, [s.id] = on }
+            for _, k in ipairs({ "imported_records", "applied", "segments_imported" }) do run[s.id .. "_" .. k] = 0 end
+            return run
+        end
+
+        local packed = assert(Zstd.compress('{"t":"h"}\n'))
+        local off = newRun(false)
+        local it = item(packed)
+        check(e:_importOne(off, it) == nil, s.id .. ": a segment for a stream that's off doesn't fail the import")
+        check(f.imported == 0 and off[s.id .. "_segments_imported"] == 0, s.id .. ": and isn't imported")
+        check(logged(out.debug, s.off), s.id .. ": the skip is logged (" .. s.off .. ")")
+        check(not out.bad, s.id .. ": nor recorded as bad, so a later sync with it on imports it")
+        check(not S.readFile(it.path) and not S.readFile(it.path .. ".jsonl"), s.id .. ": its files are removed")
+
+        local on = newRun(true)
+        check(e:_importOne(on, item("not zstd")) == nil, s.id .. ": a segment that can't be unpacked doesn't fail the import")
+        check(on.segments_bad == 1 and f.imported == 0, s.id .. ": it's counted as bad, not imported")
+        local fmt = ({ ann = AnnFormat, book = BookFormat, id = IdFormat })[s.id]
+        check(out.bad and out.bad[1] == "dev2" and out.bad[6] == fmt.BAD_VERSION,
+            s.id .. ": and recorded as bad for this reader's version of the format")
+
+        local good = newRun(true)
+        e:_importOne(good, item(packed))
+        check(f.imported == 1 and good[s.id .. "_segments_imported"] == 1 and good[s.id .. "_applied"] == 1,
+            s.id .. ": a good one is imported and counted")
+    end
+end
+
 -- Packs ------------------------------------------------------------------------------------
 local Pack = require("concordance/pack")
 local AnnFormat = require("concordance/annformat")
