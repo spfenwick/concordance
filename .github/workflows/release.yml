@@ -136,7 +136,7 @@ jobs:
           set -euo pipefail
           tag="v$VERSION"
           mkdir -p out
-          zip -qrX "out/$PLUGIN.koplugin.zip" "$PLUGIN.koplugin"
+          zip -qrX "out/$PLUGIN.koplugin.zip" "$PLUGIN.koplugin" -x '*.md'
           sha=$(sha256sum "out/$PLUGIN.koplugin.zip" | cut -d' ' -f1)
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$PLUGIN.koplugin.zip"
           jq -n --arg v "$VERSION" --arg file "$PLUGIN.koplugin.zip" --arg url "$url" --arg sha "$sha" \
