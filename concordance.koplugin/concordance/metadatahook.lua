@@ -1,6 +1,6 @@
 --[[--
 Edits made in ZenOS's metadata editor, kept where Concordance syncs them
-(see BOOKDATA.md, "Edits in ZenOS's metadata editor").
+(see docs/BOOKDATA.md, "Edits in ZenOS's metadata editor").
 
 ZenOS writes an edit to an EPUB into the file itself, then removes every
 title, author, series... override from the book's custom metadata. Concordance

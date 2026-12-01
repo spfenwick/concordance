@@ -5,15 +5,15 @@ the same on several devices, through a server set up in Cloud storage.
 - Settings (with chosen plugins, patches, dictionaries, fonts and style
   tweaks): concordance/settings_engine.lua does the syncing, in a separate
   process; concordance/remote.lua talks to the server (Dropbox or WebDAV).
-  See SETTINGS.md.
+  See docs/SETTINGS.md.
 - Statistics and annotations: concordance/engine.lua runs the sync,
   concordance/store.lua the databases, concordance/webdav.lua and
   concordance/netjob.lua the network (in a subprocess), concordance/plugin.lua
   connects them to KOReader. Annotations: concordance/annstore.lua (data),
   concordance/annsync.lua (in the reader). Book data (status, rating, review,
   custom metadata, handmade table of contents), synced with annotations:
-  concordance/bookstore.lua and concordance/booksync.lua. See DESIGN.md,
-  ANNOTATIONS.md and BOOKDATA.md.
+  concordance/bookstore.lua and concordance/booksync.lua. See docs/DESIGN.md,
+  docs/ANNOTATIONS.md and docs/BOOKDATA.md.
 --]]
 
 local ConfirmBox = require("ui/widget/confirmbox")

@@ -1,5 +1,5 @@
 --[[--
-Reading progress across versions of a book (see IDENTITY.md, Progress).
+Reading progress across versions of a book (see docs/IDENTITY.md, Progress).
 
 KOReader's progress sync plugin (kosync.koplugin) keeps one position per
 book on its own server, keyed by the book's partial MD5, so two versions
