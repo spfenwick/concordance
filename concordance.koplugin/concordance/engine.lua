@@ -67,6 +67,53 @@ local Util = require("concordance/util")
 local Engine = {}
 Engine.__index = Engine
 
+-- The streams synced with annotations (each when its deps are given), in
+-- the order they're handled; statistics are handled on their own. A run
+-- keeps each one's state in fields named after it: run.ann (on this run),
+-- run.ann_export, run.ann_uploaded, run.ann_segments_imported, and so on.
+local STREAMS = {
+    {
+        id = "ann", format = AnnFormat, max = "max_ann_records", affected = true,
+        lap = "annotations", collect_lap = "annotations record",
+        collect_problem = { "engine:ann-collect", "Recording highlight changes failed",
+                            "Concordance: recording annotation changes failed:" },
+        compress = "compressing annotations",
+        record_problem = { "engine:record-ann-upload", "Recording a highlights upload failed",
+                           "Concordance: recording the annotation upload failed:" },
+        upload_failed = "Concordance: annotation upload failed:",
+        off = "annotation sync is off",
+    },
+    {
+        id = "book", format = BookFormat, max = "max_book_records", affected = true,
+        lap = "book data", collect_lap = "book data record",
+        collect_problem = { "engine:book-collect", "Recording book status and details failed",
+                            "Concordance: recording book data changes failed:" },
+        compress = "compressing book data",
+        record_problem = { "engine:record-book-upload", "Recording a book data upload failed",
+                           "Concordance: recording the book data upload failed:" },
+        upload_failed = "Concordance: book data upload failed:",
+        off = "book data sync is off",
+    },
+    {
+        id = "id", format = IdFormat, max = "max_id_records",
+        lap = "identity", collect_lap = "identity matches",
+        -- Facts other plugins have for us (Athenaeum's matches).
+        collect_problem = { "engine:id-matches", "Book identity: collecting matches failed",
+                            "Concordance: book identity: collecting matches failed:" },
+        compress = "compressing book identity",
+        record_problem = { "engine:record-id-upload", "Recording a book identity upload failed",
+                           "Concordance: recording the book identity upload failed:" },
+        upload_failed = "Concordance: book identity upload failed:",
+        off = "book identity sync is off",
+    },
+}
+local STREAM = {}
+for _, s in ipairs(STREAMS) do STREAM[s.id] = s end
+
+-- The network step's result fields for each stream's upload, statistics first.
+local UPLOADS = { NetJob.STREAMS.stats.result }
+for _, s in ipairs(STREAMS) do UPLOADS[#UPLOADS + 1] = NetJob.STREAMS[s.id].result end
+
 local DEFAULTS = {
     time_limit = 180,          -- seconds for the whole network step
     poll_interval = 1,         -- seconds between subprocess checks
@@ -163,13 +210,14 @@ function Engine:request(reason, opts)
                   stats = stats, ann = ann,
                   imported_events = 0, inserted = 0, updated = 0, uploaded_events = 0,
                   segments_imported = 0, segments_bad = 0, affected = {},
-                  ann_uploaded_records = 0, ann_imported_records = 0, ann_applied = 0,
-                  ann_segments_imported = 0, ann_affected = {},
-                  book_uploaded_records = 0, book_imported_records = 0, book_applied = 0,
-                  book_segments_imported = 0, book_affected = {},
-                  id_uploaded_records = 0, id_imported_records = 0, id_applied = 0,
-                  id_segments_imported = 0, id_scanned = 0, id_new_facts = 0,
+                  id_scanned = 0, id_new_facts = 0,
                   timing = {} }
+    for _, s in ipairs(STREAMS) do
+        for _, k in ipairs({ "uploaded_records", "imported_records", "applied", "segments_imported" }) do
+            run[s.id .. "_" .. k] = 0
+        end
+        if s.affected then run[s.id .. "_affected"] = {} end
+    end
     self.current = run
     -- Each sync reads the book store's file lists afresh (see BookStore:files).
     local bs = self.deps.book and self.deps.book.store
@@ -364,83 +412,44 @@ function Engine:_export(run)
         force_diff = run.full_list or run.full_list_skipped, -- still once a day
     } or nil
 
-    local ann_params
-    if run.ann then
-        local cok, cerr = pcall(d.ann.collect)
-        if not cok then self:_problem("engine:ann-collect", "Recording highlight changes failed", "Concordance: recording annotation changes failed:", cerr) end
-        tl = self:_lap(run, "export", "annotations record", tl)
-        run.ann_pending_path = d.work_dir .. "/ann-pending.jsonl"
-        run.ann_packed_path = run.ann_pending_path .. ".zst"
-        os.remove(run.ann_pending_path)
-        os.remove(run.ann_packed_path)
-        local aexp = d.ann.store:export{ device_id = run.device_id, out_path = run.ann_pending_path, now = d.now(),
-                                         max_records = d.ann.max_records or d.max_ann_records }
-        run.ann_export = aexp
-        if aexp then
-            local packed, perr = self:_zstd().compressFile(run.ann_pending_path, run.ann_packed_path)
-            if not packed then return self:_fail(run, "compressing annotations: " .. tostring(perr)) end
-            aexp.plain_size, aexp.size = aexp.size, packed
+    -- Highlights, book data and book identity: collected, written out and
+    -- compressed, ready to send.
+    local stream_params = {}
+    for _, s in ipairs(STREAMS) do
+        local dep = d[s.id]
+        if run.ann and dep then
+            run[s.id] = true
+            if dep.collect then
+                local cok, cerr = pcall(dep.collect)
+                if not cok then
+                    local pr = s.collect_problem
+                    self:_problem(pr[1], pr[2], pr[3], cerr)
+                end
+                tl = self:_lap(run, "export", s.collect_lap, tl)
+            end
+            local pending = d.work_dir .. "/" .. s.id .. "-pending.jsonl"
+            local packed = pending .. ".zst"
+            run[s.id .. "_pending_path"], run[s.id .. "_packed_path"] = pending, packed
+            os.remove(pending)
+            os.remove(packed)
+            local exp = dep.store:export{ device_id = run.device_id, out_path = pending, now = d.now(),
+                                          max_records = dep.max_records or d[s.max] }
+            run[s.id .. "_export"] = exp
+            if exp then
+                local size, perr = self:_zstd().compressFile(pending, packed)
+                if not size then return self:_fail(run, s.compress .. ": " .. tostring(perr)) end
+                exp.plain_size, exp.size = exp.size, size
+            end
+            stream_params[s.id] = {
+                pending = exp and { path = packed, size = exp.size } or nil,
+                bad = d.store:badSegments(s.format.BAD_VERSION),
+            }
+            tl = self:_lap(run, "export", s.lap, tl)
         end
-        ann_params = {
-            pending = aexp and { path = run.ann_packed_path, size = aexp.size } or nil,
-            bad = d.store:badSegments(AnnFormat.BAD_VERSION),
-        }
-        tl = self:_lap(run, "export", "annotations", tl)
     end
 
-    -- Book data goes with annotations.
-    local book_params
-    if run.ann and d.book then
-        run.book = true
-        local cok, cerr = pcall(d.book.collect)
-        if not cok then self:_problem("engine:book-collect", "Recording book status and details failed", "Concordance: recording book data changes failed:", cerr) end
-        tl = self:_lap(run, "export", "book data record", tl)
-        run.book_pending_path = d.work_dir .. "/book-pending.jsonl"
-        run.book_packed_path = run.book_pending_path .. ".zst"
-        os.remove(run.book_pending_path)
-        os.remove(run.book_packed_path)
-        local bexp = d.book.store:export{ device_id = run.device_id, out_path = run.book_pending_path, now = d.now(),
-                                          max_records = d.book.max_records or d.max_book_records }
-        run.book_export = bexp
-        if bexp then
-            local packed, perr = self:_zstd().compressFile(run.book_pending_path, run.book_packed_path)
-            if not packed then return self:_fail(run, "compressing book data: " .. tostring(perr)) end
-            bexp.plain_size, bexp.size = bexp.size, packed
-        end
-        book_params = {
-            pending = bexp and { path = run.book_packed_path, size = bexp.size } or nil,
-            bad = d.store:badSegments(BookFormat.BAD_VERSION),
-        }
-        tl = self:_lap(run, "export", "book data", tl)
-    end
-
-    -- Book identity goes with annotations too.
-    local id_params, scan_items, scan_seconds
-    if run.ann and d.id then
-        run.id = true
-        if d.id.collect then
-            -- Facts other plugins have for us (Athenaeum's matches).
-            local cok, cerr = pcall(d.id.collect)
-            if not cok then self:_problem("engine:id-matches", "Book identity: collecting matches failed", "Concordance: book identity: collecting matches failed:", cerr) end
-            tl = self:_lap(run, "export", "identity matches", tl)
-        end
-        run.id_pending_path = d.work_dir .. "/id-pending.jsonl"
-        run.id_packed_path = run.id_pending_path .. ".zst"
-        os.remove(run.id_pending_path)
-        os.remove(run.id_packed_path)
-        local iexp = d.id.store:export{ device_id = run.device_id, out_path = run.id_pending_path, now = d.now(),
-                                        max_records = d.id.max_records or d.max_id_records }
-        run.id_export = iexp
-        if iexp then
-            local packed, perr = self:_zstd().compressFile(run.id_pending_path, run.id_packed_path)
-            if not packed then return self:_fail(run, "compressing book identity: " .. tostring(perr)) end
-            iexp.plain_size, iexp.size = iexp.size, packed
-        end
-        id_params = {
-            pending = iexp and { path = run.id_packed_path, size = iexp.size } or nil,
-            bad = d.store:badSegments(IdFormat.BAD_VERSION),
-        }
-        tl = self:_lap(run, "export", "identity", tl)
+    local scan_items, scan_seconds
+    if run.id then
         -- Book files to read in the subprocess, after the network step.
         local fok, files, complete = pcall(d.id.files)
         if fok and files then
@@ -500,9 +509,10 @@ function Engine:_export(run)
     if run.full_list and d.pack then
         pack_params = self:_packParams()
         pack_params.deadline = os.time() + math.floor(d.time_limit / 2)
-        pack_params.caps = { stats = d.max_events, ann = d.ann and d.ann.max_records or d.max_ann_records,
-                             book = d.book and d.book.max_records or d.max_book_records,
-                             id = d.id and d.id.max_records or d.max_id_records }
+        pack_params.caps = { stats = d.max_events }
+        for _, s in ipairs(STREAMS) do
+            pack_params.caps[s.id] = d[s.id] and d[s.id].max_records or d[s.max]
+        end
     end
     -- Folders are skipped only once this server's folder dates are known
     -- to follow changes (see netjob.lua).
@@ -514,8 +524,11 @@ function Engine:_export(run)
     -- its state database deleted): list everything first, so it doesn't
     -- reuse a number.
     if not next(seen[run.device_id] or {}) then
-        if (ann_params and ann_params.pending) or (book_params and book_params.pending)
-                or (id_params and id_params.pending) then
+        local any_pending = false
+        for _, sp in pairs(stream_params) do
+            if sp.pending then any_pending = true end
+        end
+        if any_pending then
             run.full_list = true
         elseif stats_export then
             stats_export.full_list_if_any = true -- known once the subprocess has looked
@@ -532,9 +545,9 @@ function Engine:_export(run)
         full_list = run.full_list,
         tmp_dir = d.tmp_dir,
         max_download_bytes = d.max_download_bytes,
-        ann = ann_params,
-        book = book_params,
-        id = id_params,
+        ann = stream_params.ann,
+        book = stream_params.book,
+        id = stream_params.id,
         pack = pack_params,
         rewrite_meta = run.meta_key ~= nil and self.status.meta_key ~= run.meta_key,
         folders = dates_known and self.status.folders or nil,
@@ -693,7 +706,7 @@ function Engine:_collect(run)
     run.missing_own = result.missing_own
     if result.full_listed and not run.killed then run.full_listed = d.now() end
     for _, e in ipairs(result.segment_errors or {}) do self.log.warn("Concordance:", e) end
-    for _, key in ipairs({ "uploaded", "ann_uploaded", "book_uploaded", "id_uploaded" }) do
+    for _, key in ipairs(UPLOADS) do
         local u = result[key]
         if u and u.unchecked then
             self.log.warn("Concordance: the server gave no size for", u.name, "- the upload was found but its size not checked")
@@ -718,79 +731,31 @@ function Engine:_collect(run)
     os.remove(run.packed_path)
     tl = self:_lap(run, "collect", "statistics", tl)
 
-    if run.ann then
-        local aup = result.ann_uploaded
-        if aup and aup.verified then
-            local ok, n = pcall(d.ann.store.markExported, d.ann.store, run.ann_pending_path, run.device_id,
-                aup.name, aup.size, aup.etag, d.now())
-            if ok then
-                run.ann_uploaded_records = n
-                run.ann_uploaded = aup.name
-            else
-                self:_problem("engine:record-ann-upload", "Recording a highlights upload failed", "Concordance: recording the annotation upload failed:", n)
-            end
-        elseif run.ann_export and not run.error then
-            run.ann_upload_error = result.ann_upload_error or "upload didn't finish"
-            self.log.warn("Concordance: annotation upload failed:", run.ann_upload_error)
-        end
-        os.remove(run.ann_pending_path)
-        os.remove(run.ann_packed_path)
-        tl = self:_lap(run, "collect", "annotations", tl)
-    end
-
-    if run.book then
-        local bup = result.book_uploaded
-        if bup and bup.verified then
-            local ok, n = pcall(d.book.store.markExported, d.book.store, run.book_pending_path, run.device_id,
-                bup.name, bup.size, bup.etag, d.now())
-            if ok then
-                run.book_uploaded_records = n
-                run.book_uploaded = bup.name
-            else
-                self:_problem("engine:record-book-upload", "Recording a book data upload failed", "Concordance: recording the book data upload failed:", n)
-            end
-        elseif run.book_export and not run.error then
-            run.book_upload_error = result.book_upload_error or "upload didn't finish"
-            self.log.warn("Concordance: book data upload failed:", run.book_upload_error)
-        end
-        os.remove(run.book_pending_path)
-        os.remove(run.book_packed_path)
-        tl = self:_lap(run, "collect", "book data", tl)
-    end
-
-    if run.id then
-        local iup = result.id_uploaded
-        if iup and iup.verified then
-            local ok, n = pcall(d.id.store.markExported, d.id.store, run.id_pending_path, run.device_id,
-                iup.name, iup.size, iup.etag, d.now())
-            if ok then
-                run.id_uploaded_records = n
-                run.id_uploaded = iup.name
-            else
-                self:_problem("engine:record-id-upload", "Recording a book identity upload failed", "Concordance: recording the book identity upload failed:", n)
-            end
-        elseif run.id_export and not run.error then
-            run.id_upload_error = result.id_upload_error or "upload didn't finish"
-            self.log.warn("Concordance: book identity upload failed:", run.id_upload_error)
-        end
-        os.remove(run.id_pending_path)
-        os.remove(run.id_packed_path)
-        -- What reading book files found (sent with the next sync).
-        for _, sc in ipairs(type(result.scans) == "table" and result.scans or {}) do
-            local item = run.scan_items and run.scan_items[sc.i]
-            if item then
-                local ok, n = pcall(d.id.store.recordScan, d.id.store, item, sc.info, run.device_id)
+    for _, s in ipairs(STREAMS) do
+        if run[s.id] then
+            local store = d[s.id].store
+            local net = NetJob.STREAMS[s.id]
+            local sup = result[net.result]
+            if sup and sup.verified then
+                local ok, n = pcall(store.markExported, store, run[s.id .. "_pending_path"], run.device_id,
+                    sup.name, sup.size, sup.etag, d.now())
                 if ok then
-                    run.id_scanned = run.id_scanned + 1
-                    run.id_new_facts = run.id_new_facts + n
+                    run[s.id .. "_uploaded_records"] = n
+                    run[s.id .. "_uploaded"] = sup.name
                 else
-                    self:_problem("engine:id-record", "Book identity: recording a book failed", "Concordance: book identity of " .. tostring(item.path) .. " not recorded:", n)
+                    local pr = s.record_problem
+                    self:_problem(pr[1], pr[2], pr[3], n)
                 end
-                if sc.why then self.log.dbg("Concordance: book identity of", item.path, "not read:", sc.why) end
+            elseif run[s.id .. "_export"] and not run.error then
+                local uerr = result[net.err] or "upload didn't finish"
+                run[s.id .. "_upload_error"] = uerr
+                self.log.warn(s.upload_failed, uerr)
             end
+            os.remove(run[s.id .. "_pending_path"])
+            os.remove(run[s.id .. "_packed_path"])
+            if s.id == "id" then self:_recordScans(run, result) end
+            tl = self:_lap(run, "collect", s.lap, tl)
         end
-        run.id_scan_left = run.scan_items and (#run.scan_items - run.id_scanned) or 0
-        tl = self:_lap(run, "collect", "identity", tl)
     end
 
     self:_packs(run, result)
@@ -799,6 +764,25 @@ function Engine:_collect(run)
     run.queue = result.downloads or {}
     run.qi = 1
     d.schedule(0, function() self:_step(run, "import") end)
+end
+
+--- What reading book files found (sent with the next sync).
+function Engine:_recordScans(run, result)
+    local d = self.deps
+    for _, sc in ipairs(type(result.scans) == "table" and result.scans or {}) do
+        local item = run.scan_items and run.scan_items[sc.i]
+        if item then
+            local ok, n = pcall(d.id.store.recordScan, d.id.store, item, sc.info, run.device_id)
+            if ok then
+                run.id_scanned = run.id_scanned + 1
+                run.id_new_facts = run.id_new_facts + n
+            else
+                self:_problem("engine:id-record", "Book identity: recording a book failed", "Concordance: book identity of " .. tostring(item.path) .. " not recorded:", n)
+            end
+            if sc.why then self.log.dbg("Concordance: book identity of", item.path, "not read:", sc.why) end
+        end
+    end
+    run.id_scan_left = run.scan_items and (#run.scan_items - run.id_scanned) or 0
 end
 
 --- This device's packs (status.packs: name -> { stream, first, last, t,
@@ -863,9 +847,10 @@ function Engine:_packs(run, result)
     run.deleted_originals = deleted
     if deleted > 0 then self.log.info("Concordance: deleted", deleted, "segments now in packs") end
 
-    local uploaded = (result.uploaded and result.uploaded.verified) or (result.ann_uploaded and result.ann_uploaded.verified)
-        or (result.book_uploaded and result.book_uploaded.verified)
-        or (result.id_uploaded and result.id_uploaded.verified)
+    local uploaded = false
+    for _, key in ipairs(UPLOADS) do
+        if result[key] and result[key].verified then uploaded = true end
+    end
     -- Something to pack at the next full listing (see _export); a full
     -- listing packs what it uploaded itself.
     if uploaded and not run.full_listed then self.status.last_upload = d.now() end
@@ -888,7 +873,7 @@ end
 -- an e-reader can take as long again.
 local IMPORT_BUDGET_MS = 150
 
-local function isStats(item) return item.stream ~= "ann" and item.stream ~= "book" and item.stream ~= "id" end
+local function isStats(item) return STREAM[item.stream] == nil end
 
 -- One import step per UI tick, so a big first import doesn't freeze the
 -- screen: a segment of highlights, book data or book identity, or as many
@@ -910,23 +895,16 @@ end
 --- Counts a segment's import in the run; true when the run failed (database trouble).
 function Engine:_recordImport(run, item, summary, err, kind)
     local d = self.deps
-    local is_ann = item.stream == "ann"
-    local is_book = item.stream == "book"
-    local is_id = item.stream == "id"
-    if summary and is_id then
-        run.id_segments_imported = run.id_segments_imported + 1
-        run.id_imported_records = run.id_imported_records + summary.records
-        run.id_applied = run.id_applied + summary.applied
-    elseif summary and is_book then
-        run.book_segments_imported = run.book_segments_imported + 1
-        run.book_imported_records = run.book_imported_records + summary.records
-        run.book_applied = run.book_applied + summary.applied
-        for md5 in pairs(summary.affected) do run.book_affected[md5] = true end
-    elseif summary and is_ann then
-        run.ann_segments_imported = run.ann_segments_imported + 1
-        run.ann_imported_records = run.ann_imported_records + summary.records
-        run.ann_applied = run.ann_applied + summary.applied
-        for id, a in pairs(summary.affected) do run.ann_affected[id] = a end
+    local s = STREAM[item.stream]
+    if summary and s then
+        local p = s.id .. "_"
+        run[p .. "segments_imported"] = run[p .. "segments_imported"] + 1
+        run[p .. "imported_records"] = run[p .. "imported_records"] + summary.records
+        run[p .. "applied"] = run[p .. "applied"] + summary.applied
+        local affected = run[p .. "affected"]
+        if affected then
+            for k, v in pairs(summary.affected) do affected[k] = v end
+        end
     elseif kind == "skip" then
         self.log.dbg("Concordance: skipping", item.name, err)
     elseif summary then
@@ -939,8 +917,7 @@ function Engine:_recordImport(run, item, summary, err, kind)
         run.segments_bad = run.segments_bad + 1
         self.log.warn("Concordance: skipping bad segment", item.device .. "/" .. item.name .. ":", err)
         pcall(d.store.recordBad, d.store, item.device, item.name, item.size, item.etag, err,
-            is_id and IdFormat.BAD_VERSION or is_book and BookFormat.BAD_VERSION
-            or is_ann and AnnFormat.BAD_VERSION or nil)
+            s and s.format.BAD_VERSION or nil)
     else
         -- Database trouble: stop; nothing is marked, the next sync retries.
         for i = run.qi, #run.queue do os.remove(run.queue[i].path) end
@@ -957,35 +934,19 @@ function Engine:_importOne(run, item)
     local t0 = os.clock()
     local plain = item.path .. ".jsonl"
     local summary, err, kind
-    local is_ann = item.stream == "ann"
-    local is_book = item.stream == "book"
-    local is_id = item.stream == "id"
+    local s = STREAM[item.stream]
     local tl = d.clock()
     local uok, uerr = self:_zstd().decompressFile(item.path, plain)
     tl = self:_lap(run, "import", "decompress", tl)
-    if uok and is_id then
-        if run.id then
-            summary, err, kind = d.id.store:importSegment(plain, item.device, item.name, item.size, item.etag, d.now())
-        else
-            err, kind = "book identity sync is off", "skip"
-        end
-    elseif uok and is_book then
-        if run.book then
-            summary, err, kind = d.book.store:importSegment(plain, item.device, item.name, item.size, item.etag, d.now())
-        else
-            err, kind = "book data sync is off", "skip"
-        end
-    elseif uok and is_ann then
-        if run.ann then
-            summary, err, kind = d.ann.store:importSegment(plain, item.device, item.name, item.size, item.etag, d.now())
-        else
-            err, kind = "annotation sync is off", "skip"
-        end
-    else
+    if not uok then
         err, kind = "can't decompress: " .. tostring(uerr), "format"
+    elseif run[s.id] then
+        summary, err, kind = d[s.id].store:importSegment(plain, item.device, item.name, item.size, item.etag, d.now())
+    else
+        err, kind = s.off, "skip"
     end
     run.import_cpu = (run.import_cpu or 0) + (os.clock() - t0)
-    self:_lap(run, "import", is_id and "identity" or is_book and "book data" or "annotations", tl)
+    self:_lap(run, "import", s.lap, tl)
     os.remove(item.path)
     os.remove(plain)
     return self:_recordImport(run, item, summary, err, kind)
@@ -1173,8 +1134,8 @@ function Engine:_finishStatus(run)
         st.folders = next(folders) and folders or nil
     end
     st.last_attempt = run.started
-    st.last_error = run.error or run.upload_error or run.ann_upload_error or run.book_upload_error
-        or run.id_upload_error
+    st.last_error = run.error or run.upload_error
+    for _, s in ipairs(STREAMS) do st.last_error = st.last_error or run[s.id .. "_upload_error"] end
     if run.full_listed then
         if run.stats then st.last_full_list = run.full_listed end
         if run.ann then st.ann_last_full_list = run.full_listed end
@@ -1191,18 +1152,12 @@ function Engine:_finishStatus(run)
             st.imported_events = run.imported_events
             st.uploaded_events = run.uploaded_events
         end
-        if run.ann then
-            st.ann_last_success = st.last_success
-            st.ann_imported = run.ann_imported_records
-            st.ann_uploaded = run.ann_uploaded_records
-        end
-        if run.book then
-            st.book_uploaded = run.book_uploaded_records
-            st.book_imported = run.book_imported_records
-        end
-        if run.id then
-            st.id_uploaded = run.id_uploaded_records
-            st.id_imported = run.id_imported_records
+        if run.ann then st.ann_last_success = st.last_success end
+        for _, s in ipairs(STREAMS) do
+            if run[s.id] then
+                st[s.id .. "_uploaded"] = run[s.id .. "_uploaded_records"]
+                st[s.id .. "_imported"] = run[s.id .. "_imported_records"]
+            end
         end
     end
     st.bytes_up = run.result and run.result.bytes_up
@@ -1244,14 +1199,16 @@ function Engine:_finishEnd(run)
     -- progress, so a big first sync carries on by itself.
     local again = self.rerun
     self.rerun = nil
-    local progressed = run.uploaded or run.segments_imported > 0 or run.ann_uploaded or run.ann_segments_imported > 0
-        or run.book_uploaded or run.book_segments_imported > 0 or run.id_uploaded or run.id_segments_imported > 0
-        or run.id_scanned > 0
+    local progressed = run.uploaded or run.segments_imported > 0 or run.id_scanned > 0
     -- Book files left to read are read by the next automatic sync, not
     -- straight away: reading them keeps the device busy.
-    local unfinished = (run.export and run.export.more) or (run.ann_export and run.ann_export.more)
-        or (run.book_export and run.book_export.more) or (run.id_export and run.id_export.more)
-        or (run.result and run.result.remote_more) or run.killed
+    local unfinished = (run.export and run.export.more) or (run.result and run.result.remote_more) or run.killed
+    for _, s in ipairs(STREAMS) do
+        local p = s.id .. "_"
+        progressed = progressed or run[p .. "uploaded"] or run[p .. "segments_imported"] > 0
+        local exp = run[p .. "export"]
+        unfinished = unfinished or (exp and exp.more)
+    end
     if again or (progressed and unfinished) then
         local reason = again and table.concat(again.reasons, ",") or "continue"
         local opts = { interactive = again and again.interactive,
