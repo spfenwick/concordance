@@ -96,6 +96,8 @@ do
         { "half a line", { HEADER, BOOK, EV:sub(1, 20) } },
         { "data after trailer", { HEADER, BOOK, EV, Codec.trailerLine(1, 1), EV } },
         { "major version 2", { (HEADER:gsub('"v":1', '"v":2')), BOOK, EV, Codec.trailerLine(1, 1) } },
+        { "no device in header", { Codec.headerLine(nil, 1700000000), BOOK, EV, Codec.trailerLine(1, 1) } },
+        { "bad device in header", { Codec.headerLine('a"b', 1700000000), BOOK, EV, Codec.trailerLine(1, 1) } },
         { "binary", { "\31\139\8\0\0\0" } },
         { "empty", { "" } },
     }

@@ -44,6 +44,7 @@ segments still say "v":1.
 --]]
 
 local Codec = require("concordance/codec")
+local Segment = require("concordance/segment")
 
 local IdFormat = {}
 
@@ -74,9 +75,7 @@ function IdFormat.isUuid(s)
     return type(s) == "string" and s:match(UUID) ~= nil
 end
 
-local function isToken(v, max)
-    return type(v) == "string" and #v > 0 and #v <= (max or 64) and not v:find("[%c\"\\]")
-end
+local isToken = Segment.isToken
 
 local function isText(v, max)
     return v == nil or (type(v) == "string" and #v <= max)
@@ -124,10 +123,7 @@ end
 
 --- version: 2 when any record needs it (see needsV2), else 1.
 function IdFormat.headerLine(device_id, created, version)
-    return Codec.encode{
-        t = "h", format = IdFormat.FORMAT, v = version or 1, minor = IdFormat.MINOR,
-        device = device_id, created = created,
-    }
+    return Segment.headerLine(IdFormat.FORMAT, version or 1, IdFormat.MINOR, device_id, created)
 end
 
 local function list(items)
@@ -171,60 +167,31 @@ function IdFormat.trailerLine(nrecords)
     return string.format('{"t":"end","records":%d}', nrecords)
 end
 
+local SPEC = {
+    format = IdFormat.FORMAT, versions = { [1] = true, [IdFormat.VERSION] = true }, check_device = true,
+    on_header = function(header) header.needs_v2 = false end,
+    records = {
+        i = function(rec, header)
+            local ok, err = IdFormat.validRecord(rec)
+            if not ok then return nil, err end
+            rec.uuids = IdFormat.sortedUnique(rec.uuids)
+            rec.dev = header.device
+            if IdFormat.needsV2(rec) then header.needs_v2 = true end
+            return true
+        end,
+    },
+    count = "records", handler = "record",
+    count_error = "record count doesn't match trailer",
+}
+
 --- Reads an identity segment. handlers.record(rec) is called in file
 -- order. Returns the header (with header.records), or nil and an error;
 -- callers must roll back what the callback did on error.
 function IdFormat.readSegment(path, handlers)
-    handlers = handlers or {}
-    local f, ferr = io.open(path, "rb")
-    if not f then return nil, ferr end
-    local header, trailer, err
-    local nrecords, lineno = 0, 0
-    for line in f:lines() do
-        lineno = lineno + 1
-        if line:sub(-1) == "\r" then line = line:sub(1, -2) end
-        if trailer then err = "data after trailer"; break end
-        local rec, derr = Codec.decode(line)
-        if type(rec) ~= "table" or type(rec.t) ~= "string" then err = derr or "not a record"; break end
-        local t = rec.t
-        if lineno == 1 then
-            if t ~= "h" or rec.format ~= IdFormat.FORMAT then err = "missing header"; break end
-            if rec.v ~= 1 and rec.v ~= IdFormat.VERSION then err = "unsupported format version " .. tostring(rec.v); break end
-            if not isToken(rec.device) then err = "bad device in header"; break end
-            header = rec
-            header.needs_v2 = false
-        elseif t == "h" then
-            err = "second header"; break
-        elseif t == "i" then
-            local ok, verr = IdFormat.validRecord(rec)
-            if not ok then err = verr; break end
-            rec.uuids = IdFormat.sortedUnique(rec.uuids)
-            rec.dev = header.device
-            if IdFormat.needsV2(rec) then header.needs_v2 = true end
-            nrecords = nrecords + 1
-            if handlers.record then handlers.record(rec) end
-        elseif t == "end" then
-            if rec.records ~= nrecords then err = "record count doesn't match trailer"; break end
-            trailer = rec
-        end
-        -- Other record types: a newer minor version, skipped.
-    end
-    f:close()
-    if err then return nil, string.format("line %d: %s", lineno, err) end
-    if not header then return nil, "empty file" end
-    if not trailer then return nil, "truncated (no trailer)" end
-    header.records = nrecords
-    return header
+    return Segment.read(path, SPEC, handlers)
 end
 
 --- Segment file names: id-<10-digit sequence>.jsonl.zst
-function IdFormat.segmentName(seq)
-    return string.format("id-%010d.jsonl.zst", seq)
-end
-
-function IdFormat.segmentSeq(name)
-    local n = type(name) == "string" and name:match("^id%-(%d+)%.jsonl%.zst$")
-    return n and tonumber(n)
-end
+IdFormat.segmentName, IdFormat.segmentSeq = Segment.naming("id")
 
 return IdFormat
