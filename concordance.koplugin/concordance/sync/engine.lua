@@ -228,14 +228,10 @@ end
 
 local readFile = Util.readFile
 
+--- Writes a file whole (see Util.writeFile); raises if it can't.
 local function writeFileAtomic(path, data)
-    local tmp = path .. ".tmp"
-    local f = assert(io.open(tmp, "wb"))
-    f:write(data)
-    f:close()
-    assert(os.rename(tmp, path))
+    assert(Util.writeFile(path, data))
 end
-Engine.writeFileAtomic = writeFileAtomic
 
 local function listDir(dir)
     local names = {}

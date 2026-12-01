@@ -14,6 +14,27 @@ function Util.readFile(path)
     return data
 end
 
+--- Writes a file whole: into path .. temp_suffix (".tmp" by default), then
+-- renamed over path, so path is never left half-written. Returns true, or
+-- nil and an error (with the temporary file removed).
+function Util.writeFile(path, data, temp_suffix)
+    local tmp = path .. (temp_suffix or ".tmp")
+    local f, err = io.open(tmp, "wb")
+    if not f then return nil, err end
+    local wok, werr = f:write(data)
+    local cok, cerr = f:close()
+    if not wok or not cok then
+        os.remove(tmp)
+        return nil, werr or cerr
+    end
+    local rok, rerr = os.rename(tmp, path)
+    if not rok then
+        os.remove(tmp)
+        return nil, rerr
+    end
+    return true
+end
+
 --- A file's size in bytes, or nil if it can't be opened.
 function Util.fileSize(path)
     local f = io.open(path, "rb")
