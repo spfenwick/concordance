@@ -16,6 +16,8 @@ Logins come from KOReader's Cloud storage servers (settings/cloudstorage.lua).
 This runs in a separate process during a sync, so it doesn't touch the UI.
 --]]--
 
+local Util = require("concordance/util")
+
 local Remote = {}
 
 -- JSON ------------------------------------------------------------------
@@ -167,13 +169,7 @@ end
 
 -- HTTP ------------------------------------------------------------------
 
-local function fileSize(path)
-    local file = io.open(path, "rb")
-    if not file then return nil end
-    local size = file:seek("end")
-    file:close()
-    return size
-end
+local fileSize = Util.fileSize
 
 --- One HTTP request. opts: url, method, headers, body (string),
 --- source_path (upload a file), sink_path (download into a file).
@@ -224,19 +220,8 @@ local function base64(s)
     return require("ffi/sha2").bin_to_base64(s)
 end
 
-local function readFile(path)
-    local file = io.open(path, "rb")
-    if not file then return nil end
-    local data = file:read("*a")
-    file:close()
-    return data
-end
-
-local function joinPath(a, b)
-    if a == "" then return b end
-    if b == "" then return a end
-    return a .. "/" .. b
-end
+local readFile = Util.readFile
+local joinPath = Util.joinPath
 
 --- "/KOReader/Settings/" → "/KOReader/Settings"; "" and "/" → "".
 local function normalizeRoot(root)

@@ -161,12 +161,12 @@ function WebDav:request(opts)
     if out_file then out_file:close() end
     if not ok then
         local err = tostring(code)
-        if self.log then self.log.warn("StatSync: WebDAV", opts.method, redact(url), "failed:", err) end
+        if self.log then self.log.warn("Concordance: WebDAV", opts.method, redact(url), "failed:", err) end
         return nil, err
     end
     code = tonumber(code)
     if self.log and (not code or code >= 400) then
-        self.log.dbg("StatSync: WebDAV", opts.method, redact(url), "->", status or code)
+        self.log.dbg("Concordance: WebDAV", opts.method, redact(url), "->", status or code)
     end
     return code, rheaders or {}, table.concat(body_parts)
 end

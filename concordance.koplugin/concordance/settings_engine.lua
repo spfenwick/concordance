@@ -35,6 +35,7 @@ This runs in a separate process during a sync: no UI here.
 --]]--
 
 local Remote = require("concordance/remote")
+local Util = require("concordance/util")
 
 local Engine = {}
 
@@ -110,21 +111,11 @@ end
 
 local function lfs() return require("libs/libkoreader-lfs") end
 
-local function joinPath(a, b)
-    if a == "" then return b end
-    if b == "" then return a end
-    return a .. "/" .. b
-end
+local joinPath = Util.joinPath
 
 local function dirname(path) return path:match("^(.*)/[^/]+$") or "" end
 
-local function readFile(path)
-    local file = io.open(path, "rb")
-    if not file then return nil end
-    local data = file:read("*a")
-    file:close()
-    return data
-end
+local readFile = Util.readFile
 
 --- Write a file whole, so it's never left half-written.
 local function writeFile(path, data)

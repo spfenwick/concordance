@@ -132,7 +132,7 @@ function Plugin.deviceId()
     if not d.device_id then
         d.device_id = randomId()
         Plugin.saveDeviceState()
-        logger.info("StatSync: new device ID", d.device_id)
+        logger.info("Concordance: new device ID", d.device_id)
     end
     return d.device_id
 end
@@ -419,7 +419,6 @@ function Plugin.annSync()
         now = os.time,
         logger = logger,
         ui_manager = UIManager,
-        enabled = function() return true end,
         incognito = Plugin.incognito,
         schedule = schedule,
         saveScanned = function(t)
@@ -450,7 +449,6 @@ function Plugin.bookSync()
         now = os.time,
         logger = logger,
         ui_manager = UIManager,
-        enabled = function() return true end,
         incognito = Plugin.incognito,
         schedule = schedule,
         -- Athenaeum's library files: books never opened here can have a
@@ -495,7 +493,6 @@ function Plugin.collSync()
         getDeviceId = Plugin.deviceId,
         now = os.time,
         logger = logger,
-        enabled = function() return true end,
         schedule = schedule,
         idle = uiIdle,
         saved_ids = function()
@@ -583,7 +580,6 @@ function Plugin.histSync()
         getDeviceId = Plugin.deviceId,
         now = os.time,
         logger = logger,
-        enabled = function() return true end,
         schedule = schedule,
         uuids = function(md5s) return Plugin.idStore():uuids(md5s) end,
         resolve = cloudPath,
@@ -803,7 +799,7 @@ function Plugin.engine()
             local lok, changed = pcall(store.useLocation, store, location)
             if not lok then return false, "state database: " .. tostring(changed) end
             if changed then
-                logger.info("StatSync: server or folder changed, syncing everything with", location)
+                logger.info("Concordance: server or folder changed, syncing everything with", location)
                 local aok, aerr = pcall(function()
                     Plugin.annStore():requeueAll()
                     Plugin.bookStore():requeueAll()

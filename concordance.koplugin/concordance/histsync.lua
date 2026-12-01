@@ -45,7 +45,7 @@ HistSync.RETRY_TRIES = 90
 local HIST = BookFormat.HISTORY
 
 --- deps: store (BookStore), finder (CollSync: md5s, paths, findMd5s),
--- getDeviceId(), now(), logger, schedule(delay, fn), enabled(), and
+-- getDeviceId(), now(), logger, schedule(delay, fn), and
 -- optionally readhistory, lfs, realpath(path), uuids(md5s) -> { [md5] =
 -- { uuid, … } }, resolve(uuids) -> path or nil, idle(), open_book() ->
 -- path or nil, refresh_ui(paths) (paths: books put into the history),
@@ -468,10 +468,6 @@ function HistSync:_applyLater(tries)
     if self.retrying and tries == 0 then return end
     self.retrying = true
     self.deps.schedule(HistSync.RETRY_DELAY, function()
-        if not self.deps.enabled() then
-            self.retrying = false
-            return
-        end
         local ok, n, why = pcall(self.apply, self)
         if ok and not n and why == "busy" and tries + 1 < HistSync.RETRY_TRIES then
             return self:_applyLater(tries + 1)

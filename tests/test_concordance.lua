@@ -724,14 +724,14 @@ do
     e:request("timing")
     while #tasks > 0 do table.remove(tasks, 1)() end
     local log = table.concat(lines, "\n")
-    check(log:find("StatSync timing: export 5 ms (flush 5, prepare 0,", 1, true),
+    check(log:find("Concordance timing: export 5 ms (flush 5, prepare 0,", 1, true),
         "the export's time is logged, split into parts")
-    check(not log:find("statistics 40", 1, true) and log:find("StatSync timing: statistics export 40 ms (in the background)", 1, true),
+    check(not log:find("statistics 40", 1, true) and log:find("Concordance timing: statistics export 40 ms (in the background)", 1, true),
         "reading the statistics database is in the subprocess, not the UI loop")
-    check(log:find("StatSync timing: collect 0 ms", 1, true), "the collect step's time is logged")
-    check(log:find("StatSync timing: finish 7 ms (", 1, true) and log:find("save status 7", 1, true),
+    check(log:find("Concordance timing: collect 0 ms", 1, true), "the collect step's time is logged")
+    check(log:find("Concordance timing: finish 7 ms (", 1, true) and log:find("save status 7", 1, true),
         "the finish's time is logged, split into parts")
-    check(log:find("StatSync timing: network 0 s (in the background)", 1, true), "the network step's time is logged")
+    check(log:find("Concordance timing: network 0 s (in the background)", 1, true), "the network step's time is logged")
 end
 
 do -- without WAL, the statistics are read in the main process
@@ -765,7 +765,7 @@ do -- without WAL, the statistics are read in the main process
     e:request("nowal")
     while #tasks > 0 do table.remove(tasks, 1)() end
     local log = table.concat(lines, "\n")
-    check(log:find("StatSync timing: export 40 ms", 1, true) and log:find("statistics 40", 1, true),
+    check(log:find("Concordance timing: export 40 ms", 1, true) and log:find("statistics 40", 1, true),
         "without WAL the export reads the statistics on the UI loop")
     check(not log:find("statistics export", 1, true), "and not in the background")
     check(log:find("sync (nowal) done", 1, true), "the sync still succeeds")

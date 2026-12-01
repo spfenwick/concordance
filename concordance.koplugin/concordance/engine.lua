@@ -62,6 +62,7 @@ local Codec = require("concordance/codec")
 local NetJob = require("concordance/netjob")
 local Pack = require("concordance/pack")
 local Problems = require("concordance/problems")
+local Util = require("concordance/util")
 
 local Engine = {}
 Engine.__index = Engine
@@ -108,7 +109,7 @@ function Engine:refreshIdentity(which)
     which = which or {}
     local ok, changed = pcall(d.id.store.refreshGroups, d.id.store)
     if not ok then
-        self:_problem("engine:versions", "Updating book versions failed", "StatSync: updating book versions failed:", changed)
+        self:_problem("engine:versions", "Updating book versions failed", "Concordance: updating book versions failed:", changed)
         return nil
     end
     local book_affected, ann_pending = {}, {}
@@ -116,12 +117,12 @@ function Engine:refreshIdentity(which)
     if which.book ~= false and d.book and d.book.store.regroup then
         local rok, all = pcall(d.book.store.regroup, d.book.store, changed)
         if rok then book_affected = all
-        else self:_problem("engine:book-versions", "Applying book data to new versions of books failed", "StatSync: applying book data to new versions failed:", all) end
+        else self:_problem("engine:book-versions", "Applying book data to new versions of books failed", "Concordance: applying book data to new versions failed:", all) end
     end
     if which.ann ~= false and d.ann and d.ann.store.regroup then
         local aok, pending = pcall(d.ann.store.regroup, d.ann.store, changed)
         if aok then ann_pending = pending
-        else self:_problem("engine:ann-versions", "Applying highlights to new versions of books failed", "StatSync: applying annotations to new versions failed:", pending) end
+        else self:_problem("engine:ann-versions", "Applying highlights to new versions of books failed", "Concordance: applying annotations to new versions failed:", pending) end
     end
     return changed, book_affected, ann_pending
 end
@@ -143,14 +144,14 @@ function Engine:request(reason, opts)
         local stats, ann = self:_wants(opts)
         r.stats, r.ann = r.stats or stats, r.ann or ann
         self.rerun = r
-        self.log.dbg("StatSync: sync running, queued one more for", reason)
+        self.log.dbg("Concordance: sync running, queued one more for", reason)
         return "queued"
     end
     local ok, why = self.deps.canRun(reason, opts)
     local stats, ann = self:_wants(opts)
     if ok and not stats and not ann then ok, why = false, "nothing to sync" end
     if not ok then
-        self.log.info("StatSync: not syncing (" .. reason .. "):", why)
+        self.log.info("Concordance: not syncing (" .. reason .. "):", why)
         if opts.interactive and self.deps.onDone then
             self.deps.onDone({ last_error = why },
                 { interactive = true, skipped = true, stats = stats, ann = ann, error = why })
@@ -177,13 +178,7 @@ function Engine:request(reason, opts)
     return "started"
 end
 
-local function readFile(path)
-    local f = io.open(path, "rb")
-    if not f then return nil end
-    local data = f:read("*a")
-    f:close()
-    return data
-end
+local readFile = Util.readFile
 
 local function writeFileAtomic(path, data)
     local tmp = path .. ".tmp"
@@ -217,7 +212,7 @@ local function ensureDir(dir)
     end
 end
 
---- Logs a failure (as before: "StatSync: <what failed:>", err) and reports
+--- Logs a failure (as before: "Concordance: <what failed:>", err) and reports
 -- it to the user (concordance/problems.lua).
 function Engine:_problem(key, text, logtext, err)
     self.log.warn(logtext, err)
@@ -226,13 +221,13 @@ end
 
 function Engine:_fail(run, msg)
     run.error = msg
-    self.log.warn("StatSync: sync failed:", msg)
+    self.log.warn("Concordance: sync failed:", msg)
     self:_finish(run)
 end
 
 -- Timings: how long each stage holds the UI loop (the network step runs in
 -- a subprocess and doesn't), split into parts. Logged when a sync ends
--- ("StatSync timing: …" in crash.log), to find what keeps the screen from
+-- ("Concordance timing: …" in crash.log), to find what keeps the screen from
 -- answering. run.timing[stage] = { ms, blocks, max, parts, order }.
 local function stageTiming(run, stage)
     local s = run.timing[stage]
@@ -274,15 +269,15 @@ function Engine:_logTiming(run)
             end
             local steps = s.blocks > 1
                 and string.format(" in %d steps, longest %.0f ms", s.blocks, s.max) or ""
-            self.log.info(string.format("StatSync timing: %s %.0f ms%s%s", stage, s.ms, steps,
+            self.log.info(string.format("Concordance timing: %s %.0f ms%s%s", stage, s.ms, steps,
                 #parts > 0 and (" (" .. table.concat(parts, ", ") .. ")") or ""))
         end
     end
     if run.export_ms then
-        self.log.info(string.format("StatSync timing: statistics export %.0f ms (in the background)", run.export_ms))
+        self.log.info(string.format("Concordance timing: statistics export %.0f ms (in the background)", run.export_ms))
     end
     if run.net_time then
-        self.log.info(string.format("StatSync timing: network %d s (in the background)", run.net_time))
+        self.log.info(string.format("Concordance timing: network %d s (in the background)", run.net_time))
     end
 end
 
@@ -312,7 +307,7 @@ function Engine:_export(run)
     local tl = d.clock()
     if run.stats then
         local fok, ferr = pcall(d.flush)
-        if not fok then self:_problem("engine:stats-flush", "Saving reading statistics before a sync failed", "StatSync: flushing statistics failed:", ferr) end
+        if not fok then self:_problem("engine:stats-flush", "Saving reading statistics before a sync failed", "Concordance: flushing statistics failed:", ferr) end
         tl = self:_lap(run, "export", "flush", tl)
     end
 
@@ -372,7 +367,7 @@ function Engine:_export(run)
     local ann_params
     if run.ann then
         local cok, cerr = pcall(d.ann.collect)
-        if not cok then self:_problem("engine:ann-collect", "Recording highlight changes failed", "StatSync: recording annotation changes failed:", cerr) end
+        if not cok then self:_problem("engine:ann-collect", "Recording highlight changes failed", "Concordance: recording annotation changes failed:", cerr) end
         tl = self:_lap(run, "export", "annotations record", tl)
         run.ann_pending_path = d.work_dir .. "/ann-pending.jsonl"
         run.ann_packed_path = run.ann_pending_path .. ".zst"
@@ -398,7 +393,7 @@ function Engine:_export(run)
     if run.ann and d.book then
         run.book = true
         local cok, cerr = pcall(d.book.collect)
-        if not cok then self:_problem("engine:book-collect", "Recording book status and details failed", "StatSync: recording book data changes failed:", cerr) end
+        if not cok then self:_problem("engine:book-collect", "Recording book status and details failed", "Concordance: recording book data changes failed:", cerr) end
         tl = self:_lap(run, "export", "book data record", tl)
         run.book_pending_path = d.work_dir .. "/book-pending.jsonl"
         run.book_packed_path = run.book_pending_path .. ".zst"
@@ -426,7 +421,7 @@ function Engine:_export(run)
         if d.id.collect then
             -- Facts other plugins have for us (Athenaeum's matches).
             local cok, cerr = pcall(d.id.collect)
-            if not cok then self:_problem("engine:id-matches", "Book identity: collecting matches failed", "StatSync: book identity: collecting matches failed:", cerr) end
+            if not cok then self:_problem("engine:id-matches", "Book identity: collecting matches failed", "Concordance: book identity: collecting matches failed:", cerr) end
             tl = self:_lap(run, "export", "identity matches", tl)
         end
         run.id_pending_path = d.work_dir .. "/id-pending.jsonl"
@@ -462,10 +457,10 @@ function Engine:_export(run)
                 scan_items = todo
                 scan_seconds = run.interactive and d.id_scan_seconds_interactive or d.id_scan_seconds
             elseif not tok then
-                self:_problem("engine:id-choose", "Book identity: choosing files to read failed", "StatSync: book identity: choosing files to read failed:", todo)
+                self:_problem("engine:id-choose", "Book identity: choosing files to read failed", "Concordance: book identity: choosing files to read failed:", todo)
             end
         elseif not fok then
-            self:_problem("engine:id-list", "Book identity: listing book files failed", "StatSync: book identity: listing book files failed:", files)
+            self:_problem("engine:id-list", "Book identity: listing book files failed", "Concordance: book identity: listing book files failed:", files)
         end
         run.scan_items = scan_items
         tl = self:_lap(run, "export", "identity files to read", tl)
@@ -654,7 +649,7 @@ function Engine:_poll(run)
         return self:_step(run, "collect")
     end
     if not run.killed and d.now() - run.net_started > d.time_limit then
-        self.log.warn("StatSync: network step took longer than", d.time_limit, "s, stopping it")
+        self.log.warn("Concordance: network step took longer than", d.time_limit, "s, stopping it")
         d.kill(run.handle)
         run.killed = true
     end
@@ -697,11 +692,11 @@ function Engine:_collect(run)
     end
     run.missing_own = result.missing_own
     if result.full_listed and not run.killed then run.full_listed = d.now() end
-    for _, e in ipairs(result.segment_errors or {}) do self.log.warn("StatSync:", e) end
+    for _, e in ipairs(result.segment_errors or {}) do self.log.warn("Concordance:", e) end
     for _, key in ipairs({ "uploaded", "ann_uploaded", "book_uploaded", "id_uploaded" }) do
         local u = result[key]
         if u and u.unchecked then
-            self.log.warn("StatSync: the server gave no size for", u.name, "- the upload was found but its size not checked")
+            self.log.warn("Concordance: the server gave no size for", u.name, "- the upload was found but its size not checked")
         end
     end
 
@@ -713,11 +708,11 @@ function Engine:_collect(run)
             run.uploaded = up.name
             if not run.export.more then d.store:markClean(run.export.fp) end
         else
-            self:_problem("engine:record-upload", "Recording a statistics upload failed", "StatSync: recording the upload failed:", merr)
+            self:_problem("engine:record-upload", "Recording a statistics upload failed", "Concordance: recording the upload failed:", merr)
         end
     elseif run.export and not run.error then
         run.upload_error = result.upload_error or "upload didn't finish"
-        self.log.warn("StatSync: upload failed:", run.upload_error)
+        self.log.warn("Concordance: upload failed:", run.upload_error)
     end
     os.remove(run.pending_path)
     os.remove(run.packed_path)
@@ -732,11 +727,11 @@ function Engine:_collect(run)
                 run.ann_uploaded_records = n
                 run.ann_uploaded = aup.name
             else
-                self:_problem("engine:record-ann-upload", "Recording a highlights upload failed", "StatSync: recording the annotation upload failed:", n)
+                self:_problem("engine:record-ann-upload", "Recording a highlights upload failed", "Concordance: recording the annotation upload failed:", n)
             end
         elseif run.ann_export and not run.error then
             run.ann_upload_error = result.ann_upload_error or "upload didn't finish"
-            self.log.warn("StatSync: annotation upload failed:", run.ann_upload_error)
+            self.log.warn("Concordance: annotation upload failed:", run.ann_upload_error)
         end
         os.remove(run.ann_pending_path)
         os.remove(run.ann_packed_path)
@@ -752,11 +747,11 @@ function Engine:_collect(run)
                 run.book_uploaded_records = n
                 run.book_uploaded = bup.name
             else
-                self:_problem("engine:record-book-upload", "Recording a book data upload failed", "StatSync: recording the book data upload failed:", n)
+                self:_problem("engine:record-book-upload", "Recording a book data upload failed", "Concordance: recording the book data upload failed:", n)
             end
         elseif run.book_export and not run.error then
             run.book_upload_error = result.book_upload_error or "upload didn't finish"
-            self.log.warn("StatSync: book data upload failed:", run.book_upload_error)
+            self.log.warn("Concordance: book data upload failed:", run.book_upload_error)
         end
         os.remove(run.book_pending_path)
         os.remove(run.book_packed_path)
@@ -772,11 +767,11 @@ function Engine:_collect(run)
                 run.id_uploaded_records = n
                 run.id_uploaded = iup.name
             else
-                self:_problem("engine:record-id-upload", "Recording a book identity upload failed", "StatSync: recording the book identity upload failed:", n)
+                self:_problem("engine:record-id-upload", "Recording a book identity upload failed", "Concordance: recording the book identity upload failed:", n)
             end
         elseif run.id_export and not run.error then
             run.id_upload_error = result.id_upload_error or "upload didn't finish"
-            self.log.warn("StatSync: book identity upload failed:", run.id_upload_error)
+            self.log.warn("Concordance: book identity upload failed:", run.id_upload_error)
         end
         os.remove(run.id_pending_path)
         os.remove(run.id_packed_path)
@@ -789,9 +784,9 @@ function Engine:_collect(run)
                     run.id_scanned = run.id_scanned + 1
                     run.id_new_facts = run.id_new_facts + n
                 else
-                    self:_problem("engine:id-record", "Book identity: recording a book failed", "StatSync: book identity of " .. tostring(item.path) .. " not recorded:", n)
+                    self:_problem("engine:id-record", "Book identity: recording a book failed", "Concordance: book identity of " .. tostring(item.path) .. " not recorded:", n)
                 end
-                if sc.why then self.log.dbg("StatSync: book identity of", item.path, "not read:", sc.why) end
+                if sc.why then self.log.dbg("Concordance: book identity of", item.path, "not read:", sc.why) end
             end
         end
         run.id_scan_left = run.scan_items and (#run.scan_items - run.id_scanned) or 0
@@ -846,8 +841,8 @@ function Engine:_packs(run, result)
         -- Its records are this device's own: nothing to import.
         local ok, err = pcall(d.store.markSeen, d.store, run.device_id,
             { { name = p.name, size = p.size, etag = p.etag, exact = true } }, d.now())
-        if not ok then self:_problem("engine:record-pack", "Recording a downloaded pack failed", "StatSync: recording pack " .. tostring(p.name) .. " failed:", err) end
-        self.log.info("StatSync: packed segments", p.first, "to", p.last, "into", p.name)
+        if not ok then self:_problem("engine:record-pack", "Recording a downloaded pack failed", "Concordance: recording pack " .. tostring(p.name) .. " failed:", err) end
+        self.log.info("Concordance: packed segments", p.first, "to", p.last, "into", p.name)
     end
     local deleted = 0
     for name, n in pairs(result.deleted or {}) do deleted = deleted + n end
@@ -866,7 +861,7 @@ function Engine:_packs(run, result)
     self.status.packs = next(packs) and packs or nil
     run.packed = #(result.packed or {})
     run.deleted_originals = deleted
-    if deleted > 0 then self.log.info("StatSync: deleted", deleted, "segments now in packs") end
+    if deleted > 0 then self.log.info("Concordance: deleted", deleted, "segments now in packs") end
 
     local uploaded = (result.uploaded and result.uploaded.verified) or (result.ann_uploaded and result.ann_uploaded.verified)
         or (result.book_uploaded and result.book_uploaded.verified)
@@ -882,7 +877,7 @@ function Engine:_packs(run, result)
     run.dates_unreliable = result.dates_unreliable
     if result.dates_confirmed and not result.dates_unreliable and self.status.folder_dates == nil then
         self.status.folder_dates = "reliable"
-        self.log.info("StatSync: this server's folder dates follow changes: unchanged folders are skipped")
+        self.log.info("Concordance: this server's folder dates follow changes: unchanged folders are skipped")
     end
     if result.meta_written then self.status.meta_key = run.meta_key end
 end
@@ -933,7 +928,7 @@ function Engine:_recordImport(run, item, summary, err, kind)
         run.ann_applied = run.ann_applied + summary.applied
         for id, a in pairs(summary.affected) do run.ann_affected[id] = a end
     elseif kind == "skip" then
-        self.log.dbg("StatSync: skipping", item.name, err)
+        self.log.dbg("Concordance: skipping", item.name, err)
     elseif summary then
         run.segments_imported = run.segments_imported + 1
         run.imported_events = run.imported_events + summary.events
@@ -942,7 +937,7 @@ function Engine:_recordImport(run, item, summary, err, kind)
         for id in pairs(summary.affected) do run.affected[id] = true end
     elseif kind == "format" then
         run.segments_bad = run.segments_bad + 1
-        self.log.warn("StatSync: skipping bad segment", item.device .. "/" .. item.name .. ":", err)
+        self.log.warn("Concordance: skipping bad segment", item.device .. "/" .. item.name .. ":", err)
         pcall(d.store.recordBad, d.store, item.device, item.name, item.size, item.etag, err,
             is_id and IdFormat.BAD_VERSION or is_book and BookFormat.BAD_VERSION
             or is_ann and AnnFormat.BAD_VERSION or nil)
@@ -1065,7 +1060,7 @@ function Engine:_finish(run)
     add("statistics refresh", function()
         if next(run.affected) and d.afterImport then
             local ok, err = pcall(d.afterImport, run.affected)
-            if not ok then self:_problem("engine:stats-refresh", "Refreshing the open book's statistics failed", "StatSync: refreshing statistics failed:", err) end
+            if not ok then self:_problem("engine:stats-refresh", "Refreshing the open book's statistics failed", "Concordance: refreshing statistics failed:", err) end
             return true
         end
     end)
@@ -1093,17 +1088,17 @@ function Engine:_finish(run)
             run.stats_joined = res.removed
             if next(res.affected) and d.afterImport then
                 local aok, aerr = pcall(d.afterImport, res.affected)
-                if not aok then self:_problem("engine:stats-refresh", "Refreshing the open book's statistics failed", "StatSync: refreshing statistics failed:", aerr) end
+                if not aok then self:_problem("engine:stats-refresh", "Refreshing the open book's statistics failed", "Concordance: refreshing statistics failed:", aerr) end
             end
         else
-            self:_problem("engine:stats-join", "Joining the statistics of book versions failed", "StatSync: joining the statistics of book versions failed:", ok and err or res)
+            self:_problem("engine:stats-join", "Joining the statistics of book versions failed", "Concordance: joining the statistics of book versions failed:", ok and err or res)
         end
         return true
     end)
     add("apply annotations", function()
         if not (run.ann and d.ann.afterSync) then return end
         local ok, err = pcall(d.ann.afterSync, run)
-        if not ok then self:_problem("engine:ann-apply", "Applying highlights and bookmarks failed", "StatSync: applying annotations failed:", err) end
+        if not ok then self:_problem("engine:ann-apply", "Applying highlights and bookmarks failed", "Concordance: applying annotations failed:", err) end
         return true
     end)
     -- Book data, and what goes with it (collections, history): parts of
@@ -1113,7 +1108,7 @@ function Engine:_finish(run)
     for _, bp in ipairs(book_parts) do
         add(bp.name, function()
             local ok, err = pcall(bp.fn, run)
-            if not ok then self:_problem("engine:book-apply", "Applying book status and details failed", "StatSync: " .. bp.name .. " failed:", err) end
+            if not ok then self:_problem("engine:book-apply", "Applying book status and details failed", "Concordance: " .. bp.name .. " failed:", err) end
             return true
         end)
     end
@@ -1129,7 +1124,7 @@ function Engine:_finishPart(run)
     local t0 = d.clock()
     local ok, did = pcall(part.fn)
     if not ok then
-        self:_problem("engine:finish", "Finishing a sync failed", "StatSync: finishing (" .. tostring(part.name) .. ") failed:", did)
+        self:_problem("engine:finish", "Finishing a sync failed", "Concordance: finishing (" .. tostring(part.name) .. ") failed:", did)
     end
     -- A part with nothing to do isn't a step of its own in the timings.
     if not part.name or did or not ok then
@@ -1150,12 +1145,12 @@ function Engine:_finishStatus(run)
         -- Not this device's folder after all (see netjob.lua): don't take it
         -- as where segments go, so the right one, once set, isn't new.
         local ok, err = pcall(d.store.forgetLocation, d.store)
-        if not ok then self:_problem("engine:forget", "Forgetting the old server folder failed", "StatSync: forgetting the folder failed:", err) end
+        if not ok then self:_problem("engine:forget", "Forgetting the old server folder failed", "Concordance: forgetting the folder failed:", err) end
     end
     local st = self.status
     if run.dates_unreliable then
         if st.folder_dates ~= "unreliable" then
-            self.log.warn("StatSync: this server's folder dates don't follow changes: every folder is checked from now on")
+            self.log.warn("Concordance: this server's folder dates don't follow changes: every folder is checked from now on")
         end
         st.folder_dates, st.folders, st.own_check = "unreliable", nil, nil
     elseif run.folders and not run.error and st.folder_dates ~= "unreliable" then
@@ -1215,19 +1210,19 @@ function Engine:_finishStatus(run)
     tl = self:_lap(run, "finish", "status", tl)
     pcall(d.saveStatus, st)
     tl = self:_lap(run, "finish", "save status", tl)
-    self.log.info(string.format("StatSync: sync (%s%s) %s: uploaded %d events, imported %d segments (%d events: %d new, %d longer), %d bad",
+    self.log.info(string.format("Concordance: sync (%s%s) %s: uploaded %d events, imported %d segments (%d events: %d new, %d longer), %d bad",
         run.reason, run.stats and "" or ", annotations only", run.error and ("failed: " .. run.error) or "done",
         run.uploaded_events, run.segments_imported, run.imported_events, run.inserted, run.updated, run.segments_bad))
     if run.ann then
-        self.log.info(string.format("StatSync: annotations: sent %d changes, imported %d segments (%d changes, %d new here)",
+        self.log.info(string.format("Concordance: annotations: sent %d changes, imported %d segments (%d changes, %d new here)",
             run.ann_uploaded_records, run.ann_segments_imported, run.ann_imported_records, run.ann_applied))
     end
     if run.book then
-        self.log.info(string.format("StatSync: book data: sent %d changes, imported %d segments (%d changes, %d new here)",
+        self.log.info(string.format("Concordance: book data: sent %d changes, imported %d segments (%d changes, %d new here)",
             run.book_uploaded_records, run.book_segments_imported, run.book_imported_records, run.book_applied))
     end
     if run.id then
-        self.log.info(string.format("StatSync: book identity: sent %d facts, imported %d segments (%d facts, %d new here), read %d book files (%d new facts, %d still to read), %d files joined or parted, %d statistics rows joined",
+        self.log.info(string.format("Concordance: book identity: sent %d facts, imported %d segments (%d facts, %d new here), read %d book files (%d new facts, %d still to read), %d files joined or parted, %d statistics rows joined",
             run.id_uploaded_records, run.id_segments_imported, run.id_imported_records, run.id_applied,
             run.id_scanned, run.id_new_facts, run.id_scan_left or 0, run.id_regrouped or 0, run.stats_joined or 0))
     end
