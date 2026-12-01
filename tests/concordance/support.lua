@@ -1,5 +1,5 @@
 --[[--
-Test support for statsync: loads KOReader's own code where the tests need
+Test support for Concordance's statistics and annotation sync: loads KOReader's own code where the tests need
 it (lua-ljsqlite3 and statistics.koplugin, from a KOReader checkout), and
 provides a fork-based subprocess runner and a minimal HTTP client with
 LuaSocket's http.request interface, for running without KOReader.
