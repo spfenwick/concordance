@@ -561,6 +561,9 @@ do
     merged("p1", "rating", 5, "devA", 4)
     merged("e2", "hist", 30, "devB", 1700000000)
     merged("z", "rating", 9, "devA", 2)
+    merged("e1", "progress", 40, "devA", 0.25)
+    merged("e2", "progress", 35, "devB", 0.75)
+    merged("z", "progress", 9, "devA", 0.5)
     put:close()
     conn:close()
     local states = B:statesByUuid(IdStore.usedFacts)
@@ -568,6 +571,8 @@ do
     check(s1 and s1.status == "complete" and s1.rating == 4 and s1.last_read == 1700000000 and s1.last_device == "devB",
         "state: newest status, the linked PDF's rating, last read")
     check(s1.status_at == 20, "state: when the status was set")
+    check(s1.progress == 0.25, "state: the latest progress from any version (" .. tostring(s1.progress) .. ")")
+    check(states[U[9]].progress == nil, "no status: no progress")
     check(states[U[9]].status_at == nil, "no status: no status time")
     check(states[U[4]] and states[U[4]].status == "complete", "state through the joined group (another UUID)")
     check(states[U[9]] and states[U[9]].rating == 2 and states[U[9]].status == nil, "a book on its own")

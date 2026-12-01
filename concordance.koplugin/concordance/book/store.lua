@@ -242,11 +242,15 @@ local function differs(m, hash)
     return hash ~= m.hash
 end
 
--- Is anything to be written into this book while it's closed?
+-- Is anything to be written into this book while it's closed? The reading
+-- progress only goes into a book with a status here: ZenOS takes a book
+-- without one but with a percentage for one being read.
 local function updateWrite(conn, md5, merged, loc)
     local write = false
+    local has_status = loc.status ~= nil and loc.status ~= ""
     for prop, m in pairs(merged) do
-        if BookFormat.CLOSED_PROPS[prop] and loc[prop] ~= nil and differs(m, loc[prop]) then
+        if BookFormat.CLOSED_PROPS[prop] and loc[prop] ~= nil and differs(m, loc[prop])
+                and (prop ~= BookFormat.PROGRESS or has_status) then
             write = true
             break
         end
@@ -300,7 +304,9 @@ end
 -- at), now, device, title, authors, path and sig (where the book is, and
 -- its sidecar's signature), fresh (look at it as if for the first time: its
 -- settings were reset), times ({ [prop] = epoch }: how old the values were
--- before this device first looked; default 0).
+-- before this device first looked; default 0), clear_ok ({ [prop] = true }:
+-- a value gone is a clear even when fresh; ZenOS's "mark unread" removes
+-- the status and the reading progress together).
 --
 -- Rules:
 -- - First look (or fresh): values are recorded with their old times, so
@@ -367,7 +373,7 @@ function BookStore:_observeIn(conn, opts)
 
     for prop, s in pairs(snap) do
         local prev = loc[prop]
-        local first = opts.fresh or prev == nil
+        local first = (opts.fresh and not (opts.clear_ok and opts.clear_ok[prop])) or prev == nil
         local m = eff[prop]
         local same = m and not m.deleted and m.hash == s.hash
         if s.hash == "" then
@@ -637,8 +643,10 @@ end
 
 --- The state of every book known by a UUID, as another plugin shows it
 -- for a book that may not be on this device (Athenaeum's cloud books):
--- { [uuid] = { status, status_at, rating, last_read, last_device } }, status_at
--- being when the status was set (Unix time; 0 when not known). A UUID's book is
+-- { [uuid] = { status, status_at, rating, last_read, last_device, progress } },
+-- status_at being when the status was set (Unix time; 0 when not known),
+-- progress the latest reading progress (0 to 1) from any version of the
+-- book, given only with a status (as it's written only into books with one). A UUID's book is
 -- every file whose identity facts name it, with their joined versions; each
 -- property is the winner across them. used = IdStore.usedFacts(conn).
 -- A UUID named by files that aren't all one joined book (different books
@@ -666,8 +674,8 @@ function BookStore:statesByUuid(usedFacts)
         local recs = {}
         local stmt = conn:prepare([[
             SELECT md5, prop, updated, device, deleted, hash, value FROM book_merged
-            WHERE prop IN ('status', 'rating', ?);]])
-        stmt:bind(HIST)
+            WHERE prop IN ('status', 'rating', ?, ?);]])
+        stmt:bind(HIST, BookFormat.PROGRESS)
         for _, r in ipairs(rows(stmt)) do
             recs[r[1]] = recs[r[1]] or {}
             recs[r[1]][r[2]] = { updated = num(r[3]), device = r[4], deleted = num(r[5]) == 1,
@@ -705,7 +713,11 @@ function BookStore:statesByUuid(usedFacts)
             }
             if st.last_read then st.last_device = best[HIST].device end
             if type(st.status) ~= "string" or not BookFormat.STATUSES[st.status] then st.status = nil end
-            if st.status then st.status_at = best.status.updated end
+            if st.status then
+                st.status_at = best.status.updated
+                local p = value(BookFormat.PROGRESS)
+                st.progress = type(p) == "number" and p >= 0 and p <= 1 and p or nil
+            end
             if st.status or st.rating or st.last_read then out[uuid] = st end
         end
         return out

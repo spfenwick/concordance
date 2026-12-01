@@ -13,7 +13,9 @@ Implemented in `concordance/book/format.lua` (properties, segment format),
 import) and `concordance/book/sync.lua` (in KOReader: reading and writing
 sidecars, the open book).
 
-Not covered: reading progress (KOReader's progress sync does that), custom
+Not covered: the reading position (KOReader's progress sync does that; the
+progress percentage is synced for display, see
+[Reading progress](#reading-progress)), custom
 covers (image files), display settings (font, margins, zoom: they belong
 to each device's screen).
 
@@ -32,6 +34,7 @@ other streams):
 | `flows.<kind>` | sidecar `handmade_flow_points`, `handmade_flows_enabled` | `{ enabled, items }` |
 | `coll.<id>` | `settings/collection.lua` | `true`: the book is in collection `<id>` |
 | `hist` | `history.lua` | when the book was last opened (epoch seconds) |
+| `progress` | sidecar `percent_finished` | how far through the book, 0–1 (rounded to 0.01 %), for display |
 
 A catalog book with no file on this device (a cloud book) is recorded under
 `uuid:<its catalog UUID>` instead: see IDENTITY.md, "Cloud books".
@@ -278,6 +281,57 @@ When things are looked at and applied:
 
 Settings sync shouldn't also sync `settings/collection.lua`: the two would
 fight over it.
+
+## Reading progress
+
+Added after 0.4.1 (book data format minor 3). The file browser's progress bar
+and percentage, ZenOS's "x% Read", Home and Stats show KOReader's
+`percent_finished` from the book's sidecar. Syncing it lets a device show how
+far you've read elsewhere without opening the book. Moving to the place stays
+KOReader's progress sync's (and Concordance's hook into it, IDENTITY.md):
+`progress` is never used for a position, and `last_xpointer`/`last_page` are
+never written.
+
+What reads `percent_finished` (KOReader `master` and ZenOS `main`/`dev`, not `custom`,
+checked 2026-12-01): the file browser, CoverBrowser, screensaver and title
+patterns, ZenOS's renderer, Home, Stats and book details (display); ZenOS's
+status (`common/book_status.lua`: a book without a status but with a
+percentage is "reading", without either "new", which feeds its filters and
+To Be Read); and the Wallabag plugin (an article without a status at 100%
+is archived on the server at its next sync, also when the 100% came from
+another device, as intended). Nothing reads it to set the place.
+
+- **Value**: rounded to 0.01 % (`BookFormat.progressValue`) by division, so it
+  survives KOReader saving numbers with 14 digits and reads back the same.
+- **Shared by versions with the same text** (`isPositionProp`, level 2):
+  a percentage of a different edition isn't this one's.
+- **Closed books**: read with the other properties, dated from the sidecar's
+  time on a first look. Written after a sync (`percent_finished`) only into
+  a book with a status on this device: ZenOS would show a book without one
+  as being read. A book here without a status isn't flagged for writing for
+  it, so it isn't read again every sync.
+- **The open book**: never written (KOReader saves its own on closing). Its
+  progress is recorded only once its place has changed since it was opened
+  (`BookSync:_openProgress`, against the footer's `percent_finished` at
+  `ReaderReady`), by reading or by progress sync moving it. Until then the
+  sidecar may hold another device's progress while the book shows this
+  device's older place; recording that would send the older place as
+  newest. So an unmoved book's progress is noted as this device's copy
+  without being a change (`BookStore:applied`), and the merged progress
+  goes back into the sidecar after it's closed. Once moved, the place it
+  ends at is recorded (moving back to where it opened included), dated now.
+- **ZenOS's "mark unread"** removes the status, `percent_finished` and the
+  place: a closed sidecar like that (no status, progress, `last_xpointer` or
+  `last_page`, no reset marker) sends a clear of `progress` (`clear_ok` in
+  `BookStore:observe`), which removes `percent_finished` on other devices
+  (their status and place stay). The status still isn't cleared (see
+  [Unread](#unread)). KOReader's "Reset settings" keeps the place and leaves
+  its marker: nothing is cleared.
+- **Cloud books**: `Identity.bookState` gives `progress`, the latest from any
+  version of the book, only with a status; Athenæum hands it to ZenOS's
+  book source status hook.
+- Concordance web still shows its own figure (the furthest page in the
+  statistics).
 
 ## Reading history
 
