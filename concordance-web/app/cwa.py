@@ -26,7 +26,6 @@ import base64
 import hashlib
 import json
 import logging
-import math
 import re
 import threading
 import time
@@ -37,6 +36,7 @@ import xml.etree.ElementTree as ET
 from html import unescape
 from pathlib import Path
 
+from .formatting import format_index
 from .settings import Settings
 
 log = logging.getLogger("concordance-web")
@@ -83,17 +83,6 @@ def normalize_uuid(s: str) -> str | None:
     s = (s or "").strip().lower()
     s = s.removeprefix("urn:").removeprefix("uuid:")
     return s if UUID_RE.match(s) else None
-
-
-def format_index(s) -> str:
-    """A series number as people write it: 3, 1.5 (not 3.00 or 1.50)."""
-    try:
-        n = float(s)
-    except (TypeError, ValueError):
-        return str(s or "")
-    if not math.isfinite(n):
-        return str(s)
-    return str(int(n)) if n == int(n) else f"{n:g}"
 
 
 def image_type(data: bytes) -> str | None:

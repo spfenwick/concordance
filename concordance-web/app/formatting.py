@@ -2,7 +2,22 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime
+
+
+def format_index(v) -> str:
+    """A series number as people write it: 3, 1.5 (not 3.0, 3.00 or 1.50).
+    Anything that isn't a finite number comes back as text, trimmed."""
+    if v is None:
+        return ""
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return str(v).strip()
+    if not math.isfinite(n):
+        return str(v).strip()
+    return str(int(n)) if n.is_integer() else f"{n:g}"
 
 
 def duration(seconds: int | float | None, short: bool = False) -> str:
