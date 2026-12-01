@@ -74,6 +74,22 @@ do
         and WebDav._base64("abc") == "YWJj" and WebDav._base64("a") == "YQ==", "base64")
 end
 
+-- Writing files whole (Util.writeFile) ---------------------------------------------
+
+do
+    local Util = require("concordance/util")
+    local path = TMP .. "/whole.txt"
+    check(Util.writeFile(path, "first") == true and S.readFile(path) == "first", "writeFile writes the file")
+    check(Util.writeFile(path, "second", ".part") and S.readFile(path) == "second"
+        and not S.readFile(path .. ".part") and not S.readFile(path .. ".tmp"), "replaces it, leaving no temporary file")
+    local ok, err = Util.writeFile(TMP .. "/no-such-folder/x.txt", "data")
+    check(ok == nil and type(err) == "string", "a file that can't be written gives an error (" .. tostring(err) .. ")")
+    S.mkdirp(TMP .. "/a-folder")
+    ok, err = Util.writeFile(TMP .. "/a-folder", "data")
+    check(ok == nil and err and not S.readFile(TMP .. "/a-folder.tmp"),
+        "a failed rename gives an error and removes the temporary file (" .. tostring(err) .. ")")
+end
+
 -- Segment files ------------------------------------------------------------------
 
 local function segment(lines)

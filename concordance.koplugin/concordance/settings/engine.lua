@@ -117,14 +117,10 @@ local function dirname(path) return path:match("^(.*)/[^/]+$") or "" end
 
 local readFile = Util.readFile
 
---- Write a file whole, so it's never left half-written.
+--- Writes a file whole (see Util.writeFile), through a temporary file the
+-- settings sync knows to leave out.
 local function writeFile(path, data)
-    local tmp = path .. TEMP_SUFFIX
-    local file, err = io.open(tmp, "wb")
-    if not file then return nil, err end
-    file:write(data)
-    file:close()
-    return os.rename(tmp, path)
+    return Util.writeFile(path, data, TEMP_SUFFIX)
 end
 
 function Engine.mkdirs(path)
