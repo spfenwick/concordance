@@ -34,6 +34,7 @@ installed plugin as it was. It takes effect after a restart.
 local logger = require("logger")
 local _ = require("gettext")
 local T = require("ffi/util").template
+local Util = require("concordance/util")
 
 local UpdateCore = {}
 
@@ -135,14 +136,7 @@ end
 
 -- Installing ----------------------------------------------------------------
 
-local function writeFile(path, data)
-    local file, err = io.open(path, "wb")
-    if not file then return nil, err end
-    local ok, write_err = file:write(data)
-    file:close()
-    if not ok then return nil, write_err end
-    return true
-end
+local writeFile = Util.writeFile
 
 local function removeTree(path)
     local lfs = require("libs/libkoreader-lfs")
