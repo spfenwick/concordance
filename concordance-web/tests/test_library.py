@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks that need no image: the web app's copy of the plugin's book data
-rules matches the plugin's own (concordance/bookformat.lua), and the
+rules matches the plugin's own (concordance/book/format.lua), and the
 formatting helpers.
 
     python3 concordance-web/tests/test_library.py     (needs luajit)
@@ -44,8 +44,8 @@ SAMPLE_PROPS = [
 ]
 
 LUA = """
-local BookFormat = require("concordance/bookformat")
-local Codec = require("concordance/codec")
+local BookFormat = require("concordance/book/format")
+local Codec = require("concordance/core/codec")
 local group = {}
 for prop in pairs(BookFormat.GROUP_PROPS) do group[#group + 1] = prop end
 table.sort(group)

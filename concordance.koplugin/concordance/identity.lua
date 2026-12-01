@@ -77,7 +77,7 @@ end
 
 local function load()
     if states and states_rev == rev then return states end
-    local IdStore = require("concordance/idstore")
+    local IdStore = require("concordance/id/store")
     local ok, res = pcall(function()
         -- On a new device the identity tables may not exist yet: opening
         -- the identity store creates them.
@@ -127,8 +127,8 @@ end
 -- error.
 function Identity.setBookState(uuid, values, info)
     if not deps then return nil, "Concordance isn't set up" end
-    local IdFormat = require("concordance/idformat")
-    local BookFormat = require("concordance/bookformat")
+    local IdFormat = require("concordance/id/format")
+    local BookFormat = require("concordance/book/format")
     uuid = IdFormat.normalizeUuid(uuid)
     if not uuid then return nil, "not a UUID" end
     if type(values) ~= "table" then return nil, "no values" end
@@ -194,7 +194,7 @@ function Identity.retractLinks(links, files, known)
     if not deps or type(links) ~= "table" or type(files) ~= "table" or type(known) ~= "function" then return 0 end
     local ok, n = pcall(function()
         local opened = deps.files()
-        local IdFormat = require("concordance/idformat")
+        local IdFormat = require("concordance/id/format")
         -- A file's links are under its sidecar's MD5 or its own: both.
         local function md5s(item)
             local out = {}

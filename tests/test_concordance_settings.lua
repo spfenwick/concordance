@@ -47,8 +47,8 @@ end
 local function exists(path) return lfs.attributes(path) ~= nil end
 local function touch(path, t) lfs.touch(path, t, t) end
 
-local Engine = require("concordance/settings_engine")
-local Remote = require("concordance/remote")
+local Engine = require("concordance/settings/engine")
+local Remote = require("concordance/settings/remote")
 
 -- Patterns ------------------------------------------------------------------
 

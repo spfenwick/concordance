@@ -8,7 +8,7 @@ A record is a fact about a file, identified by its partial MD5:
 
     uuids    the UUIDs among its dc:identifiers (lowercase, no "urn:uuid:"
              or "uuid:")
-    sig      its body signature (see idscan.lua), or absent: positions
+    sig      its body signature (see id/scan.lua), or absent: positions
              unknown
     src      where the fact comes from: "file" (read from the file with
              this MD5), "sidecar" (this MD5 is a sidecar's, and the file now
@@ -16,7 +16,7 @@ A record is a fact about a file, identified by its partial MD5:
              "link" (from another plugin: Athenaeum matching a file
              without the catalog book's UUID by its title). A link only
              counts for an MD5 no file fact names, and when every link for
-             it names the same UUIDs (see idstore.lua); "unlink" (the
+             it names the same UUIDs (see id/store.lua); "unlink" (the
              device that made a link withdraws it: the match no longer
              holds)
     n        for a link or an unlink, which time round (absent: 0). An
@@ -43,8 +43,8 @@ a fact read from a file) rejects it, and reads it once it's updated; other
 segments still say "v":1.
 --]]
 
-local Codec = require("concordance/codec")
-local Segment = require("concordance/segment")
+local Codec = require("concordance/core/codec")
+local Segment = require("concordance/core/segment")
 
 local IdFormat = {}
 

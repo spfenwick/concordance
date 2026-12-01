@@ -34,7 +34,7 @@ written straight away (see Engine.behaviour).
 This runs in a separate process during a sync: no UI here.
 --]]--
 
-local Remote = require("concordance/remote")
+local Remote = require("concordance/settings/remote")
 local Util = require("concordance/util")
 
 local Engine = {}

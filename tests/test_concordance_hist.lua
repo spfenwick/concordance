@@ -1,15 +1,15 @@
--- Unit tests for Concordance's reading history sync (concordance/histsync.lua,
--- with its records in concordance/bookstore.lua), with KOReader's ReadHistory
+-- Unit tests for Concordance's reading history sync (concordance/book/hist.lua,
+-- with its records in concordance/book/store.lua), with KOReader's ReadHistory
 -- stood in for and book files as real files.
 -- Run through scripts/test-concordance.sh, which sets KOREADER_SRC.
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local BookFormat = require("concordance/bookformat")
-local BookStore = require("concordance/bookstore")
-local CollSync = require("concordance/collsync")
-local HistSync = require("concordance/histsync")
+local BookFormat = require("concordance/book/format")
+local BookStore = require("concordance/book/store")
+local CollSync = require("concordance/book/coll")
+local HistSync = require("concordance/book/hist")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/hist"
 S.rmrf(TMP)
@@ -332,7 +332,7 @@ do
     local cv = C:book("v", "version one")
     local dv = D:book("v", "version two")
     local mc, md = digest(S.readFile(cv)), digest(S.readFile(dv))
-    -- The identity groups (kept by idstore.lua) join the two files.
+    -- The identity groups (kept by id/store.lua) join the two files.
     for _, dev in ipairs({ C, D }) do
         local conn = S.SQ3.open(dev.dir .. "/state.sqlite3")
         dev.store:open():close() -- schema

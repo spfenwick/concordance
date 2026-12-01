@@ -100,7 +100,7 @@ end
 do
     Problems.reset()
     local quiet = { info = function() end, warn = function() end, dbg = function() end }
-    local HistSync = require("concordance/histsync")
+    local HistSync = require("concordance/book/hist")
     local h = HistSync.new{
         store = { observeMany = function() return {} end, history = function() return { x = { hash = 1, seen = 2, group = {} } } end },
         finder = { md5s = function() return {} end, paths = function() return {} end, findMd5s = function() end },
@@ -111,7 +111,7 @@ do
     local n, why = h:apply(true)
     check(n == nil and why == "no history" and Problems.has("check:ReadHistory.hist"), "no ReadHistory.hist: reported, nothing done")
 
-    local CollSync = require("concordance/collsync")
+    local CollSync = require("concordance/book/coll")
     local c = CollSync.new{
         store = {}, getDeviceId = function() return "d" end, now = os.time, logger = quiet,
         schedule = function() end,
@@ -120,7 +120,7 @@ do
     check(c:observe() == 0 and Problems.has("check:ReadCollection.coll"), "no ReadCollection.coll: reported, nothing done")
     check(Problems.has("check:ReadCollection._read"), "no ReadCollection:_read: reported")
 
-    local ProgressHook = require("concordance/progresshook")
+    local ProgressHook = require("concordance/id/progresshook")
     check(ProgressHook.oddBody({}) == nil and ProgressHook.oddBody({ message = "none" }) == nil,
         "nothing stored isn't odd")
     check(ProgressHook.oddBody({ progress = "/x", timestamp = 1 }), "a position without a percentage is")
@@ -140,7 +140,7 @@ do
         "another version's answer changed shape: reported, own position kept")
 
     Problems.reset()
-    local Store = require("concordance/store")
+    local Store = require("concordance/stats/store")
     local dir = assert(os.getenv("STATSYNC_TMP")) .. "/problems"
     S.rmrf(dir)
     S.mkdirp(dir)

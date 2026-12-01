@@ -5,11 +5,11 @@
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local Codec = require("concordance/codec")
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local IdFormat = require("concordance/idformat")
-local Zstd = require("concordance/zstd")
+local Codec = require("concordance/core/codec")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local IdFormat = require("concordance/id/format")
+local Zstd = require("concordance/core/zstd")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/dump"
 S.rmrf(TMP)
@@ -34,12 +34,12 @@ local function lines(out)
 end
 local function has(out, s) return out:find(s, 1, true) ~= nil end
 
--- The tool carries its own copy of codec.lua: it must be the plugin's.
+-- The tool carries its own copy of core/codec.lua: it must be the plugin's.
 do
     local tool = S.readFile("tools/concordance-dump.lua") or ""
-    local copy = tool:match("\n%-%- BEGIN concordance/codec%.lua\n(.-)%-%- END concordance/codec%.lua\n")
-    check(copy == S.readFile("concordance.koplugin/concordance/codec.lua"),
-        "the tool's copy of codec.lua is current (run scripts/sync-dump-codec.sh)")
+    local copy = tool:match("\n%-%- BEGIN concordance/core/codec%.lua\n(.-)%-%- END concordance/core/codec%.lua\n")
+    check(copy == S.readFile("concordance.koplugin/concordance/core/codec.lua"),
+        "the tool's copy of core/codec.lua is current (run scripts/sync-dump-codec.sh)")
 end
 
 local MD5 = "0123456789abcdef0123456789abcdef"

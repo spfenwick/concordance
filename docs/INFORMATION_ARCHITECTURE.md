@@ -55,7 +55,7 @@ What works well:
 
 **Fixed 2026-11-18 in Athenæum for the library folder; moved to Concordance
 for every EPUB 2026-11-19 (Concordance 0.3.7, Athenæum 0.9.9; no ZenOS
-change):** `concordance/metadatahook.lua` wraps ZenOS's `editsEmbedded`.
+change):** `concordance/book/metadatahook.lua` wraps ZenOS's `editsEmbedded`.
 While book data can sync (a WebDAV server is set up), every EPUB keeps its
 edits in `custom_metadata.lua`, so the edit syncs and no clears go out.
 Athenæum's library-only hook (`Library.installMetadataHook`, Guard feature

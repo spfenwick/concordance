@@ -1,6 +1,6 @@
 --[[--
 The book identity side of the sync state database (concordance/state.sqlite3):
-facts about book files from every device (see idformat.lua), what's
+facts about book files from every device (see id/format.lua), what's
 waiting to be sent, and which files this device has read. Main process
 only; every call is one short transaction.
 
@@ -22,16 +22,16 @@ Tables:
     id_groups  md5 -> grp: the groups that are joined (two or more MD5s,
                guards passed), grp being the group's smallest MD5. Rebuilt
                by refreshGroups() after each sync. Book data reads it (see
-               bookstore.lua).
+               book/store.lua).
     id_pos     md5 -> grp: within those groups, the MD5s whose positions
                match (level 2: the same body signature), two or more per
                grp, grp being the smallest. Rebuilt with id_groups.
                Annotations, the handmade TOC and flows read it.
 --]]
 
-local IdFormat = require("concordance/idformat")
-local Schema = require("concordance/schema")
-local SqlStore = require("concordance/sqlstore")
+local IdFormat = require("concordance/id/format")
+local Schema = require("concordance/core/schema")
+local SqlStore = require("concordance/core/sqlstore")
 
 local IdStore = {}
 IdStore.__index = IdStore
@@ -44,7 +44,7 @@ IdStore.MAX_GROUP = 32
 IdStore.MAX_CARRIERS = 200
 
 -- (No semicolons in SQL comments: ljsqlite3's exec splits on them.)
--- Databases this store's schema is known to be in (see schema.lua).
+-- Databases this store's schema is known to be in (see core/schema.lua).
 local schema_known = {}
 
 local SCHEMA = [[

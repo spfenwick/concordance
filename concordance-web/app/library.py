@@ -56,7 +56,7 @@ def title_key(title, authors) -> str | None:
 
 def title_groups(group_of: dict[str, str], recorded: set, titles: list[tuple[str, str, str]]) -> dict[str, str]:
     """Files without an identity record joined by title (the plugin's
-    loadGroups in store.lua): md5 -> group, for each file placed so. A file
+    loadGroups in stats/store.lua): md5 -> group, for each file placed so. A file
     joins the one book (identity group, or recorded file alone) with its
     title key; files without records sharing a key, with no such book, join
     each other. group_of (md5 -> group) is updated in place."""

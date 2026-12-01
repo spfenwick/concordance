@@ -1,14 +1,14 @@
 -- Unit tests for Concordance's collections and favorites sync
--- (concordance/collsync.lua, with its records in concordance/bookstore.lua), with
+-- (concordance/book/coll.lua, with its records in concordance/book/store.lua), with
 -- KOReader's ReadCollection stood in for and book files as real files.
 -- Run through scripts/test-concordance.sh, which sets KOREADER_SRC.
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local BookFormat = require("concordance/bookformat")
-local BookStore = require("concordance/bookstore")
-local CollSync = require("concordance/collsync")
+local BookFormat = require("concordance/book/format")
+local BookStore = require("concordance/book/store")
+local CollSync = require("concordance/book/coll")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/coll"
 S.rmrf(TMP)

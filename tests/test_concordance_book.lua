@@ -1,18 +1,18 @@
 -- Unit tests for Concordance's book data sync: the record format
--- (concordance/bookformat.lua), the merge and change detection
--- (concordance/bookstore.lua), and reading, applying and writing book data in
--- KOReader (concordance/booksync.lua) with sidecars as real files and
+-- (concordance/book/format.lua), the merge and change detection
+-- (concordance/book/store.lua), and reading, applying and writing book data in
+-- KOReader (concordance/book/sync.lua) with sidecars as real files and
 -- KOReader's DocSettings stood in for.
 -- Run through scripts/test-concordance.sh, which sets KOREADER_SRC.
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local BookStore = require("concordance/bookstore")
-local BookSync = require("concordance/booksync")
-local IdStore = require("concordance/idstore")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local BookStore = require("concordance/book/store")
+local BookSync = require("concordance/book/sync")
+local IdStore = require("concordance/id/store")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/book"
 S.rmrf(TMP)
@@ -726,9 +726,9 @@ do
     check(a.store:files()[other] == nil and a.store:counts().outbox == 0, "no MD5 to be had: skipped")
 end
 
--- ZenOS's metadata editor (concordance/metadatahook.lua) -----------------------------------
+-- ZenOS's metadata editor (concordance/book/metadatahook.lua) -----------------------------------
 do
-    local MetadataHook = require("concordance/metadatahook")
+    local MetadataHook = require("concordance/book/metadatahook")
     local isEpub = function(file) return file:sub(-5) == ".epub" end
     local Service = { editsEmbedded = isEpub }
     local active = true
