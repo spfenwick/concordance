@@ -1,5 +1,5 @@
 --[[--
-JSON and segment-file encoding for statsync.
+JSON and segment-file encoding for Concordance's statistics sync.
 
 A small strict JSON reader and writer of its own, rather than KOReader's
 `json` module: segment files are an interchange format other devices
@@ -118,7 +118,7 @@ end
 -- JSON reading -------------------------------------------------------------
 
 local function decodeError(s, pos, msg)
-    error({ statsync_json = true, msg = string.format("%s at character %d", msg, pos) }, 0)
+    error({ concordance_json = true, msg = string.format("%s at character %d", msg, pos) }, 0)
 end
 
 local function utf8char(cp)
@@ -255,7 +255,7 @@ function Codec.decode(s)
     if type(s) ~= "string" then return nil, "not a string" end
     local ok, val, pos = pcall(decodeValue, s, 1, 0)
     if not ok then
-        if type(val) == "table" and val.statsync_json then return nil, val.msg end
+        if type(val) == "table" and val.concordance_json then return nil, val.msg end
         return nil, tostring(val)
     end
     if skip(s, pos) <= #s then return nil, "trailing characters at " .. pos end

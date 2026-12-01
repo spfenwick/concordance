@@ -1,6 +1,6 @@
 --[[--
-Database side of statsync: what to export, merging imported segments into
-statistics.sqlite3, and the plugin's own state (statsync.sqlite3).
+Database side of the statistics sync: what to export, merging imported segments into
+statistics.sqlite3, and the plugin's own state (concordance/state.sqlite3).
 
 Only the main KOReader process uses this module. Every write is a short
 transaction, opened and closed in one call, so the statistics plugin (which
@@ -30,7 +30,7 @@ Store.BOOK_TOTALS_QUERY = [[
     WHERE  id_book = %d;
 ]]
 
--- foreign_books: book rows statsync created, for books known only from other
+-- foreign_books: book rows Concordance created, for books known only from other
 -- devices. While KOReader hasn't touched one (last_open unchanged), its title
 -- and authors follow the newest remote record, otherwise they're local.
 -- (No semicolons in SQL comments: ljsqlite3's exec splits on them.)
