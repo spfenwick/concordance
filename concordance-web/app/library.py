@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
+from .formatting import format_index
+
 COLLECTIONS_MD5 = "collections"
 # A catalog book's key: its status or rating set on a device with no file of
 # it (a cloud book in Athenaeum). See docs/IDENTITY.md, "Cloud books".
@@ -36,18 +38,6 @@ SESSION_GAP = 30 * 60  # seconds between readings that start a new session
 
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _PUNCT_OR_CONTROL = re.compile(r"[!-/:-@\[-`{-~\x00-\x1f\x7f]")
-
-
-def format_index(n) -> str:
-    """A series number as people write it: 3, 1.5 (not 3.0)."""
-    if isinstance(n, str):
-        try:
-            n = float(n)
-        except ValueError:
-            return n.strip()
-    if isinstance(n, float) and n.is_integer():
-        return str(int(n))
-    return f"{n:g}" if isinstance(n, float) else str(n)
 
 
 def title_key(title, authors) -> str | None:
