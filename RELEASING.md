@@ -24,7 +24,7 @@ The workflow (`.github/workflows/release.yml`):
    `scripts/test-concordance.sh`, and the web image built and smoke-tested);
 3. builds the web image for amd64 and arm64 and pushes it as
    `ghcr.io/<owner>/concordance-web:X.Y.Z`, `:latest` and `:sha-<commit>`;
-4. zips `concordance.koplugin` and publishes it with a `plugin.json`
+4. zips `concordance.koplugin` (without its `.md` docs) and publishes it with a `plugin.json`
    (version, URL, SHA-256) on the release `vX.Y.Z`;
 5. last, copies `plugin.json` to the rolling release `concordance`
    (`releases/download/concordance/plugin.json`). The updater only reads
