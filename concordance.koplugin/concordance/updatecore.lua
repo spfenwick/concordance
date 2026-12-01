@@ -10,17 +10,18 @@ Each plugin has a rolling release, named after the plugin (e.g. "concordance"),
 holding plugin.json for its newest version:
 
     { "version": "X.Y.Z", "file": "concordance.koplugin.zip",
-      "url": "https://…/concordance-vX.Y.Z/concordance.koplugin.zip", "sha256": "…" }
+      "url": "https://…/vX.Y.Z/concordance.koplugin.zip", "sha256": "…" }
 
 The update is unpacked next to the plugin (as <name>.koplugin.new, which
 KOReader doesn't load), checked (checksum, complete, advertised version),
 and swapped in by renaming, so a failed download or unpack leaves the
 installed plugin as it was. It takes effect after a restart.
 
-    local Updater = require("<plugin>_updatecore").new{
+    local Updater = require("<plugin>/updatecore").new{
         name = "concordance",                  -- folder <name>.koplugin, rolling release <name>
         title = _("Concordance"),              -- shown to the user
-        settings_key = "concordance_updates",  -- in settings.reader.lua
+        repo = "owner/repo",                   -- the GitHub repository with the releases
+        settings_key = "concordance_updates",  -- in settings.reader.lua, or:
         settings = nil,                        -- optional: function() -> a LuaSettings
                                                -- to keep it in instead
         log_prefix = "Concordance:",
@@ -37,8 +38,6 @@ local T = require("ffi/util").template
 local Util = require("concordance/util")
 
 local UpdateCore = {}
-
-UpdateCore.REPO = "spfenwick/concordance"
 
 -- Versions ------------------------------------------------------------------
 
@@ -262,14 +261,14 @@ end
 
 -- One plugin's updater ------------------------------------------------------
 
---- cfg: name, title, settings_key, log_prefix, and optionally repo,
+--- cfg: name, title, repo, settings_key, log_prefix, and optionally
 -- release_tag (default: name), max_zip_size, after_check.
 function UpdateCore.new(cfg)
     local U = {
         name = assert(cfg.name),
         folder = cfg.name .. ".koplugin",
         title = assert(cfg.title),
-        repo = cfg.repo or UpdateCore.REPO,
+        repo = assert(cfg.repo),
         release_tag = cfg.release_tag or cfg.name, -- rolling release holding plugin.json
         settings_key = assert(cfg.settings_key),
         log_prefix = cfg.log_prefix or (cfg.name .. ":"),

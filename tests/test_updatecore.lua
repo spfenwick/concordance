@@ -10,14 +10,6 @@ local function check(cond, msg)
     end
 end
 
-local function read(path)
-    local f = io.open(path, "rb")
-    if not f then return nil end
-    local d = f:read("*a")
-    f:close()
-    return d
-end
-
 -- The plugin has a release version.
 local function stub(name, value) package.loaded[name] = value end
 stub("gettext", setmetatable({}, { __call = function(_, s) return s end }))
