@@ -31,11 +31,10 @@ Tables:
 
 local IdFormat = require("concordance/idformat")
 local Schema = require("concordance/schema")
+local SqlStore = require("concordance/sqlstore")
 
 local IdStore = {}
 IdStore.__index = IdStore
-
-local BUSY_TIMEOUT_MS = 5000
 
 --- Groups with more bodies than this aren't joined (see IDENTITY.md):
 -- files sharing a body signature count once, a file without one as one.
@@ -100,7 +99,7 @@ local SCHEMA = [[
     );
 ]]
 
-local function num(v) return v ~= nil and tonumber(v) or nil end
+local num = SqlStore.num
 
 local function split(s)
     local out = {}
@@ -122,8 +121,7 @@ end
 local has_n = {}
 
 function IdStore:open()
-    local conn = self.SQ3.open(self.state_path)
-    conn:set_busy_timeout(BUSY_TIMEOUT_MS)
+    local conn = SqlStore.connect(self.SQ3, self.state_path)
     Schema.ensure(conn, self.state_path, SCHEMA, schema_known)
     if not has_n[self.state_path] then
         local found = false
@@ -140,40 +138,9 @@ function IdStore:open()
     return conn
 end
 
-local function packn(...) return { n = select("#", ...), ... } end
+SqlStore.methods(IdStore)
 
-function IdStore:_tx(fn)
-    local conn = self:open()
-    conn:exec("BEGIN IMMEDIATE;")
-    local res = packn(pcall(fn, conn))
-    if res[1] then
-        local ok, err = pcall(conn.exec, conn, "COMMIT;")
-        if not ok then res = { false, err, n = 2 } end
-    end
-    if not res[1] then pcall(conn.exec, conn, "ROLLBACK;") end
-    conn:close()
-    if not res[1] then error(res[2], 0) end
-    return unpack(res, 2, res.n)
-end
-
-function IdStore:_read(fn)
-    local conn = self:open()
-    local res = packn(pcall(fn, conn))
-    conn:close()
-    if not res[1] then error(res[2], 0) end
-    return unpack(res, 2, res.n)
-end
-
-local function rows(stmt)
-    local out = {}
-    local r = stmt:step()
-    while r do
-        out[#out + 1] = r
-        r = stmt:step()
-    end
-    stmt:close()
-    return out
-end
+local rows = SqlStore.rows
 
 -- Links ----------------------------------------------------------------------------------
 --

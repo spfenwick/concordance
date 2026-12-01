@@ -32,11 +32,10 @@ server changes and devices without the groups carry on as before.
 
 local AnnFormat = require("concordance/annformat")
 local Schema = require("concordance/schema")
+local SqlStore = require("concordance/sqlstore")
 
 local AnnStore = {}
 AnnStore.__index = AnnStore
-
-local BUSY_TIMEOUT_MS = 5000
 
 -- (No semicolons in SQL comments: ljsqlite3's exec splits on them.)
 -- Databases this store's schema is known to be in (see schema.lua).
@@ -106,7 +105,7 @@ local SCHEMA = [[
 -- for the user.
 AnnStore.MASS_MIN = 5
 
-local function num(v) return v ~= nil and tonumber(v) or nil end
+local num = SqlStore.num
 
 --- opts: sq3, state_path, md5 (function: string -> hex digest; default ffi/sha2)
 function AnnStore.new(opts)
@@ -118,64 +117,25 @@ function AnnStore.new(opts)
 end
 
 function AnnStore:open()
-    local conn = self.SQ3.open(self.state_path)
-    conn:set_busy_timeout(BUSY_TIMEOUT_MS)
+    local conn = SqlStore.connect(self.SQ3, self.state_path)
     Schema.ensure(conn, self.state_path, SCHEMA, schema_known)
     return conn
 end
 
-local function packn(...) return { n = select("#", ...), ... } end
+SqlStore.methods(AnnStore)
 
---- Runs fn(conn) in a write transaction; rolls back if it raises.
-function AnnStore:_tx(fn)
-    local conn = self:open()
-    conn:exec("BEGIN IMMEDIATE;")
-    local res = packn(pcall(fn, conn))
-    if res[1] then
-        local ok, err = pcall(conn.exec, conn, "COMMIT;")
-        if not ok then res = { false, err, n = 2 } end
-    end
-    if not res[1] then pcall(conn.exec, conn, "ROLLBACK;") end
-    conn:close()
-    if not res[1] then error(res[2], 0) end
-    return unpack(res, 2, res.n)
-end
-
-function AnnStore:_read(fn)
-    local conn = self:open()
-    local res = packn(pcall(fn, conn))
-    conn:close()
-    if not res[1] then error(res[2], 0) end
-    return unpack(res, 2, res.n)
-end
+local prep, rows, cachedRows = SqlStore.prep, SqlStore.rows, SqlStore.cachedRows
 
 -- Records ------------------------------------------------------------------------
 
 --- Does record a win over record b (either may be nil)?
-function AnnStore.wins(a, b)
-    if not a then return false end
-    if not b then return true end
-    if a.updated ~= b.updated then return a.updated > b.updated end
-    if a.device ~= b.device then return a.device > b.device end
-    return a.hash > b.hash
-end
-
-local function rows(stmt)
-    local out = {}
-    local r = stmt:step()
-    while r do
-        out[#out + 1] = r
-        r = stmt:step()
-    end
-    stmt:close()
-    return out
-end
+AnnStore.wins = SqlStore.wins
 
 local function loadMerged(conn, md5, kind)
-    local stmt = conn:prepare("SELECT key, updated, device, deleted, hash, fields FROM ann_merged WHERE md5 = ? AND kind = ?;")
+    local stmt = prep(conn, "SELECT key, updated, device, deleted, hash, fields FROM ann_merged WHERE md5 = ? AND kind = ?;")
     stmt:bind(md5, kind)
     local map, n = {}, 0
-    for _, r in ipairs(rows(stmt)) do
+    for _, r in ipairs(cachedRows(stmt)) do
         map[r[1]] = { updated = num(r[2]), device = r[3], deleted = num(r[4]) == 1, hash = r[5], fields = r[6] }
         n = n + 1
     end
@@ -184,12 +144,12 @@ end
 
 --- The other versions of the book whose positions match this one's.
 local function peersOf(conn, md5)
-    local stmt = conn:prepare([[
+    local stmt = prep(conn, [[
         SELECT g.md5 FROM id_pos me JOIN id_pos g ON g.grp = me.grp AND g.md5 <> me.md5
         WHERE me.md5 = ? ORDER BY g.md5;]])
     stmt:bind(md5)
     local out = {}
-    for _, r in ipairs(rows(stmt)) do out[#out + 1] = r[1] end
+    for _, r in ipairs(cachedRows(stmt)) do out[#out + 1] = r[1] end
     return out
 end
 
@@ -211,10 +171,10 @@ local function loadEffective(conn, md5, kind)
 end
 
 local function loadLocal(conn, md5, kind)
-    local stmt = conn:prepare("SELECT key, hash, upd FROM ann_local WHERE md5 = ? AND kind = ?;")
+    local stmt = prep(conn, "SELECT key, hash, upd FROM ann_local WHERE md5 = ? AND kind = ?;")
     stmt:bind(md5, kind)
     local map, n = {}, 0
-    for _, r in ipairs(rows(stmt)) do
+    for _, r in ipairs(cachedRows(stmt)) do
         map[r[1]] = { hash = r[2], upd = num(r[3]) }
         n = n + 1
     end
@@ -222,46 +182,41 @@ local function loadLocal(conn, md5, kind)
 end
 
 local function loadHeld(conn, md5, kind)
-    local stmt = conn:prepare("SELECT key FROM ann_held WHERE md5 = ? AND kind = ?;")
+    local stmt = prep(conn, "SELECT key FROM ann_held WHERE md5 = ? AND kind = ?;")
     stmt:bind(md5, kind)
     local set, n = {}, 0
-    for _, r in ipairs(rows(stmt)) do set[r[1]] = true; n = n + 1 end
+    for _, r in ipairs(cachedRows(stmt)) do set[r[1]] = true; n = n + 1 end
     return set, n
 end
 
 local function loadBook(conn, md5, kind)
-    local stmt = conn:prepare("SELECT title, authors, path, observed, pending, held_at FROM ann_books WHERE md5 = ? AND kind = ?;")
+    local stmt = prep(conn, "SELECT title, authors, path, observed, pending, held_at FROM ann_books WHERE md5 = ? AND kind = ?;")
     local r = stmt:bind(md5, kind):step()
-    stmt:close()
+    stmt:reset() -- no read left open at COMMIT
     if not r then return nil end
     return { title = r[1], authors = r[2], path = r[3], observed = num(r[4]) == 1, pending = num(r[5]) == 1,
              held_at = num(r[6]) }
 end
 
 local function ensureBook(conn, md5, kind, info)
-    local stmt = conn:prepare("INSERT OR IGNORE INTO ann_books (md5, kind, title, authors) VALUES (?, ?, ?, ?);")
-    stmt:bind(md5, kind, info and info.title, info and info.authors):step()
-    stmt:close()
+    prep(conn, "INSERT OR IGNORE INTO ann_books (md5, kind, title, authors) VALUES (?, ?, ?, ?);")
+        :bind(md5, kind, info and info.title, info and info.authors):step()
 end
 
 local function setBook(conn, md5, kind, col, value)
-    local stmt = conn:prepare("UPDATE ann_books SET " .. col .. " = ? WHERE md5 = ? AND kind = ?;")
-    stmt:bind(value, md5, kind):step()
-    stmt:close()
+    prep(conn, "UPDATE ann_books SET " .. col .. " = ? WHERE md5 = ? AND kind = ?;"):bind(value, md5, kind):step()
 end
 
 local function putMerged(conn, md5, kind, key, rec)
-    local stmt = conn:prepare([[
+    prep(conn, [[
         INSERT OR REPLACE INTO ann_merged (md5, kind, key, updated, device, deleted, hash, fields)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?);]])
-    stmt:bind(md5, kind, key, rec.updated, rec.device, rec.deleted and 1 or 0, rec.hash, rec.fields):step()
-    stmt:close()
+        :bind(md5, kind, key, rec.updated, rec.device, rec.deleted and 1 or 0, rec.hash, rec.fields):step()
 end
 
 local function putOutbox(conn, md5, kind, key, updated)
-    local stmt = conn:prepare("INSERT OR REPLACE INTO ann_outbox (md5, kind, key, updated) VALUES (?, ?, ?, ?);")
-    stmt:bind(md5, kind, key, updated):step()
-    stmt:close()
+    prep(conn, "INSERT OR REPLACE INTO ann_outbox (md5, kind, key, updated) VALUES (?, ?, ?, ?);")
+        :bind(md5, kind, key, updated):step()
 end
 
 --- Snapshot of a list: key -> { hash, upd, fields, item }, plus the count.
