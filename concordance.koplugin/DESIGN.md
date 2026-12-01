@@ -152,8 +152,9 @@ identity in IDENTITY.md.
 
 ### Segment format
 
-- JSON Lines. Line 1 is a header with `format`, major `v` and `minor`; a
-  reader rejects an unknown `v`. Unknown record types within a known `v`
+- JSON Lines. Line 1 is a header with `format`, major `v`, `minor` and the
+  writing `device`; a reader rejects an unknown `v` or a missing or
+  malformed `device`. Unknown record types within a known `v`
   are skipped, which leaves room for `del` (below). **Addition:** a trailer
   `{"t":"end","books":n,"events":m}`; without it, or with wrong counts, the
   file is rejected as truncated. Book records come before their events.

@@ -378,45 +378,18 @@ end
 -- callbacks may already have been called for an invalid file, so callers
 -- that write as they go must roll back on error.
 function Codec.readSegment(path, handlers)
-    handlers = handlers or {}
-    local f, ferr = io.open(path, "rb")
-    if not f then return nil, ferr end
-    local header, trailer
-    local nbooks, nevents, lineno = 0, 0, 0
-    local books_seen = {}
-    local err
-    for line in f:lines() do
-        lineno = lineno + 1
-        if line:sub(-1) == "\r" then line = line:sub(1, -2) end
-        if trailer then err = "data after trailer"; break end
-        local rec, perr = Codec.parseLine(line)
-        if not rec then err = perr; break end
-        if lineno == 1 then
-            if rec.t ~= "h" or rec.format ~= Codec.FORMAT then err = "missing header"; break end
-            if rec.v ~= Codec.VERSION then err = "unsupported format version " .. tostring(rec.v); break end
-            header = rec
-        elseif rec.t == "b" then
-            nbooks = nbooks + 1
-            books_seen[rec.md5] = true
-            if handlers.book then handlers.book(rec) end
-        elseif rec.t == "e" then
-            if not books_seen[rec.md5] then err = "event before its book record"; break end
-            nevents = nevents + 1
-            if handlers.event then handlers.event(rec) end
-        elseif rec.t == "end" then
-            if rec.books ~= nbooks or rec.events ~= nevents then err = "record counts don't match trailer"; break end
-            trailer = rec
-        elseif rec.t == "h" then
-            err = "second header"; break
-        end
-        -- Other record types: newer minor version, skipped.
-    end
-    f:close()
-    if err then return nil, string.format("line %d: %s", lineno, err) end
-    if not header then return nil, "empty file" end
-    if not trailer then return nil, "truncated (no trailer)" end
-    header.books, header.events = nbooks, nevents
-    return header
+    -- Required here, not at the top: tools/concordance-dump.lua embeds this
+    -- file on its own, and segment.lua requires this one.
+    local Segment = require("concordance/segment")
+    local function valid() return true end -- parseLine has checked it
+    return Segment.read(path, {
+        format = Codec.FORMAT, versions = { [Codec.VERSION] = true }, check_device = true,
+        parse = Codec.parseLine,
+        book = valid,
+        records = { e = valid },
+        count = "events", handler = "event",
+        before_book = "event before its book record", count_error = "record counts don't match trailer",
+    }, handlers)
 end
 
 --- Segment file names: seg-<10-digit sequence>.jsonl.zst (zstd-compressed;
