@@ -53,7 +53,7 @@ settings, a `compose.yaml` and what each page shows.
 ## Development
 
 ```sh
-scripts/test.sh                   # quick tests: syntax, the updater, settings sync
+scripts/test.sh                   # quick tests: syntax, the updater, settings sync, web app rules
 scripts/test-concordance.sh       # statistics and highlights tests (LuaJIT, rclone)
 concordance-web/tests/smoke.sh    # the web image (see concordance-web/README.md)
 ```
