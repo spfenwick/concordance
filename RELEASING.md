@@ -49,5 +49,5 @@ share Lua's module cache.
   the first release from this repository is installed by hand.
 - Concordance's settings sync never syncs its own folder or Knuth–Plass's
   (even if `sync.txt` lists them): the sync and the updater would both
-  write them (`Engine.SELF_UPDATING` in `concordance/settings_engine.lua`).
+  write them (`Engine.SELF_UPDATING` in `concordance/settings/engine.lua`).
   Athenæum's isn't on that list, so don't list it in `sync.txt`.

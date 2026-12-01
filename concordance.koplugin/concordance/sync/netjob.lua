@@ -1,13 +1,13 @@
 --[[--
 The network part of a sync. Runs in a subprocess; doesn't touch any database.
 
-With a transport (see webdav.lua) rooted at <configured folder>/Reading:
+With a transport (see sync/webdav.lua) rooted at <configured folder>/Reading:
 
 1. List devices/ (PROPFIND, Depth 1). Create the folders on first use, and
    this device's meta.json; write it again when it changed (params.rewrite_meta),
    on any sync.
 2. On a full listing (first sync, "Sync now", rebuild, and once a day, or
-   once a week on a device that has sent nothing: see engine.lua): list
+   once a week on a device that has sent nothing: see sync/engine.lua): list
    every device folder too. This also deletes this device's leftover
    temporary uploads and finds segments out of sequence.
 3. Upload the new segment (if any) as the next sequence number, and check
@@ -20,7 +20,7 @@ With a transport (see webdav.lua) rooted at <configured folder>/Reading:
    whose folder dates can be trusted, nothing for a device folder that
    hasn't changed since this device last went through it (see below).
 5. On a full listing with params.pack: pack this device's own small
-   segments into one (see pack.lua), and delete the segments of packs made
+   segments into one (see sync/pack.lua), and delete the segments of packs made
    long enough ago (params.pack.delete).
 
 A device writes the first number not in use above the highest one it has
@@ -89,11 +89,11 @@ Result: { ok, error, stage, full_listed, uploaded = { name, size, etag,
 (stream is "stats", "ann", "book" or "id").
 --]]
 
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local IdFormat = require("concordance/idformat")
-local Codec = require("concordance/codec")
-local Pack = require("concordance/pack")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local IdFormat = require("concordance/id/format")
+local Codec = require("concordance/core/codec")
+local Pack = require("concordance/sync/pack")
 local Util = require("concordance/util")
 
 local NetJob = {}
@@ -605,7 +605,7 @@ end
 function NetJob.pack(params, transport, result, streams, own_listing, update, floorOf)
     local P = params.pack
     local own = NetJob.DEVICES .. "/" .. params.device_id
-    local zstd = P.zstd or require("concordance/zstd")
+    local zstd = P.zstd or require("concordance/core/zstd")
     local listed = listedNames(own_listing)
     for _, stream in ipairs(streams) do
         local def = stream.def

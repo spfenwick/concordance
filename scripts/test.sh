@@ -18,7 +18,7 @@ cd "$repo_dir"
 "$lua_bin" tests/check_lua_syntax.lua \
     concordance.koplugin/_meta.lua \
     concordance.koplugin/main.lua \
-    concordance.koplugin/concordance/*.lua
+    concordance.koplugin/concordance/*.lua concordance.koplugin/concordance/*/*.lua
 "$lua_bin" tests/test_updatecore.lua
 "$lua_bin" tests/test_concordance_settings.lua
 # The web app's copy of the plugin's book data rules (needs Python 3 and LuaJIT).

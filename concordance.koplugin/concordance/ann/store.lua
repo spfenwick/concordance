@@ -22,7 +22,7 @@ Tables:
 Segments imported are recorded in the statistics' seen_segments and
 bad_segments tables (their names, ann-…, can't clash with seg-…).
 
-Versions of a book: id_pos (kept by idstore.lua) says which MD5s are the
+Versions of a book: id_pos (kept by id/store.lua) says which MD5s are the
 same book with matching positions (the same body). A book's merged state is
 then, key by key, the winner across all of them. Keys are creation times,
 so an annotation made on one version is the same annotation on the others.
@@ -30,15 +30,15 @@ Changes are still recorded under the book's own MD5, so nothing on the
 server changes and devices without the groups carry on as before.
 --]]
 
-local AnnFormat = require("concordance/annformat")
-local Schema = require("concordance/schema")
-local SqlStore = require("concordance/sqlstore")
+local AnnFormat = require("concordance/ann/format")
+local Schema = require("concordance/core/schema")
+local SqlStore = require("concordance/core/sqlstore")
 
 local AnnStore = {}
 AnnStore.__index = AnnStore
 
 -- (No semicolons in SQL comments: ljsqlite3's exec splits on them.)
--- Databases this store's schema is known to be in (see schema.lua).
+-- Databases this store's schema is known to be in (see core/schema.lua).
 local schema_known = {}
 
 local SCHEMA = [[

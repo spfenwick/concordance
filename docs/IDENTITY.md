@@ -61,7 +61,7 @@ author were both corrected never was, and a ninth rewrite parted all the
 versions.
 
 Guards, as built now (2026-11-11, `computeGroups` in
-`concordance/idstore.lua`): each pair of files sharing a UUID is judged on
+`concordance/id/store.lua`): each pair of files sharing a UUID is judged on
 its own. They're the same book when
 
 - their titles agree after normalising (or one has none), or
@@ -145,8 +145,8 @@ major version rejected):
   `link`; two different `file` records for one MD5 can't happen (same
   bytes); two `link`s naming different catalog books leave the MD5
   unjoined.
-- As built: implemented in `concordance/idformat.lua` (format),
-  `concordance/idscan.lua` (reading files) and `concordance/idstore.lua`
+- As built: implemented in `concordance/id/format.lua` (format),
+  `concordance/id/scan.lua` (reading files) and `concordance/id/store.lua`
   (state). Packs keep each distinct record once.
 - Separate stream, not new fields in existing `b` records, for the
   reason given in BOOKDATA.md: older versions would mark those segments
@@ -249,7 +249,7 @@ With identity:
   per book row.
 
 As built (`Store.joinVersionsIn`, "Versions of a book" in
-`concordance/store.lua`):
+`concordance/stats/store.lua`):
 
 - The row a book's readings go to: the most recently opened row this
   device uses for any of its versions; for a book only known from other
@@ -308,7 +308,7 @@ As built:
   per set. A signature arriving later (another device read the original
   file) counts as a change of group, so everything below is looked at
   again. `positionPeers` (progress) reads it too.
-- Annotations (`concordance/annstore.lua`): a book's merged state is, key by
+- Annotations (`concordance/ann/store.lua`): a book's merged state is, key by
   key, the winner across its `id_pos` set. Local changes are judged
   against that and recorded under the book's own MD5. Importing records
   for one MD5 marks the others seen here as pending (and affected, for the
@@ -324,7 +324,7 @@ As built:
 
 KOReader's progress sync keys by MD5 too, on its own server, so this is a
 hook into the progress sync plugin (kosync.koplugin) rather than Concordance's
-data. As built (`concordance/progresshook.lua`, installed at start when that
+data. As built (`concordance/id/progresshook.lua`, installed at start when that
 plugin is enabled): its client's `get_progress` is wrapped, provided it
 still takes `(self, username, password, document, callback)` (checked with
 `debug.getinfo`; otherwise not wrapped, and a warning logged). When the book's

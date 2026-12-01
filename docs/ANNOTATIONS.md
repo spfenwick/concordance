@@ -4,9 +4,9 @@ Syncing bookmarks, highlights and notes between devices, as a second
 stream next to the statistics in Concordance. Written against KOReader
 `426e932` (20 Oct 2026); file and line references are to that revision.
 
-Implemented in `concordance/annformat.lua` (records, keys, segment format),
-`concordance/annstore.lua` (merged state, change detection, held deletions,
-export and import) and `concordance/annsync.lua` (in the reader: open, close,
+Implemented in `concordance/ann/format.lua` (records, keys, segment format),
+`concordance/ann/store.lua` (merged state, change detection, held deletions,
+export and import) and `concordance/ann/sync.lua` (in the reader: open, close,
 live apply, history scan, the question). Where the build differs from the
 design below, it says so under "As built".
 

@@ -23,8 +23,8 @@ change of server). Readers reject an unknown major version and skip record
 types they don't know.
 --]]
 
-local Codec = require("concordance/codec")
-local Segment = require("concordance/segment")
+local Codec = require("concordance/core/codec")
+local Segment = require("concordance/core/segment")
 
 local AnnFormat = {}
 

@@ -10,22 +10,22 @@ description, and what couldn't be verified. Written against KOReader
 |---|---|---|
 | `main.lua` | main | Menu, event triggers, user messages |
 | `concordance/plugin.lua` | main | Wires the engine to KOReader: settings, server, subprocess, network state, the statistics plugin |
-| `concordance/engine.lua` | main | The sync cycle; one at a time plus one re-run |
-| `concordance/store.lua` | main (export diff: subprocess) | Export diff, merge/import, totals, local state DB |
-| `concordance/netjob.lua` | subprocess | Upload, discovery (with folder dates), downloads, packing |
-| `concordance/pack.lua` | subprocess | Packs: merging a run of segments into one |
-| `concordance/webdav.lua` | subprocess | WebDAV transport (`list`, `stat`, `get`, `put`, `put_new`, `mkdir`, `delete`) |
-| `concordance/codec.lua` | both | JSON, segment format, validation |
-| `concordance/annformat.lua` | both | Annotation records, keys, annotation segment format |
-| `concordance/annstore.lua` | main | Annotations' merged state, change detection, held deletions, export/import |
-| `concordance/annsync.lua` | main | Annotations in the reader: on open/close, live apply, history scan, the question |
-| `concordance/bookformat.lua` | both | Book data properties, book data segment format |
-| `concordance/bookstore.lua` | main | Book data's merged state, change detection, export/import |
-| `concordance/booksync.lua` | main | Book data in KOReader: open book, sidecar refresh, writing closed books |
-| `concordance/idformat.lua` | both | Book identity records, identity segment format |
-| `concordance/idscan.lua` | subprocess | Reading an EPUB's UUIDs and body signature |
-| `concordance/idstore.lua` | main | Book identity facts, files read, export/import, groups |
-| `concordance/progresshook.lua` | main | KOReader's progress sync: positions from a book's other versions |
+| `concordance/sync/engine.lua` | main | The sync cycle; one at a time plus one re-run |
+| `concordance/stats/store.lua` | main (export diff: subprocess) | Export diff, merge/import, totals, local state DB |
+| `concordance/sync/netjob.lua` | subprocess | Upload, discovery (with folder dates), downloads, packing |
+| `concordance/sync/pack.lua` | subprocess | Packs: merging a run of segments into one |
+| `concordance/sync/webdav.lua` | subprocess | WebDAV transport (`list`, `stat`, `get`, `put`, `put_new`, `mkdir`, `delete`) |
+| `concordance/core/codec.lua` | both | JSON, segment format, validation |
+| `concordance/ann/format.lua` | both | Annotation records, keys, annotation segment format |
+| `concordance/ann/store.lua` | main | Annotations' merged state, change detection, held deletions, export/import |
+| `concordance/ann/sync.lua` | main | Annotations in the reader: on open/close, live apply, history scan, the question |
+| `concordance/book/format.lua` | both | Book data properties, book data segment format |
+| `concordance/book/store.lua` | main | Book data's merged state, change detection, export/import |
+| `concordance/book/sync.lua` | main | Book data in KOReader: open book, sidecar refresh, writing closed books |
+| `concordance/id/format.lua` | both | Book identity records, identity segment format |
+| `concordance/id/scan.lua` | subprocess | Reading an EPUB's UUIDs and body signature |
+| `concordance/id/store.lua` | main | Book identity facts, files read, export/import, groups |
+| `concordance/id/progresshook.lua` | main | KOReader's progress sync: positions from a book's other versions |
 
 Highlights and bookmarks are designed in ANNOTATIONS.md, book data (status,
 rating, review, custom metadata, handmade TOC) in BOOKDATA.md, book
@@ -43,7 +43,7 @@ identity in IDENTITY.md.
    unless the user turned on "show unsupported files", and returns no ETags.
    `uploadFile` always names the remote file after the local file and can't
    do a conditional create. So Concordance has its own small client
-   (`webdav.lua`), using the same `socket.http` and the same server entries
+   (`sync/webdav.lua`), using the same `socket.http` and the same server entries
    (`{name, type, address, username, password, url}`) as Cloud storage.
 3. **`Cloud:sync` runs on the UI thread** (download, merge, upload, all
    synchronous). Not used.
@@ -58,7 +58,7 @@ identity in IDENTITY.md.
    segments were plain `.jsonl`. Since 0.2.3 they're **zstd**
    (`seg-N.jsonl.zst`), with the libzstd koreader-base ships (used by
    `persist.lua` and coverbrowser), through Concordance's own small wrapper
-   (`zstd.lua`): `ffi/zstd.lua` raises on bad input and allocates whatever
+   (`core/zstd.lua`): `ffi/zstd.lua` raises on bad input and allocates whatever
    size a frame claims, and a downloaded file can be anything. Unpacking
    is refused above 32 MB. Compression happens in the main process after
    export, decompression just before each import (a few ms per segment).
@@ -339,7 +339,7 @@ Real use uploads a small segment after most reading sessions (a sync runs on
 opening and closing a book, waking, connecting and starting), so a busy device writes
 thousands a year. The daily full listing and a new device's first sync (one
 request per segment) grow with them. So each device packs its own small
-segments (`pack.lua`, step 5 of `netjob.lua`):
+segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
 
 - **When:** on a full listing (daily), for each stream, once there are at
   least 100 small segments (64 KB or less compressed) after the last one

@@ -8,9 +8,9 @@ statistics and annotations, synced with annotations (same menu item, same
 automatic setting). Written against the same KOReader revision as
 ANNOTATIONS.md.
 
-Implemented in `concordance/bookformat.lua` (properties, segment format),
-`concordance/bookstore.lua` (merged state, change detection, export and
-import) and `concordance/booksync.lua` (in KOReader: reading and writing
+Implemented in `concordance/book/format.lua` (properties, segment format),
+`concordance/book/store.lua` (merged state, change detection, export and
+import) and `concordance/book/sync.lua` (in KOReader: reading and writing
 sidecars, the open book).
 
 Not covered: reading progress (KOReader's progress sync does that), custom
@@ -169,7 +169,7 @@ metadata override (title, authors, series...) from the book's custom
 metadata file. Read as above, that would be a clear of each of them, sent to
 every device, while the edit itself (in the file's text) never syncs.
 So while book data can sync (a WebDAV server is set up), Concordance wraps
-ZenOS's `editsEmbedded` (`concordance/metadatahook.lua`) to answer false:
+ZenOS's `editsEmbedded` (`concordance/book/metadatahook.lua`) to answer false:
 ZenOS then keeps the edit in custom metadata, as KOReader's book
 information dialog does, and it syncs like any other override. Without a
 server ZenOS decides as before.
@@ -217,8 +217,8 @@ does.
 
 ## Collections and favorites
 
-Implemented in `concordance/collsync.lua`, with its queries in
-`bookstore.lua`. KOReader keeps every collection in one file,
+Implemented in `concordance/book/coll.lua`, with its queries in
+`book/store.lua`. KOReader keeps every collection in one file,
 `settings/collection.lua`, by name and by file path. Neither works across
 devices (paths differ, names change), so:
 
@@ -281,7 +281,7 @@ fight over it.
 
 ## Reading history
 
-Implemented in `concordance/histsync.lua`, with its query in `bookstore.lua`
+Implemented in `concordance/book/hist.lua`, with its query in `book/store.lua`
 (`history()`). KOReader keeps the history in `history.lua`: a list of
 `{ time, file }`, newest first, by full path, at most `history_size`
 entries (500). It also uses it for the file it reopens on startup
@@ -338,8 +338,8 @@ book_outbox(md5, prop, updated)            -- changes waiting to be sent
 book_books(md5, title, authors, write)     -- write: closed-book values to write here
 book_files(path, md5, sig)                 -- where the book is; sidecar size and time
 coll_files(path, md5, sig)                 -- books in collections or the history; file size and time
-id_groups(md5, grp)                        -- versions of a book (kept by idstore.lua)
-id_pos(md5, grp)                           -- those with matching positions (kept by idstore.lua)
+id_groups(md5, grp)                        -- versions of a book (kept by id/store.lua)
+id_pos(md5, grp)                           -- those with matching positions (kept by id/store.lua)
 ```
 
 Segments imported are recorded in `seen_segments`/`bad_segments`, so

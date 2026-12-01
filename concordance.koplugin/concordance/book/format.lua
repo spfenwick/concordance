@@ -15,7 +15,7 @@ device. Each is a property of a book, identified by (md5, prop):
 
 Collections themselves are properties of a record that isn't a book, its
 MD5 "collections" (BookFormat.COLLECTIONS): coll.<id> -> { name }. The ID
-stays the same when a collection is renamed (see collsync.lua).
+stays the same when a collection is renamed (see book/coll.lua).
 
 <kind> is "rolling" (CREngine, positions are XPointers) or "paging"
 (PDF/DjVu, page numbers), as for annotations.
@@ -34,9 +34,9 @@ major version and skip record types they don't know; properties they don't
 know are kept and passed on, but never applied.
 --]]
 
-local AnnFormat = require("concordance/annformat")
-local Codec = require("concordance/codec")
-local Segment = require("concordance/segment")
+local AnnFormat = require("concordance/ann/format")
+local Codec = require("concordance/core/codec")
+local Segment = require("concordance/core/segment")
 
 local BookFormat = {}
 
@@ -68,7 +68,7 @@ for _, k in ipairs(BookFormat.META_KEYS) do BookFormat.CLOSED_PROPS["meta." .. k
 BookFormat.GROUP_PROPS = { hist = true }
 for prop in pairs(BookFormat.CLOSED_PROPS) do BookFormat.GROUP_PROPS[prop] = true end
 
---- The reading history property (see histsync.lua).
+--- The reading history property (see book/hist.lua).
 BookFormat.HISTORY = "hist"
 
 --- The record holding the collections (not a book; not hex, so no MD5 clashes).

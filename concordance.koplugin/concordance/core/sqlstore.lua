@@ -1,5 +1,5 @@
 --[[--
-What the SQLite stores (store.lua, annstore.lua, bookstore.lua, idstore.lua)
+What the SQLite stores (stats/store.lua, ann/store.lua, book/store.lua, id/store.lua)
 share: opening a connection, running a call in a transaction or a read,
 cached prepared statements, and the last-writer-wins order of records.
 

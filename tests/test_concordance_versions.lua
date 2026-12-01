@@ -1,4 +1,4 @@
--- Unit tests for statistics across versions of a book (concordance/store.lua:
+-- Unit tests for statistics across versions of a book (concordance/stats/store.lua:
 -- Versions of a book). Statistics databases are written by KOReader's own
 -- statistics code; the book identity's groups are set directly.
 -- Run through scripts/test-concordance.sh.
@@ -6,8 +6,8 @@
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local Store = require("concordance/store")
-local IdStore = require("concordance/idstore")
+local Store = require("concordance/stats/store")
+local IdStore = require("concordance/id/store")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/versions"
 S.rmrf(TMP)

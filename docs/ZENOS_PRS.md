@@ -872,7 +872,7 @@ file is kept and shown undimmed (`clearMissing`, `buildEntry`).
   saved under a second capitalisation has two CoverBrowser rows, and ZenOS
   lists it twice in every tab; that's a different problem.)
 
-- **`editsEmbedded`** (`concordance/metadatahook.lua`): a ZenOS setting for
+- **`editsEmbedded`** (`concordance/book/metadatahook.lua`): a ZenOS setting for
   writing edits into the EPUB would help users, but Concordance would still
   have to override it while sync is on.
 - **Details sheet styling** (`athenaeum/details.lua`, ZenOS's

@@ -3,16 +3,16 @@ Concordance: keeps settings, reading statistics, and highlights and bookmarks
 the same on several devices, through a server set up in Cloud storage.
 
 - Settings (with chosen plugins, patches, dictionaries, fonts and style
-  tweaks): concordance/settings_engine.lua does the syncing, in a separate
-  process; concordance/remote.lua talks to the server (Dropbox or WebDAV).
+  tweaks): concordance/settings/engine.lua does the syncing, in a separate
+  process; concordance/settings/remote.lua talks to the server (Dropbox or WebDAV).
   See docs/SETTINGS.md.
-- Statistics and annotations: concordance/engine.lua runs the sync,
-  concordance/store.lua the databases, concordance/webdav.lua and
-  concordance/netjob.lua the network (in a subprocess), concordance/plugin.lua
-  connects them to KOReader. Annotations: concordance/annstore.lua (data),
-  concordance/annsync.lua (in the reader). Book data (status, rating, review,
+- Statistics and annotations: concordance/sync/engine.lua runs the sync,
+  concordance/stats/store.lua the databases, concordance/sync/webdav.lua and
+  concordance/sync/netjob.lua the network (in a subprocess), concordance/plugin.lua
+  connects them to KOReader. Annotations: concordance/ann/store.lua (data),
+  concordance/ann/sync.lua (in the reader). Book data (status, rating, review,
   custom metadata, handmade table of contents), synced with annotations:
-  concordance/bookstore.lua and concordance/booksync.lua. See docs/DESIGN.md,
+  concordance/book/store.lua and concordance/book/sync.lua. See docs/DESIGN.md,
   docs/ANNOTATIONS.md and docs/BOOKDATA.md.
 --]]
 
@@ -29,7 +29,7 @@ local _ = require("gettext")
 local T = require("ffi/util").template
 
 local Plugin = require("concordance/plugin")
-local SettingsEngine = require("concordance/settings_engine")
+local SettingsEngine = require("concordance/settings/engine")
 local Updater = require("concordance/updatecore").new{
     name = "concordance",
     title = _("Concordance"),
@@ -483,7 +483,7 @@ function Concordance:syncSettings(preview, opts)
             UIManager:forceRePaint()
             local completed, result = Trapper:dismissableRunInSubprocess(function()
                 local ok, res = pcall(function()
-                    local Remote = require("concordance/remote")
+                    local Remote = require("concordance/settings/remote")
                     local remote, err = Remote.new(server, root)
                     if not remote then return { fatal = err, log = err } end
                     return SettingsEngine.sync({ paths = p, remote = remote, device = device },

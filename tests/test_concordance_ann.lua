@@ -1,16 +1,16 @@
 -- Unit tests for statsync's annotation sync: the record format, keys, the
--- merge, change detection and held deletions (concordance/annstore.lua), and
--- applying changes inside a reader (concordance/annsync.lua) with KOReader's
+-- merge, change detection and held deletions (concordance/ann/store.lua), and
+-- applying changes inside a reader (concordance/ann/sync.lua) with KOReader's
 -- own ReaderAnnotation code on a stand-in document.
 -- Run through scripts/test-statsync.sh, which sets KOREADER_SRC.
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 
-local AnnFormat = require("concordance/annformat")
-local AnnStore = require("concordance/annstore")
-local AnnSync = require("concordance/annsync")
-local Codec = require("concordance/codec")
+local AnnFormat = require("concordance/ann/format")
+local AnnStore = require("concordance/ann/store")
+local AnnSync = require("concordance/ann/sync")
+local Codec = require("concordance/core/codec")
 
 local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/ann"
 S.rmrf(TMP)

@@ -9,9 +9,9 @@
 
 local S = dofile("tests/concordance/support.lua")
 
-local Engine = require("concordance/engine")
-local Store = require("concordance/store")
-local WebDav = require("concordance/webdav")
+local Engine = require("concordance/sync/engine")
+local Store = require("concordance/stats/store")
+local WebDav = require("concordance/sync/webdav")
 
 local TMP = assert(os.getenv("STATSYNC_TMP")) .. "/bench"
 S.rmrf(TMP)

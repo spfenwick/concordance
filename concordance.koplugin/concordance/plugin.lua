@@ -16,17 +16,17 @@ local ffiutil = require("ffi/util")
 local logger = require("logger")
 local Problems = require("concordance/problems")
 
-local AnnStore = require("concordance/annstore")
-local AnnSync = require("concordance/annsync")
-local BookStore = require("concordance/bookstore")
-local BookSync = require("concordance/booksync")
-local CollSync = require("concordance/collsync")
-local HistSync = require("concordance/histsync")
-local Engine = require("concordance/engine")
-local IdScan = require("concordance/idscan")
+local AnnStore = require("concordance/ann/store")
+local AnnSync = require("concordance/ann/sync")
+local BookStore = require("concordance/book/store")
+local BookSync = require("concordance/book/sync")
+local CollSync = require("concordance/book/coll")
+local HistSync = require("concordance/book/hist")
+local Engine = require("concordance/sync/engine")
+local IdScan = require("concordance/id/scan")
 local Identity = require("concordance/identity")
-local IdStore = require("concordance/idstore")
-local Store = require("concordance/store")
+local IdStore = require("concordance/id/store")
+local Store = require("concordance/stats/store")
 
 local Plugin = {}
 
@@ -204,7 +204,7 @@ end
 
 --- Server types Concordance can use (Dropbox and WebDAV). Settings sync works
 -- with both; statistics and annotations need WebDAV.
-Plugin.TYPES = require("concordance/remote").TYPES
+Plugin.TYPES = require("concordance/settings/remote").TYPES
 
 --- The Dropbox and WebDAV servers set up in Cloud storage (with their credentials).
 function Plugin.servers()
@@ -253,7 +253,7 @@ function Plugin.root()
     return (root and root ~= "") and root or Plugin.DEFAULT_ROOT
 end
 
-local function join(a, b) return require("concordance/webdav").join(a, b) end
+local function join(a, b) return require("concordance/sync/webdav").join(a, b) end
 
 --- Settings sync's folder: <root>/Files.
 function Plugin.settingsRoot()
@@ -272,7 +272,7 @@ end
 function Plugin.serverLocation(server, dir)
     server = server or Plugin.statsServer()
     if not server or not server.address then return nil end
-    local WebDav = require("concordance/webdav")
+    local WebDav = require("concordance/sync/webdav")
     local root = Plugin.remoteRoot(dir)
     return WebDav.redact(server.address):gsub("/+$", "") .. "/" .. (root ~= "" and root .. "/" or "")
 end
@@ -600,7 +600,7 @@ function Plugin.idStore()
 end
 
 --- Lets KOReader's progress sync find a book's position under its other
--- versions (see concordance/progresshook.lua). Does nothing when the progress
+-- versions (see concordance/id/progresshook.lua). Does nothing when the progress
 -- sync plugin isn't enabled. Returns true if the hook is in place.
 function Plugin.installProgressHook()
     local ok, Client = pcall(require, "KOSyncClient")
@@ -611,7 +611,7 @@ function Plugin.installProgressHook()
             "KOSyncClient.get_progress is missing")
         return false
     end
-    return (require("concordance/progresshook").install(Client, {
+    return (require("concordance/id/progresshook").install(Client, {
         peers = function(md5) return Plugin.idStore():positionPeers(md5) end,
         schedule = function(fn) UIManager:nextTick(fn) end,
         logger = logger,
@@ -620,7 +620,7 @@ end
 
 --- Keeps edits made in ZenOS's metadata editor in custom metadata, where
 -- book data sync carries them, instead of in the EPUB (see
--- concordance/metadatahook.lua). Only while book data can sync (a WebDAV
+-- concordance/book/metadatahook.lua). Only while book data can sync (a WebDAV
 -- server); does nothing without ZenOS. Returns true if the hook is in place.
 function Plugin.installMetadataHook()
     local ok, Service = pcall(require, "modules/filebrowser/metadata/service")
@@ -636,7 +636,7 @@ function Plugin.installMetadataHook()
         end
         return false
     end
-    return (require("concordance/metadatahook").install(Service, {
+    return (require("concordance/book/metadatahook").install(Service, {
         active = function() return Plugin.statsServer() ~= nil end,
         logger = logger,
     }))
@@ -827,7 +827,7 @@ function Plugin.engine()
             local http = require("socket.http")
             local sok, socketutil = pcall(require, "socketutil")
             if sok then socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT) end
-            local WebDav = require("concordance/webdav")
+            local WebDav = require("concordance/sync/webdav")
             return WebDav.new{
                 http = http, logger = logger,
                 address = server.address, username = server.username, password = server.password,

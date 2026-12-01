@@ -1,7 +1,7 @@
 --[[--
 Annotation sync inside KOReader: reading the open book's annotations,
 applying merged changes to it, scanning the reading history, and asking the
-user about held deletions. The data side is concordance/annstore.lua.
+user about held deletions. The data side is concordance/ann/store.lua.
 
 Changes reach the open book live, after a sync. Closed books that this
 device has seen (opened, or read by the history scan) get them right after
@@ -13,7 +13,7 @@ engine (a PDF also opened as reflowable, say) waits until the book is
 opened with that engine.
 --]]
 
-local AnnFormat = require("concordance/annformat")
+local AnnFormat = require("concordance/ann/format")
 local Problems = require("concordance/problems")
 local Util = require("concordance/util")
 

@@ -26,12 +26,12 @@ asking", and line 214 says "Deletions don't sync". The code propagates
 several deletions silently:
 
 - **Highlights:** removing 5 or fewer in one comparison deletes them
-  everywhere (`concordance/annstore.lua:373`, threshold `> 5`). A book with
+  everywhere (`concordance/ann/store.lua:373`, threshold `> 5`). A book with
   5 or fewer highlights whose sidecar is reset loses them on every device.
   `ANNOTATIONS.md` records the count-only rule as a deliberate decision, so
   this is a guide wording problem unless the rule is revisited.
 - **Settings files:** a file deleted on one device is deleted on the server
-  and then on the others (`concordance/settings_engine.lua:637`, `:659`).
+  and then on the others (`concordance/settings/engine.lua:637`, `:659`).
 - **Ratings, reviews, custom metadata and collection membership:** clearing
   one propagates.
 
@@ -47,7 +47,7 @@ statistics and history removals do not).
 - The next sync then sees a local change and uploads the old content over
   the newer server copy, with no conflict copy.
 - Nothing in `Engine.excluded` or `Engine.behaviour`
-  (`concordance/settings_engine.lua:64`, `:92`) handles this file, and the
+  (`concordance/settings/engine.lua:64`, `:92`) handles this file, and the
   guide lists "Settings" as synced.
 - The same applies to any file KOReader core reads before plugins load,
   such as `defaults.custom.lua`.
@@ -61,7 +61,7 @@ earlier (for example from a user patch).
   `settings/../../../etc/passwd` and `settings/x/../concordance/device.lua`
   under a `/settings/**` rule, and `fonts/../patches/9-evil.lua` under
   `< /fonts/**`.
-- `safePath` (`concordance/settings_engine.lua:362`) rejects only tabs and
+- `safePath` (`concordance/settings/engine.lua:362`) rejects only tabs and
   newlines.
 - A hostile or corrupted manifest or listing can therefore write or delete
   outside KOReader's folder, or reach the "never synced" files. On Kobo,
@@ -90,7 +90,7 @@ return them instead of calling again.
   Concordance as a "link" identity fact, which is never removed and is
   synced to every device.
 - A link only counts for a file with no identity fact read from the file
-  itself (`concordance/idstore.lua:377-387`). Concordance reads every EPUB
+  itself (`concordance/id/store.lua:377-387`). Concordance reads every EPUB
   in Athenaeum's folder, so the scope is narrower than the matcher
   alone suggests:
   - **Permanent wrong joins** are limited to PDFs, other non-EPUB formats,
@@ -111,7 +111,7 @@ Also consider a way to retract a link, and correct the guide.
 
 ### 6. A local edit is reverted when the stored record carries a later timestamp
 
-- In `concordance/annstore.lua:335-348` and `concordance/bookstore.lua:377`,
+- In `concordance/ann/store.lua:335-348` and `concordance/book/store.lua:377`,
   a new local change only wins if its time beats the merged record's.
 - If another device's clock ran ahead, the edit loses and the next apply
   overwrites it with the older content.
@@ -122,15 +122,15 @@ stamp the change `max(now, merged.updated + 1)`.
 
 ## Book identity
 
-A closer read of `idformat.lua`, `idstore.lua`, `idscan.lua`,
-`identity.lua` and the parts of `bookstore.lua`, `engine.lua` and
+A closer read of `id/format.lua`, `id/store.lua`, `id/scan.lua`,
+`identity.lua` and the parts of `book/store.lua`, `sync/engine.lua` and
 `plugin.lua` that use them. Finding D was confirmed by running
-`idscan.lua`; the rest are from reading only.
+`id/scan.lua`; the rest are from reading only.
 
 ### A. Different books by the same author that share a UUID are joined
 
 The guard only blocks a group when titles and first authors both differ
-(`concordance/idstore.lua:474`). Any UUID in the file counts, including
+(`concordance/id/store.lua:474`). Any UUID in the file counts, including
 the publisher's, which templates and some tools reuse across a series. Two
 such books then share status, rating, review, custom metadata (including a
 custom title), collections, history and statistics. Highlights are not
@@ -144,20 +144,20 @@ Calibre edits, leaves the versions unjoined, with no way to clear it.
 
 ### C. A ninth version unjoins the whole book, and status can revert
 
-- Groups above 8 MD5s are not joined (`concordance/idstore.lua:472`).
+- Groups above 8 MD5s are not joined (`concordance/id/store.lua:472`).
   Every re-download after a Calibre edit adds an MD5, and so does a
-  replaced file's sidecar (`concordance/idstore.lua:215`).
+  replaced file's sidecar (`concordance/id/store.lua:215`).
 - When the limit is passed, all versions part. This affects the
   longest-lived, most-edited books.
 - On parting, a version with its own older record (for example "reading")
   is likely to be set back to it by `BookStore:plan`
-  (`concordance/bookstore.lua:416`), even though the device showed
+  (`concordance/book/store.lua:416`), even though the device showed
   "finished". This path was not run.
 
 ### D. The body signature can match for different text (confirmed)
 
 A spine file that is not found in the archive contributes a fixed
-placeholder (`concordance/idscan.lua:137`). Two versions whose spine files
+placeholder (`concordance/id/scan.lua:137`). Two versions whose spine files
 could not be read got the same signature in a test, despite different
 bodies. Highlights and reading positions would then cross between
 different editions. This needs both files to fail the same way, so it is
@@ -168,14 +168,14 @@ unlikely.
 - Athenaeum does not load its catalog when KOReader starts in the
   reader, so its file list is empty (`concordance/plugin.lua:403`).
 - A sync then drops the "already read" record of every downloaded file
-  that has not been opened (`concordance/engine.lua:349`,
-  `concordance/idstore.lua:262`).
+  that has not been opened (`concordance/sync/engine.lua:349`,
+  `concordance/id/store.lua:262`).
 - They are all read again once the file browser opens. Nothing is lost;
   the cost is repeated work on each such start.
 
 ### F. Cloud book state ignores the guard
 
-`statesByUuid` (`concordance/bookstore.lua:574`) combines every file that
+`statesByUuid` (`concordance/book/store.lua:574`) combines every file that
 names a UUID, whether or not its group passed the guards. Lookups use the
 catalog's own UUID, which is rarely shared, so the effect is small.
 
@@ -222,19 +222,19 @@ the other.
 - **Work done while offline:** `concordance.koplugin/main.lua:209-232`
   re-reads sidecars, collections and history on every wake-up and book
   close before checking connectivity.
-- **Statistics re-export edge case:** `concordance/store.lua:811-830` can
+- **Statistics re-export edge case:** `concordance/stats/store.lua:811-830` can
   update an event in a non-target row of a version group without marking
   it exported under that row's MD5. It is later uploaded as this device's
   own; merges stay idempotent.
 - **Highlight key collision:** keys are creation-time strings
-  (`concordance/annformat.lua:194`). Two devices creating different
+  (`concordance/ann/format.lua:194`). Two devices creating different
   highlights in one book in the same second collide, and one replaces the
   other.
 - **Upload verification:** an upload counts as verified when the PROPFIND
-  returns no parsable size (`concordance/webdav.lua:238`,
-  `concordance/netjob.lua:379`).
+  returns no parsable size (`concordance/sync/webdav.lua:238`,
+  `concordance/sync/netjob.lua:379`).
 - **Stray folders as devices:** `validDeviceId`
-  (`concordance/netjob.lua:104`) accepts any alphanumeric folder name of 4
+  (`concordance/sync/netjob.lua:104`) accepts any alphanumeric folder name of 4
   to 64 characters.
 - **Badge mismatch:** a second file of an already matched book goes to
   "unmatched" (`athenaeum/matcher.lua:176`) and gets the "not in the
@@ -242,7 +242,7 @@ the other.
 - **Passwords containing `%`:** `athenaeum/http.lua:30` uses LuaSocket's
   `user`/`password` fields, the mangling that Concordance's `DESIGN.md`
   documents and avoids.
-- **First-look dating:** `concordance/booksync.lua:91` dates existing
+- **First-look dating:** `concordance/book/sync.lua:91` dates existing
   values at noon on the modified day, so they can beat a genuinely later
   same-day change from another device.
 
@@ -264,8 +264,8 @@ the other.
 - **Athenaeum:** `search.lua`, `badge.lua`, `zenos_source.lua`,
   `timing.lua`, most of `covers.lua`.
 - **Concordance:** parts of
-  `collsync.lua` and `histsync.lua`, `migrate.lua`, `updates.lua`, and the
-  transport code in `remote.lua`.
+  `book/coll.lua` and `book/hist.lua`, `migrate.lua`, `updates.lua`, and the
+  transport code in `settings/remote.lua`.
 - **Shared:** the updater was skimmed only; it checks a SHA-256 published
   alongside the download, which shows integrity, not authenticity.
 
@@ -319,7 +319,7 @@ on every device with no means of repair.
 3. **Fold the four streams into one implementation.** Highlights, book
    data and identity each repeat the same store pattern: transaction
    wrapper, "wins" rule, outbox, export, mark-sent and import.
-   `concordance/engine.lua` repeats near-identical blocks per stream in its
+   `concordance/sync/engine.lua` repeats near-identical blocks per stream in its
    export and collect steps. A single stream interface with per-stream
    record handlers would remove the chance of the copies drifting apart,
    and would make a fifth stream cheap.

@@ -13,9 +13,9 @@ has it; on equal durations the larger total_pages wins (so the result
 doesn't depend on order).
 --]]
 
-local Codec = require("concordance/codec")
-local Schema = require("concordance/schema")
-local SqlStore = require("concordance/sqlstore")
+local Codec = require("concordance/core/codec")
+local Schema = require("concordance/core/schema")
+local SqlStore = require("concordance/core/sqlstore")
 
 local Store = {}
 Store.__index = Store
@@ -34,7 +34,7 @@ Store.BOOK_TOTALS_QUERY = [[
 -- devices. While KOReader hasn't touched one (last_open unchanged), its title
 -- and authors follow the newest remote record, otherwise they're local.
 -- (No semicolons in SQL comments: ljsqlite3's exec splits on them.)
--- Databases the state schema is known to be in (see schema.lua).
+-- Databases the state schema is known to be in (see core/schema.lua).
 local schema_known = {}
 
 local STATE_SCHEMA = [[
@@ -556,7 +556,7 @@ end
 -- Versions of a book ---------------------------------------------------------
 --
 -- The book identity's joined groups (id_groups in the state database, kept
--- by idstore.lua) say which MD5s are one book. Readings stay under the MD5
+-- by id/store.lua) say which MD5s are one book. Readings stay under the MD5
 -- they were made with on the server; on this device, the readings of a
 -- book's versions gather in one row (see docs/IDENTITY.md, Statistics):
 --

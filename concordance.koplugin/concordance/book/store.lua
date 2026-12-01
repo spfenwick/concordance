@@ -1,6 +1,6 @@
 --[[--
 The book data side of the sync state database (concordance/state.sqlite3): the
-merged state of every book's properties (see bookformat.lua), what this
+merged state of every book's properties (see book/format.lua), what this
 device's copy held when last looked at, what's waiting to be sent, and
 where this device keeps each book. Main process only; every call is one
 short transaction.
@@ -27,12 +27,12 @@ Tables:
                 sidecar's size and time when last read
     coll_files  path -> md5, sig: books in collections or the reading
                 history, with the file's size and time when its MD5 was
-                found (see collsync.lua)
+                found (see book/coll.lua)
 
 Segments imported are recorded in seen_segments and bad_segments, like the
 other streams' (names book-…).
 
-Versions of a book: id_groups (kept by idstore.lua) says which MD5s are
+Versions of a book: id_groups (kept by id/store.lua) says which MD5s are
 the same book. A book's merged value of a property about the book (status,
 rating, review, custom metadata: BookFormat.GROUP_PROPS) is then the winner
 across all of them. id_pos says which of them have matching positions (the
@@ -41,16 +41,16 @@ are still recorded under the book's own MD5, so nothing on the server
 changes and devices without the groups carry on as before.
 --]]
 
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local Schema = require("concordance/schema")
-local SqlStore = require("concordance/sqlstore")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local Schema = require("concordance/core/schema")
+local SqlStore = require("concordance/core/sqlstore")
 
 local BookStore = {}
 BookStore.__index = BookStore
 
 -- (No semicolons in SQL comments: ljsqlite3's exec splits on them.)
--- Databases this store's schema is known to be in (see schema.lua).
+-- Databases this store's schema is known to be in (see core/schema.lua).
 local schema_known = {}
 
 local SCHEMA = [[

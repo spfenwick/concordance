@@ -2,7 +2,7 @@
 Book data sync inside KOReader: reading a book's status, rating, review,
 custom metadata, handmade table of contents and hidden flows, from the open
 book or from a closed book's sidecar, and putting merged changes back. The
-data side is concordance/bookstore.lua.
+data side is concordance/book/store.lua.
 
 - The open book: its changes are recorded when it opens and closes, and
   before each sync; merged changes are applied when it opens and after a
@@ -18,7 +18,7 @@ data side is concordance/bookstore.lua.
   clear anything on other devices; the merged values are put back instead.
 --]]
 
-local BookFormat = require("concordance/bookformat")
+local BookFormat = require("concordance/book/format")
 local Problems = require("concordance/problems")
 
 local BookSync = {}

@@ -1,14 +1,14 @@
 #!/bin/sh
-# Copies concordance.koplugin/concordance/codec.lua into
+# Copies concordance.koplugin/concordance/core/codec.lua into
 # tools/concordance-dump.lua (between its BEGIN and END lines), so the tool
-# runs on its own. The tests fail if the copy differs from codec.lua.
+# runs on its own. The tests fail if the copy differs from core/codec.lua.
 set -eu
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_dir"
-src=concordance.koplugin/concordance/codec.lua
+src=concordance.koplugin/concordance/core/codec.lua
 tool=tools/concordance-dump.lua
-begin='-- BEGIN concordance/codec.lua'
-end='-- END concordance/codec.lua'
+begin='-- BEGIN concordance/core/codec.lua'
+end='-- END concordance/core/codec.lua'
 grep -qxF -- "$begin" "$tool" && grep -qxF -- "$end" "$tool" || { echo "$tool: BEGIN/END lines missing" >&2; exit 1; }
 tmp=$(mktemp "$tool.XXXXXX")
 awk -v src="$src" -v b="$begin" -v e="$end" '

@@ -6,7 +6,7 @@ so a device's folder fills up with them: thousands a year. Listing them all
 gets slower, and a new device downloads them one by one. So once a day each
 device packs its own small segments: it downloads a run of them, writes
 their records into one file, and uploads it as its next segment, like any
-other (see netjob.lua, step 5). Every device imports it as it would any
+other (see sync/netjob.lua, step 5). Every device imports it as it would any
 segment, whatever its version: importing what it already has changes
 nothing. A week later the owner deletes the segments the pack holds, so
 devices that join later download the pack instead of all of them.
@@ -23,10 +23,10 @@ database, as merging is order independent and idempotent:
 This runs in the network subprocess, without any database.
 --]]
 
-local AnnFormat = require("concordance/annformat")
-local BookFormat = require("concordance/bookformat")
-local IdFormat = require("concordance/idformat")
-local Codec = require("concordance/codec")
+local AnnFormat = require("concordance/ann/format")
+local BookFormat = require("concordance/book/format")
+local IdFormat = require("concordance/id/format")
+local Codec = require("concordance/core/codec")
 
 local Pack = {}
 

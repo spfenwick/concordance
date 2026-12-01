@@ -1,6 +1,6 @@
 --[[--
 Reading history sync inside KOReader. Synced with book data, in its stream
-(see bookformat.lua and docs/BOOKDATA.md):
+(see book/format.lua and docs/BOOKDATA.md):
 
 - When a book was last opened is the book property `hist` (epoch seconds),
   under the book's partial MD5, so it doesn't matter where each device
@@ -33,7 +33,7 @@ on Home and in its book switcher until they're in the history (through
 Athenaeum's book source; see concordance/identity.lua).
 --]]
 
-local BookFormat = require("concordance/bookformat")
+local BookFormat = require("concordance/book/format")
 local Problems = require("concordance/problems")
 
 local HistSync = {}

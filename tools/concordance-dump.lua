@@ -17,18 +17,18 @@ becomes
 --dates    times (start_time, updated, created, last_open) as local dates
 
 Only the names change: values are as in the file, and nothing is written.
-The files themselves keep their short tags (see codec.lua, annformat.lua,
-bookformat.lua and idformat.lua for the formats). Record types and fields
+The files themselves keep their short tags (see core/codec.lua, ann/format.lua,
+book/format.lua and id/format.lua for the formats). Record types and fields
 this doesn't know are printed under their own names.
 
 Needs LuaJIT with libzstd (or the zstd command) for compressed files.
 --]]
 
--- The plugin's concordance/codec.lua (its JSON reader and writer), embedded
+-- The plugin's concordance/core/codec.lua (its JSON reader and writer), embedded
 -- so this file runs on its own. Don't edit it here:
 -- scripts/sync-dump-codec.sh copies it in, and the tests fail if it differs.
-package.preload["concordance/codec"] = function(...)
--- BEGIN concordance/codec.lua
+package.preload["concordance/core/codec"] = function(...)
+-- BEGIN concordance/core/codec.lua
 --[[--
 JSON and segment-file encoding for statsync.
 
@@ -379,8 +379,8 @@ end
 -- that write as they go must roll back on error.
 function Codec.readSegment(path, handlers)
     -- Required here, not at the top: tools/concordance-dump.lua embeds this
-    -- file on its own, and segment.lua requires this one.
-    local Segment = require("concordance/segment")
+    -- file on its own, and core/segment.lua requires this one.
+    local Segment = require("concordance/core/segment")
     local function valid() return true end -- parseLine has checked it
     return Segment.read(path, {
         format = Codec.FORMAT, versions = { [Codec.VERSION] = true }, check_device = true,
@@ -404,9 +404,9 @@ function Codec.segmentSeq(name)
 end
 
 return Codec
--- END concordance/codec.lua
+-- END concordance/core/codec.lua
 end
-local Codec = require("concordance/codec")
+local Codec = require("concordance/core/codec")
 
 -- Formats ----------------------------------------------------------------------
 
