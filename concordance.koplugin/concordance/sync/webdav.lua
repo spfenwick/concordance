@@ -1,5 +1,5 @@
 --[[--
-WebDAV transport for statsync.
+WebDAV transport for Concordance's statistics and annotation sync.
 
 A transport is an object with:
 

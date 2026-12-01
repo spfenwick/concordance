@@ -1,4 +1,4 @@
--- Unit tests for statsync's annotation sync: the record format, keys, the
+-- Unit tests for Concordance's annotation sync: the record format, keys, the
 -- merge, change detection and held deletions (concordance/ann/store.lua), and
 -- applying changes inside a reader (concordance/ann/sync.lua) with KOReader's
 -- own ReaderAnnotation code on a stand-in document.
