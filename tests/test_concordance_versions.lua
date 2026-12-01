@@ -9,7 +9,7 @@ local check = S.check
 local Store = require("concordance/stats/store")
 local IdStore = require("concordance/id/store")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/versions"
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "/versions"
 S.rmrf(TMP)
 S.mkdirp(TMP)
 

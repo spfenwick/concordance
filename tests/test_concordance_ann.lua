@@ -2,7 +2,7 @@
 -- merge, change detection and held deletions (concordance/ann/store.lua), and
 -- applying changes inside a reader (concordance/ann/sync.lua) with KOReader's
 -- own ReaderAnnotation code on a stand-in document.
--- Run through scripts/test-statsync.sh, which sets KOREADER_SRC.
+-- Run through scripts/test-concordance.sh, which sets KOREADER_SRC.
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
@@ -12,11 +12,11 @@ local AnnStore = require("concordance/ann/store")
 local AnnSync = require("concordance/ann/sync")
 local Codec = require("concordance/core/codec")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/ann"
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "/ann"
 S.rmrf(TMP)
 S.mkdirp(TMP)
 
-local quiet = { info = function() end, warn = function(...) if os.getenv("STATSYNC_VERBOSE") then print(...) end end,
+local quiet = { info = function() end, warn = function(...) if os.getenv("CONCORDANCE_VERBOSE") then print(...) end end,
                 dbg = function() end, err = print }
 
 local function deepcopy(v)

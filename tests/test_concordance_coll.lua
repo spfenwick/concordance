@@ -10,11 +10,11 @@ local BookFormat = require("concordance/book/format")
 local BookStore = require("concordance/book/store")
 local CollSync = require("concordance/book/coll")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set") .. "/coll"
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "/coll"
 S.rmrf(TMP)
 S.mkdirp(TMP)
 
-local quiet = { info = function() end, warn = function(...) if os.getenv("STATSYNC_VERBOSE") then print(...) end end,
+local quiet = { info = function() end, warn = function(...) if os.getenv("CONCORDANCE_VERBOSE") then print(...) end end,
                 dbg = function() end, err = print }
 local lfs = require("lfs")
 

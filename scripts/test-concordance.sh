@@ -29,8 +29,8 @@ if [ -z "${KOREADER_SRC:-}" ]; then
     done
 fi
 export KOREADER_SRC
-STATSYNC_TMP=${STATSYNC_TMP:-$(mktemp -d "${TMPDIR:-/tmp}/statsync-test.XXXXXX")}
-export STATSYNC_TMP
+CONCORDANCE_TMP=${CONCORDANCE_TMP:-$(mktemp -d "${TMPDIR:-/tmp}/concordance-test.XXXXXX")}
+export CONCORDANCE_TMP
 
 "$lua_bin" tests/check_lua_syntax.lua concordance.koplugin/*.lua concordance.koplugin/concordance/*.lua concordance.koplugin/concordance/*/*.lua
 

@@ -4,7 +4,7 @@
 --
 -- Statistics databases are created and written by KOReader's own
 -- statistics.koplugin code (see tests/concordance/support.lua).
--- Run through scripts/test-statsync.sh, which sets KOREADER_SRC.
+-- Run through scripts/test-concordance.sh, which sets KOREADER_SRC.
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
@@ -15,7 +15,7 @@ local NetJob = require("concordance/sync/netjob")
 local Engine = require("concordance/sync/engine")
 local WebDav = require("concordance/sync/webdav")
 
-local TMP = assert(os.getenv("STATSYNC_TMP"), "STATSYNC_TMP not set")
+local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set")
 S.rmrf(TMP)
 S.mkdirp(TMP)
 
