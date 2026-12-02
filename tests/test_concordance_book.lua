@@ -756,6 +756,36 @@ do
         "the clear removes B's progress, not its place or status")
 end
 
+-- Upgrading from 0.4.1: books already read before progress was synced --------------------
+do
+    local a = newDev("prog-upgrade")
+    local MD = string.rep("7", 32)
+    local p = a:book("old", { partial_md5_checksum = MD, summary = { status = "reading", modified = "2026-01-01" },
+                              percent_finished = 0.35 })
+    lfs.touch(sdrDir(p) .. "/metadata.epub.lua", 1000, 1000)
+    a.sync:refresh(); a:run()
+    a:send()
+    -- What 0.4.1 left: no progress recorded, and a signature without the version.
+    local conn = a.store:open()
+    conn:exec("DELETE FROM book_merged WHERE prop = 'progress'; DELETE FROM book_local WHERE prop = 'progress';"
+        .. " DELETE FROM book_outbox;")
+    local old_sig = a.sync:signature(p):gsub("^v%d+|", "")
+    local up = conn:prepare("UPDATE book_files SET sig = ? WHERE path = ?;")
+    up:bind(old_sig, p):step()
+    up:close()
+    conn:close()
+    a.store:forgetListed()
+    tick(100)
+    a.sync:refresh(); a:run()
+    local v, upd = a:merged(MD, "progress")
+    check(v == BookFormat.progressValue(0.35), "upgrade: an unchanged book's progress is read once more: " .. tostring(v))
+    check(upd == 1000, "upgrade: dated from the sidecar, not now (" .. tostring(upd) .. ")")
+    check(a.store:counts().outbox == 1, "upgrade: only the progress is sent")
+    a:send()
+    a.sync:refresh(); a:run()
+    check(a.store:counts().outbox == 0, "upgrade: read once, not every sync")
+end
+
 -- Unread: a cleared status (a cloud book marked unread in Athenaeum) ----------------------
 do
     local a, b = newDev("unread-a"), newDev("unread-b")

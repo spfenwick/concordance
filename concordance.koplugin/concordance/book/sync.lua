@@ -33,6 +33,10 @@ BookSync.__index = BookSync
 BookSync.CHUNK = 25          -- books per UI tick when reading or writing sidecars
 BookSync.RETRY_DELAY = 2     -- s between tries while the user is busy
 BookSync.RETRY_TRIES = 90
+--- Goes up when a version reads more from sidecars (0.4.2: the reading
+-- progress): signatures recorded before then no longer match, so every
+-- closed book is read once more, not only those that change afterwards.
+BookSync.READ_VERSION = 2
 
 --- deps: store (BookStore), getDeviceId(), now(), logger, schedule(delay, fn),
 -- ui_manager, and optionally readerUI(), docsettings, readhistory,
@@ -231,7 +235,8 @@ function BookSync:readClosed(path, ds)
     return book, values, times, fresh, ds
 end
 
---- The sidecar's and custom metadata file's size and time, or nil without a sidecar.
+--- The sidecar's and custom metadata file's size and time (with
+-- READ_VERSION), or nil without a sidecar.
 function BookSync:signature(path)
     local DocSettings = self:_DocSettings()
     local lfs = self:_lfs()
@@ -242,7 +247,7 @@ function BookSync:signature(path)
         return a and (tostring(a.size) .. "@" .. tostring(a.modification)) or "-"
     end
     local meta = DocSettings.findCustomMetadataFile and DocSettings:findCustomMetadataFile(path)
-    return attrs(sidecar) .. "|" .. attrs(meta)
+    return "v" .. BookSync.READ_VERSION .. "|" .. attrs(sidecar) .. "|" .. attrs(meta)
 end
 
 -- The open book -----------------------------------------------------------------------
