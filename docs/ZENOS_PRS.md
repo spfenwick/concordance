@@ -10,7 +10,7 @@ plugins. When one merges, remove the plugin code and update this file.
 
 Suggested order: 1, 3, 5, 6, 7, then 8 after talking to the maintainer (2 is no longer
 needed by the plugins; 4's remaining part is a low priority since #6 and #9). 9 and 10 are speed fixes that stand alone: any time.
-11 is small and needs only #1 (merged).
+11 is small and needs only #1 (merged). 12 is a few lines, on `custom` already: any time.
 
 Merged upstream into `dev` (2026-11-26):
 - [#911](https://github.com/xZenLabs/zen-os/pull/911) "Ask book sources when
@@ -859,6 +859,36 @@ ZenOS PR: ZenOS doesn't hook `ReadHistory`, so a ZenOS contract for them
 would wrap the same private methods, only in ZenOS. A stable form would be
 upstream KOReader asking a registered predicate whether an entry without a
 file is kept and shown undimmed (`clearMissing`, `buildEntry`).
+
+## 12. Home's featured book shows a book source's progress
+
+**In ZenOS:** Home's featured book is loaded with the full lookup
+(`provider:getFeaturedBook` → `get_book(path, need_time_left, false)` in
+`modules/filebrowser/patches/home_page.lua`), which takes the status and
+`percent_finished` only from the book's sidecar (`doc_settings`). A book
+source's book without one (an Athenæum cloud book read on another device,
+with its status and progress from the source's `status` hook) gets
+`pct = nil`: an empty progress bar, and `getComputedStatus` sees no status
+either. `getFileStatusData` has already returned the source's `status` and
+`percent_finished` in `full_status`; they're dropped. The strips and the
+library use the metadata-only lookup (`compact_status_data`), which keeps
+them, so only the featured book is affected.
+
+**Fix:** after `full_status = book_status.getFileStatusData(path)`, when
+there's no `doc_settings`, set `pct = full_status.percent_finished` and
+`status = full_status.status`. The existing `getComputedStatus(path, status,
+pct)` then gives "reading" or "on hold". Books with a sidecar, and books no
+source knows, are unchanged. Page numbers and time left still need the
+sidecar and this device's statistics, so a cloud book shows neither.
+
+**Status (2026-12-02):** on `custom` as 1368cdca "Show a book source's
+progress on Home's featured book" (fast-forward from f7e85e7c); checked on a
+device. The same lines are in upstream `dev`, so it applies there as is. Not
+opened upstream yet. Needs a spec (Home's provider with a source that knows a
+book without a sidecar).
+
+**Plugins lose:** nothing; it's what lets Concordance's synced reading
+progress (BOOKDATA.md, Reading progress) show on the featured book.
 
 ## Not worth a PR
 

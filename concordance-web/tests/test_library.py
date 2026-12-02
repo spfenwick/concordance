@@ -80,6 +80,27 @@ for prop in SAMPLE_PROPS:
     check(library.is_group_prop(prop) == rules["shared"][prop],
           f"is_group_prop({prop!r}) matches BookFormat.isGroupProp ({rules['shared'][prop]})")
 
+# Book.progress: synced progress first, the statistics otherwise ---------------------------
+
+R = library.Record
+
+
+def book_with(*editions, status=None):
+    props = {"status": R(1, "d", False, "h", status)} if status else {}
+    return library.Book(id=editions[0].md5, editions=list(editions), props=props)
+
+
+e1, e2 = library.Edition("a" * 32), library.Edition("b" * 32)
+e1.progress, e2.progress = 0.9, 0.2
+b = book_with(e1, e2, status="reading")
+check(b.progress == 0.9 and not b.progress_synced, "no synced progress: the furthest page in the statistics")
+e1.synced_progress = R(10, "dev1", False, "h1", 0.4)
+e2.synced_progress = R(20, "dev2", False, "h2", 0.55)
+check(b.progress == 0.55 and b.progress_synced, "synced progress: the newest from any file")
+e1.synced_progress = R(30, "dev1", True, "", None)
+check(b.progress is None and not b.progress_synced, "cleared (marked unread): no progress")
+check(book_with(e1, e2, status="complete").progress == 1.0, "finished: 100%")
+
 # format_index ---------------------------------------------------------------------------
 
 for given, want in [
