@@ -1326,12 +1326,83 @@ do
     check(#r.packed == 1 and r.packed[1].first == 51 and r.packed[1].last == 160,
         "49 small, a big one, then 110 small: the 110 are packed (got "
         .. tostring(r.packed[1] and r.packed[1].first) .. "-" .. tostring(r.packed[1] and r.packed[1].last) .. ")")
-    -- And past a gap, the same.
+    -- Numbers 1 to n, as this device has seen them of its own.
+    local function ownSeen(n)
+        local set = {}
+        for i = 1, n do set[Codec.segmentName(i)] = { size = 1 } end
+        return { dev1 = set }
+    end
+    -- Without knowing it used that number, a gap ends a run, as before.
     w.files["devices/dev1/" .. Codec.segmentName(50)] = nil
     w.files["devices/dev1/" .. Codec.segmentName(161)] = nil -- the pack just made
     r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = {}, tmp_dir = tmp, full_list = true,
                      pack = { caps = { stats = 20000 } } }, w)
-    check(#r.packed == 1 and r.packed[1].first == 51 and r.packed[1].last == 160, "past a gap too")
+    check(#r.packed == 1 and r.packed[1].first == 51 and r.packed[1].last == 160,
+        "a gap above the numbers this device has used ends a run")
+    check(r.packed[1] and Codec.segmentSeq(r.packed[1].name) > 160,
+        "the pack goes after its own range, not into the gap (got " .. tostring(r.packed[1] and r.packed[1].name) .. ")")
+    if r.packed[1] then w.files["devices/dev1/" .. r.packed[1].name] = nil end
+    -- A gap at a number it has used doesn't: the run carries on past it.
+    r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = ownSeen(160), tmp_dir = tmp, full_list = true,
+                     pack = { caps = { stats = 20000 } } }, w)
+    check(#r.packed == 1 and r.packed[1].first == 1 and r.packed[1].last == 160,
+        "a run carries on past a gap (got " .. tostring(r.packed[1] and r.packed[1].first) .. "-"
+        .. tostring(r.packed[1] and r.packed[1].last) .. ")")
+    if r.packed[1] then
+        S.writeFile(tmp .. "/gap.zst", w.files["devices/dev1/" .. r.packed[1].name])
+        assert(Zstd.decompressFile(tmp .. "/gap.zst", tmp .. "/gap.jsonl"))
+        local gh = Codec.readSegment(tmp .. "/gap.jsonl")
+        check(gh and gh.events == 159, "the pack holds the 159 segments there (got " .. tostring(gh and gh.events) .. ")")
+    end
+
+    -- A short run, a gap, then more: one pack over the gap, nothing
+    -- stranded before it. Its segments are deleted around the gap later.
+    local g = memTransport()
+    g.files["devices"] = true
+    g.files["devices/dev1"] = true
+    g.files["devices/dev1/" .. Codec.segmentName(1)] = seg(1) .. string.rep("x", Pack.SMALL)
+    for i = 2, 110 do
+        if i ~= 10 then g.files["devices/dev1/" .. Codec.segmentName(i)] = seg(i) end
+    end
+    r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = ownSeen(110), tmp_dir = tmp, full_list = true,
+                     pack = { caps = { stats = 20000 } } }, g)
+    check(#r.packed == 1 and r.packed[1].first == 2 and r.packed[1].last == 110 and r.packed[1].name == Codec.segmentName(111),
+        "8 small, a gap, then 100: all 108 packed (got " .. tostring(r.packed[1] and r.packed[1].first) .. "-"
+        .. tostring(r.packed[1] and r.packed[1].last) .. ")")
+    r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = ownSeen(111), tmp_dir = tmp, full_list = true,
+                     pack = { after = { stats = 110 }, caps = { stats = 20000 },
+                              delete = { { stream = "stats", name = Codec.segmentName(111), first = 2, last = 110 } } } }, g)
+    local kept = 0
+    for i = 2, 110 do if g.files["devices/dev1/" .. Codec.segmentName(i)] then kept = kept + 1 end end
+    check(r.deleted[Codec.segmentName(111)] == 108 and r.left[Codec.segmentName(111)] == 0 and kept == 0
+        and g.files["devices/dev1/" .. Codec.segmentName(1)] and g.files["devices/dev1/" .. Codec.segmentName(111)],
+        "a week later its 108 segments are deleted, the gap skipped; the big first one and the pack kept")
+
+    -- Fewer than 100 segments, though their range spans 100 or more: not yet.
+    local sparse = memTransport()
+    sparse.files["devices"] = true
+    sparse.files["devices/dev1"] = true
+    for i = 1, 120 do
+        if i % 5 ~= 0 then sparse.files["devices/dev1/" .. Codec.segmentName(i)] = seg(i) end
+    end
+    r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = ownSeen(120), tmp_dir = tmp, full_list = true,
+                     pack = { caps = { stats = 20000 } } }, sparse)
+    check(#r.packed == 0, "96 segments over 120 numbers: not packed yet")
+
+    -- A stray segment far past the numbers used: the run stops at the gap
+    -- before it, so the pack is the next number and takes in nothing
+    -- this device will upload later.
+    local stray = memTransport()
+    stray.files["devices"] = true
+    stray.files["devices/dev1"] = true
+    for i = 1, 105 do stray.files["devices/dev1/" .. Codec.segmentName(i)] = seg(i) end
+    stray.files["devices/dev1/" .. Codec.segmentName(900)] = seg(900)
+    r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = ownSeen(105), tmp_dir = tmp, full_list = true,
+                     pack = { caps = { stats = 20000 } } }, stray)
+    check(#r.packed == 1 and r.packed[1].first == 1 and r.packed[1].last == 105 and r.packed[1].name == Codec.segmentName(106),
+        "a stray far out: 1-105 packed as 106, the gap to it not crossed (got " .. tostring(r.packed[1] and r.packed[1].last)
+        .. " as " .. tostring(r.packed[1] and r.packed[1].name) .. ")")
+
     -- The last run, still short, waits for more.
     r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = {}, tmp_dir = tmp, full_list = true,
                      pack = { after = { stats = 160 }, caps = { stats = 20000 } } }, w)

@@ -347,9 +347,13 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   upload holds (20,000 readings, 5,000 annotation or book data records), so
   importing it blocks the screen no longer than any segment. A pack that
   reaches that record limit is made however few segments it holds, so busy
-  segments are packed in parts. Big segments (a first sync's) and gaps are
-  left as they are; a run too short to pack that one of them ends will
-  never grow, so it's left too and packing goes on past it. 64 KB is about
+  segments are packed in parts. A run carries on past a gap (a segment
+  lost, or deleted by hand) at a number the device has already used, as it
+  never writes there again: the pack's range just holds a number that isn't
+  there. A gap above the numbers it has used is still to be filled, so it
+  ends the run. Big segments (a first sync's) are left as they are; a run
+  too short to pack that a big segment or such a gap ends will never grow,
+  so it's left too and packing goes on past it. 64 KB is about
   12,000 readings (5 to 10 bytes each compressed; a 60-page session is
   about 600 bytes), so nearly every everyday segment counts as small.
 - **What:** an ordinary segment, the device's next number, holding exactly

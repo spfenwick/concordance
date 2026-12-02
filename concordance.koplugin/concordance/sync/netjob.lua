@@ -694,11 +694,19 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             end
         end
 
-        -- The next run of small segments after the last packed one: big
-        -- ones (a first sync's) are left as they are, and so are gaps. A
-        -- run too short to pack that a big segment or a gap ends will never
-        -- grow, so it's left as it is too, and the search goes on past it;
-        -- only the last run waits for more.
+        -- The next run of small segments after the last packed one. A run
+        -- carries on past a gap (a number with no segment: lost, or deleted
+        -- by hand) at or below the highest number this device has used, as
+        -- it never writes there again; a pack's range may hold numbers that
+        -- aren't there. A gap above it is a number still to be used: it ends
+        -- the run, or the pack's range would take in (and later delete)
+        -- segments uploaded after it, and the pack would be numbered past
+        -- the gap, where readers probing for the next number don't look.
+        -- Big segments (a first sync's) are left as they are and end a
+        -- run; a run too short to pack that a big segment or a gap ends
+        -- will never grow, so it's left as it is too, and the search goes
+        -- on past it; only the last run waits for more.
+        local used_top = math.max(floorOf(stream), stream.uploaded_seq or 0)
         local small = function(n) return segs[n] and (segs[n].size or 0) <= Pack.SMALL end
         local first = ((P.after and P.after[stream.id]) or 0) + 1
         local run
@@ -706,8 +714,8 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             while first <= top and not small(first) do first = first + 1 end
             run = {}
             local n = first
-            while small(n) and #run < Pack.MAX do
-                table.insert(run, n)
+            while n <= top and #run < Pack.MAX and (small(n) or (not segs[n] and n <= used_top)) do
+                if segs[n] then table.insert(run, n) end
                 n = n + 1
             end
             if #run >= Pack.MIN or n > top then break end
@@ -717,6 +725,7 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             local builder = Pack.builder(stream.id)
             local cap = (P.caps and P.caps[stream.id]) or 5000
             local last, full
+            local held = 0 -- segments the pack takes in (its range may have gaps)
             for _, seq in ipairs(run) do
                 if P.deadline and os.time() > P.deadline then break end
                 local name = def.name(seq)
@@ -747,13 +756,16 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                     result.segment_errors[#result.segment_errors + 1] = "packing: skipping bad " .. name .. ": " .. tostring(rerr)
                 end
                 last = seq
+                held = held + 1
             end
             -- A full pack is made however few segments it holds: the next
             -- one starts where it ends, so a run of busy segments is packed
             -- in parts rather than never.
-            if last and (full or last - first + 1 >= Pack.MIN) then
-                -- The pack is this device's next segment.
-                local floor = math.max(floorOf(stream), stream.uploaded_seq or 0, (P.after and P.after[stream.id]) or 0)
+            if last and (full or held >= Pack.MIN) then
+                -- The pack is this device's next segment, and never in its
+                -- own range (whose numbers are deleted a week on), even when
+                -- this device's record of its own numbers is behind.
+                local floor = math.max(floorOf(stream), stream.uploaded_seq or 0, (P.after and P.after[stream.id]) or 0, last)
                 local seq = floor + 1
                 while segs[seq] or listed[def.name(seq)] do seq = seq + 1 end
                 local pname = def.name(seq)
