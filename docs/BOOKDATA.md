@@ -330,8 +330,9 @@ another device, as intended). Nothing reads it to set the place.
 - **Cloud books**: `Identity.bookState` gives `progress`, the latest from any
   version of the book, only with a status; Athenæum hands it to ZenOS's
   book source status hook.
-- Concordance web still shows its own figure (the furthest page in the
-  statistics).
+- Concordance web (0.4.4) shows the newest synced progress from any of a
+  book's files, none after a clear, and the furthest page in the statistics
+  only for books no device has sent progress for.
 
 ## Reading history
 

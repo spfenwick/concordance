@@ -145,6 +145,7 @@ has /authors 'href="/books?author=Jane%20Austen"' "authors listed"
 has "/books?tag=gothic" 'Frankenstein' "books by tag"
 lacks "/books?tag=gothic" 'Moby' "only books with the tag"
 has "/books?series=Penguin%20Classics" 'Penguin Classics #2' "series number from KOReader"
+has "/books?series=Penguin%20Classics" 'title="Read: 37%"' "synced reading progress"
 moby=$(curl -sf "$base/books?q=moby" | grep -o '/book/[0-9a-f]\{32\}' | head -1)
 has "$moby" 'Call me Ishmael.' "description from the entry text"
 lacks "$moby" 'TAGS:' "entry text's tag line not in the description"

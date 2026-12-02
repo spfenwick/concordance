@@ -16,7 +16,7 @@
 
 {% macro progress(book) -%}
   {%- if book.progress is not none -%}
-  <span class="progress" title="Furthest read: {{ book.progress | percent }}">
+  <span class="progress" title="{{ 'Read' if book.progress_synced else 'Furthest page read' }}: {{ book.progress | percent }}">
     <span class="progress-bar"><span style="width: {{ (book.progress * 100) | round }}%"></span></span>
     <span class="progress-num">{{ book.progress | percent }}</span>
   </span>
