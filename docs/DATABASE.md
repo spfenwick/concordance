@@ -35,7 +35,10 @@ have the same schema as a device's. The web app opens them read-only
   record like any other: `deleted = 1` and `hash = ""`. Deletions are kept, so
   an old record that arrives late can't bring a value back.
 - **Outboxes** (`*_outbox`) list what this device still has to send. A row
-  is removed once its segment has been uploaded.
+  is removed once its segment has been uploaded. An outbox's `updated` looks
+  like a copy of the merged record's, but it is needed. A row is removed
+  only `WHERE updated <= ?` the time that was sent, so a change made while
+  the upload was in flight stays queued.
 - Most tables are `WITHOUT ROWID`, keyed by their natural primary key.
 
 ## Schema creation and migration
@@ -43,9 +46,11 @@ have the same schema as a device's. The web app opens them read-only
 There is no separate migration step. Each store (`stats/store.lua`,
 `ann/store.lua`, `book/store.lua`, `id/store.lua`) has a block of
 `CREATE TABLE IF NOT EXISTS` statements. It runs that block when it opens
-`state.sqlite3`. The stores share one file, so a table that more than one
-store reads (`seen_segments`, `id_groups`, `id_pos`) is declared in each of
-those stores.
+`state.sqlite3`. The stores share one file. A table that more than one store
+reads (`seen_segments`, `id_groups`, `id_pos`) is declared once, in
+`core/schema.lua`, and each of those stores appends it to its own block.
+Copies could drift apart unnoticed, because `CREATE TABLE IF NOT EXISTS`
+keeps whichever shape ran first.
 
 `core/schema.lua` skips the block when SQLite's `PRAGMA schema_version`
 hasn't changed since the block last ran on that file in this process. That

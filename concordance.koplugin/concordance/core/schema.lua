@@ -11,6 +11,42 @@ altered database has another version and gets the schema again.
 
 local M = {}
 
+-- Tables more than one store reads, declared once here so the copies can't
+-- drift: CREATE TABLE IF NOT EXISTS keeps whichever shape ran first. Each
+-- store appends the ones it uses to its own schema.
+-- (No semicolons in SQL comments: ljsqlite3's exec splits on them.)
+
+--- Segments imported, every stream's (their name prefixes don't clash).
+M.SEEN_SEGMENTS = [[
+    CREATE TABLE IF NOT EXISTS seen_segments (
+        device_id   TEXT    NOT NULL,
+        name        TEXT    NOT NULL,
+        size        INTEGER,
+        etag        TEXT,
+        imported_at INTEGER,
+        events      INTEGER,
+        PRIMARY KEY (device_id, name)
+    );
+]]
+
+--- Joined versions of a book (kept by id/store.lua).
+M.ID_GROUPS = [[
+    CREATE TABLE IF NOT EXISTS id_groups (
+        md5 TEXT PRIMARY KEY,
+        grp TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS id_groups_grp ON id_groups (grp);
+]]
+
+--- Versions whose positions match (kept by id/store.lua).
+M.ID_POS = [[
+    CREATE TABLE IF NOT EXISTS id_pos (
+        md5 TEXT PRIMARY KEY,
+        grp TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS id_pos_grp ON id_pos (grp);
+]]
+
 local function version(conn)
     local v = conn:rowexec("PRAGMA schema_version;")
     return v ~= nil and tonumber(v) or nil

@@ -85,21 +85,7 @@ local SCHEMA = [[
         updated INTEGER NOT NULL,
         PRIMARY KEY (md5, kind, key)
     ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS id_pos (
-        md5 TEXT PRIMARY KEY,
-        grp TEXT NOT NULL
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS id_pos_grp ON id_pos (grp);
-    CREATE TABLE IF NOT EXISTS seen_segments (
-        device_id   TEXT    NOT NULL,
-        name        TEXT    NOT NULL,
-        size        INTEGER,
-        etag        TEXT,
-        imported_at INTEGER,
-        events      INTEGER,
-        PRIMARY KEY (device_id, name)
-    );
-]]
+]] .. Schema.ID_POS .. Schema.SEEN_SEGMENTS
 
 --- Mass deletion: more than this many of a book's items gone at once waits
 -- for the user.

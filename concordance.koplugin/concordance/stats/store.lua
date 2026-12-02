@@ -45,15 +45,6 @@ local STATE_SCHEMA = [[
         duration   INTEGER NOT NULL,
         PRIMARY KEY (md5, page, start_time)
     ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS seen_segments (
-        device_id   TEXT    NOT NULL,
-        name        TEXT    NOT NULL,
-        size        INTEGER,
-        etag        TEXT,
-        imported_at INTEGER,
-        events      INTEGER,
-        PRIMARY KEY (device_id, name)
-    );
     CREATE TABLE IF NOT EXISTS bad_segments (
         device_id TEXT    NOT NULL,
         name      TEXT    NOT NULL,
@@ -72,7 +63,7 @@ local STATE_SCHEMA = [[
         key   TEXT PRIMARY KEY,
         value TEXT
     );
-]]
+]] .. Schema.SEEN_SEGMENTS
 
 local num = SqlStore.num
 
