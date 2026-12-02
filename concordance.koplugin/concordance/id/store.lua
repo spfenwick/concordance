@@ -78,26 +78,7 @@ local SCHEMA = [[
         size  INTEGER,
         mtime INTEGER
     );
-    CREATE TABLE IF NOT EXISTS id_groups (
-        md5 TEXT PRIMARY KEY,
-        grp TEXT NOT NULL
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS id_groups_grp ON id_groups (grp);
-    CREATE TABLE IF NOT EXISTS id_pos (
-        md5 TEXT PRIMARY KEY,
-        grp TEXT NOT NULL
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS id_pos_grp ON id_pos (grp);
-    CREATE TABLE IF NOT EXISTS seen_segments (
-        device_id   TEXT    NOT NULL,
-        name        TEXT    NOT NULL,
-        size        INTEGER,
-        etag        TEXT,
-        imported_at INTEGER,
-        events      INTEGER,
-        PRIMARY KEY (device_id, name)
-    );
-]]
+]] .. Schema.ID_GROUPS .. Schema.ID_POS .. Schema.SEEN_SEGMENTS
 
 local num = SqlStore.num
 
