@@ -201,7 +201,11 @@ class Edition:
     pages_read: int = 0
     first_read: int | None = None
     last_read: int | None = None
-    progress: float | None = None  # furthest page read / total pages
+    progress: float | None = None  # furthest page read / total pages (statistics)
+    # The reading progress devices sync (the book data's "progress",
+    # KOReader's percent_finished), the newest record of this file's; a
+    # clear (marked unread in ZenOS) included.
+    synced_progress: Record | None = None
     # Book identity: what devices said about this file (docs/IDENTITY.md).
     uuids: set = field(default_factory=set)
     sig: str | None = None  # body signature, read from the file itself
@@ -359,10 +363,31 @@ class Book:
 
     @property
     def progress(self) -> float | None:
+        """How far it's been read: the newest synced progress from any of its
+        files (none after it was cleared), else the furthest page in the
+        statistics (books no device has sent progress for: Concordance
+        before 0.4.2)."""
         if self.status == "complete":
             return 1.0
+        rec = self._synced_progress
+        if rec is not None:
+            return None if rec.deleted else rec.value
         p = [e.progress for e in self.editions if e.progress is not None]
         return max(p) if p else None
+
+    @property
+    def progress_synced(self) -> bool:
+        """Whether progress comes from the synced value (not the statistics)."""
+        rec = self._synced_progress
+        return self.status != "complete" and rec is not None and not rec.deleted
+
+    @property
+    def _synced_progress(self) -> Record | None:
+        best = None
+        for e in self.editions:
+            if e.synced_progress is not None and e.synced_progress.beats(best):
+                best = e.synced_progress
+        return best
 
     @property
     def highlights(self) -> list[Annotation]:
@@ -536,6 +561,11 @@ class Library:
             if md5 != COLLECTIONS_MD5:
                 edition(md5)
             rec = props.setdefault(md5, {})[prop] = Record(updated, device, bool(deleted), hsh, _decode(value))
+            if prop == "progress" and md5 != COLLECTIONS_MD5 and (rec.deleted or (
+                    isinstance(rec.value, (int, float)) and 0 <= rec.value <= 1)):
+                e = edition(md5)
+                if rec.beats(e.synced_progress):
+                    e.synced_progress = rec
             if prop == "hist" and md5 != COLLECTIONS_MD5 and not rec.deleted and isinstance(rec.value, (int, float)):
                 edition(md5).last_opened = max(edition(md5).last_opened, int(rec.value))
 

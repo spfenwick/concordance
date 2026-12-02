@@ -270,6 +270,7 @@ do
     add(prop(by.dune.md5, "hist", books_used[1].dune, books_used[1].dune, d1))
     add(prop(by.dune.md5, "meta.series", "Penguin Classics", NOW - 25 * DAY, d1))
     add(prop(by.dune.md5, "meta.series_index", 2, NOW - 25 * DAY, d1))
+    add(prop(by.dune.md5, "progress", 0.37, NOW - 24 * DAY, d1))
     add(prop(by.dune.md5, "meta.keywords", "Victorian\nProvincial life", NOW - 25 * DAY, d1))
     add(prop(by.pride.md5, "coll.favorites", true, NOW - 300 * DAY, d1))
     add(prop(by.frank.md5, "coll.favorites", true, NOW - 60 * DAY, d1))
