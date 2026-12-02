@@ -65,6 +65,184 @@ plugin, which runs in the same process, never finds a database locked.
 
 ## state.sqlite3
 
+### Entity-relationship diagram
+
+The schema declares no foreign keys. Every line below is a join on matching
+values: a book's `md5`, an annotation's `(md5, kind, key)`, a property's
+`(md5, prop)`, or a segment's `(device_id, name)`. Statistics readings
+themselves are in `statistics.sqlite3`. `exported` and `foreign_books`
+point into it (dotted lines mark relationships that aren't key-for-key).
+
+```mermaid
+erDiagram
+    %% Shared by every stream
+    seen_segments {
+        TEXT device_id PK
+        TEXT name PK
+        INTEGER size
+        TEXT etag
+        INTEGER imported_at
+        INTEGER events
+    }
+    bad_segments {
+        TEXT device_id PK
+        TEXT name PK
+        INTEGER size
+        TEXT etag
+        INTEGER version
+        TEXT reason
+    }
+    meta {
+        TEXT key PK
+        TEXT value
+    }
+    bad_segments |o..o| seen_segments : "deleted once imported"
+
+    %% Statistics
+    exported {
+        TEXT md5 PK
+        INTEGER page PK
+        INTEGER start_time PK
+        INTEGER duration
+    }
+    foreign_books {
+        INTEGER id_book PK "book.id in statistics.sqlite3"
+        TEXT md5
+        INTEGER last_open
+    }
+
+    %% Annotations
+    ann_books {
+        TEXT md5 PK
+        TEXT kind PK
+        TEXT title
+        TEXT authors
+        TEXT path
+        INTEGER observed
+        INTEGER pending
+        INTEGER held_at
+    }
+    ann_merged {
+        TEXT md5 PK
+        TEXT kind PK
+        TEXT key PK
+        INTEGER updated
+        TEXT device
+        INTEGER deleted
+        TEXT hash
+        TEXT fields "JSON"
+    }
+    ann_local {
+        TEXT md5 PK
+        TEXT kind PK
+        TEXT key PK
+        TEXT hash
+        INTEGER upd
+    }
+    ann_held {
+        TEXT md5 PK
+        TEXT kind PK
+        TEXT key PK
+    }
+    ann_outbox {
+        TEXT md5 PK
+        TEXT kind PK
+        TEXT key PK
+        INTEGER updated
+    }
+    ann_books ||--o{ ann_merged : "md5, kind"
+    ann_merged ||--o| ann_local : "md5, kind, key"
+    ann_merged ||--o| ann_held : "md5, kind, key"
+    ann_merged ||--o| ann_outbox : "md5, kind, key"
+
+    %% Book data
+    book_books {
+        TEXT md5 PK
+        TEXT title
+        TEXT authors
+        INTEGER write
+    }
+    book_merged {
+        TEXT md5 PK
+        TEXT prop PK
+        INTEGER updated
+        TEXT device
+        INTEGER deleted
+        TEXT hash
+        TEXT value "JSON"
+    }
+    book_local {
+        TEXT md5 PK
+        TEXT prop PK
+        TEXT hash
+    }
+    book_outbox {
+        TEXT md5 PK
+        TEXT prop PK
+        INTEGER updated
+    }
+    book_files {
+        TEXT path PK
+        TEXT md5 "indexed"
+        TEXT sig
+    }
+    coll_files {
+        TEXT path PK
+        TEXT md5 "indexed"
+        TEXT sig
+    }
+    book_books ||--o{ book_merged : "md5"
+    book_merged ||--o| book_local : "md5, prop"
+    book_merged ||--o| book_outbox : "md5, prop"
+    book_books |o--o{ book_files : "md5"
+    book_books |o..o{ coll_files : "md5"
+
+    %% Book identity
+    id_facts {
+        TEXT md5 PK
+        TEXT fact PK
+        TEXT src
+        TEXT uuids
+        TEXT sig
+        TEXT title
+        TEXT authors
+        TEXT ids
+        TEXT device
+        INTEGER n
+    }
+    id_uuids {
+        TEXT uuid PK
+        TEXT md5 PK "indexed"
+    }
+    id_outbox {
+        TEXT md5 PK
+        TEXT fact PK
+    }
+    id_scanned {
+        TEXT path PK
+        TEXT md5
+        INTEGER size
+        INTEGER mtime
+    }
+    id_groups {
+        TEXT md5 PK
+        TEXT grp "smallest md5 in group"
+    }
+    id_pos {
+        TEXT md5 PK
+        TEXT grp "smallest md5 in group"
+    }
+    id_facts ||--o| id_outbox : "md5, fact"
+    id_facts }o..o{ id_uuids : "md5 (derived)"
+    id_scanned }o..o{ id_facts : "md5"
+    id_facts }o..o| id_groups : "md5 (derived)"
+    id_groups ||..o| id_pos : "md5 (subset)"
+
+    %% Across streams: versions of a book share data through its group
+    id_groups |o..o{ book_merged : "md5 (GROUP_PROPS)"
+    id_pos |o..o{ ann_merged : "md5"
+```
+
 ### Shared by every stream
 
 #### `seen_segments`
