@@ -13,9 +13,11 @@ Implemented in `concordance/book/format.lua` (properties, segment format),
 import) and `concordance/book/sync.lua` (in KOReader: reading and writing
 sidecars, the open book).
 
-Not covered: the reading position (KOReader's progress sync does that; the
-progress percentage is synced for display, see
-[Reading progress](#reading-progress)), custom
+Not covered: moving the open book to another device's place (KOReader's
+progress sync does that; the progress percentage and, with "Sync reading
+position" on, the position in closed books are synced, see
+[Reading progress](#reading-progress) and
+[Reading position](#reading-position)), custom
 covers (image files), display settings (font, margins, zoom: they belong
 to each device's screen).
 
@@ -35,6 +37,7 @@ other streams):
 | `coll.<id>` | `settings/collection.lua` | `true`: the book is in collection `<id>` |
 | `hist` | `history.lua` | when the book was last opened (epoch seconds) |
 | `progress` | sidecar `percent_finished` | how far through the book, 0–1 (rounded to 0.01 %), for display |
+| `pos.<kind>` | sidecar `last_xpointer` (rolling) or `last_page` (paging) | the reading position; written only with "Sync reading position" on |
 
 A catalog book with no file on this device (a cloud book) is recorded under
 `uuid:<its catalog UUID>` instead: see IDENTITY.md, "Cloud books".
@@ -333,6 +336,55 @@ another device, as intended). Nothing reads it to set the place.
 - Concordance web (0.4.4) shows the newest synced progress from any of a
   book's files, none after a clear, and the furthest page in the statistics
   only for books no device has sent progress for.
+
+## Reading position
+
+Added in 0.4.5 (book data format minor 4), behind a setting, **Sync reading
+position** (`sync_position` in the shared settings, off by default). With it
+on, a book that isn't open gets the place reached on another device, so it
+opens there, also offline or without a progress sync server.
+
+KOReader's progress sync is unchanged: it pushes while reading, and once a
+book is open it moves to its server's place (or asks) whenever that
+differs, treating any server place as newer than the book just opened
+(`last_page_turn_timestamp` is 0 then). So the book ends where it does
+today; what changes is where it starts:
+
+- Server and Concordance have the same place: no prompt, no jump (today it
+  moves there from this device's older place).
+- The server's place is older than Concordance's (read offline, Concordance
+  synced first): it opens at the newer place, then moves back to the
+  server's, or asks "Sync to latest location" for an older one. Declining keeps
+  the newer place.
+- Offline when opening, or progress sync's "sync forward" off: the newer place.
+
+Rules:
+
+- **`pos.rolling`** is an XPointer, **`pos.paging`** a page number (≥ 1). A
+  sidecar's `last_xpointer` comes first (reflowable books keep it).
+- **Recorded with the progress, whatever the setting**: same moments, same
+  times (closed books: read with the rest, dated from the sidecar's time on
+  a first look; the open book: once moved, as for the progress). So turning
+  the setting on uses what the other devices already sent. A device's
+  missing position is never a clear.
+- **Shared by versions with the same text** (`isPositionProp`, level 2).
+- **Written only into closed books**, only with the setting on, only into a
+  book with a status (as the progress), and never cleared: ZenOS's "mark
+  unread" clears the progress, and the book keeps its place.
+- **Only when it's as new as the progress** (`BookSync:_positionCurrent`):
+  recorded by the same device, or later. A device before 0.4.5 sends
+  progress without a position, so the position from an earlier reading
+  would be behind it; the book then keeps its own place.
+- Not a closed-book property (`CLOSED_PROPS`): a position changes with the
+  progress, whose change flags the book for writing. So turning the setting
+  on writes a book's place at its next progress change, not at once.
+- The open book is never written (KOReader saves its own place on closing),
+  and opening a book doesn't send its place unless it moves.
+- Older versions keep `pos.*` records and pass them on but never apply them.
+
+Not checked: whether an XPointer written by a device with a different CRE
+DOM version (`cre_dom_version`) resolves; progress sync has the same
+exposure.
 
 ## Reading history
 

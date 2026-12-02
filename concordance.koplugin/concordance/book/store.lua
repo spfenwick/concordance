@@ -479,6 +479,20 @@ function BookStore:plan(md5, values)
     end)
 end
 
+--- The merged records that apply to a book (its versions' too, as for
+-- plan): { [prop] = { updated, device, deleted } } for these properties.
+function BookStore:records(md5, props)
+    return self:_read(function(conn)
+        local eff = loadEffective(conn, md5)
+        local out = {}
+        for _, prop in ipairs(props) do
+            local m = eff[prop]
+            if m then out[prop] = { updated = m.updated, device = m.device, deleted = m.deleted } end
+        end
+        return out
+    end)
+end
+
 --- Records the values as this device's copy after applying (so applied
 -- changes aren't taken for local ones). Returns whether closed-book
 -- properties are still to be written.

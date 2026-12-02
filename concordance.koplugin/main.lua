@@ -931,6 +931,17 @@ Turn off KOReader's "Export annotations on book closing" (in the reader's Bookma
                 s.allow_wifi = not s.allow_wifi
                 Plugin.saveSettings()
             end,
+        },
+        {
+            text = _("Sync reading position"),
+            help_text = _([[When on, a book that isn't open gets the place you reached on another device, so it opens there even offline. Off by default. KOReader's Progress sync still keeps your place while you read, and decides where a book goes once it's open: if its server has a different place, it moves there (or asks) as it does today.
+Only for books with a status, and between versions with the same text.]]),
+            checked_func = function() return Plugin.settings().sync_position == true end,
+            callback = function()
+                local s = Plugin.settings()
+                s.sync_position = not s.sync_position or nil
+                Plugin.saveSettings()
+            end,
             separator = true,
         },
         {
