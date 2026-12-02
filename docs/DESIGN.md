@@ -373,7 +373,12 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   per stream). Free numbers below that are gaps, not to be filled. A
   device about to upload with no record of its own segments lists its
   folder first. Readers asking for the next number by name carry on once
-  past a gap, after the highest number they have.
+  past a gap, after the highest number they have. A gap above that looks
+  like the end, unless the device's `meta.json` (read for its name, and
+  again when a full listing shows it changed) gives a higher pack number
+  for the stream: then the reader lists that folder, once, and downloads
+  what's there, as on a full listing. A known-bad pack is skipped over
+  instead, so it doesn't cause a listing every sync.
 
 ## Folder dates
 

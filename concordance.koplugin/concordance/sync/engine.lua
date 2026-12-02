@@ -550,6 +550,7 @@ function Engine:_export(run)
         own_check = dates_ok and self.status.own_check or nil,
         named = self.status.device_names or {},
         meta_tags = self.status.device_meta_tags or {},
+        packed = self.status.device_packed,
     }
     if stats_export and d.store.statsWal and not d.store:statsWal() then
         -- Not in WAL mode: reading in the subprocess could make KOReader's
@@ -698,6 +699,15 @@ function Engine:_collect(run)
             if type(id) == "string" and type(tag) == "string" then tags[id] = tag end
         end
         self.status.device_meta_tags = tags
+    end
+    -- Other devices' highest pack numbers: an ordinary sync that finds a gap
+    -- below one lists that folder rather than stopping there.
+    if type(result.device_packed) == "table" and next(result.device_packed) then
+        local packed = self.status.device_packed or {}
+        for id, p in pairs(result.device_packed) do
+            if type(id) == "string" and type(p) == "table" then packed[id] = next(p) and p or nil end
+        end
+        self.status.device_packed = next(packed) and packed or nil
     end
     run.missing_own = result.missing_own
     if result.full_listed and not run.killed then run.full_listed = d.now() end

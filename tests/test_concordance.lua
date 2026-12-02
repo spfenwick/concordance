@@ -629,6 +629,66 @@ do
                      bad = seenSet{ dev2 = { 900 } } }, t)
     check(names(r)["dev2/seg-0000000005.jsonl.zst"] == "five", "probing continues from the first unseen number")
 
+    -- A gap above everything this device has of dev2: dev2 packed 3 to 8
+    -- into 9 and deleted them before this device got any of them.
+    do
+        local gt = memTransport()
+        gt.files["devices"] = true
+        gt.files["devices/dev1"] = true
+        gt.files["devices/dev1/seg-0000000001.jsonl.zst"] = "own"
+        gt.files["devices/dev2"] = true
+        gt.files["devices/dev2/meta.json"] = Codec.encode{ deviceName = "Two", packed = { stats = 9 } }
+        gt.files["devices/dev2/seg-0000000001.jsonl.zst"] = "one"
+        gt.files["devices/dev2/seg-0000000002.jsonl.zst"] = "two"
+        gt.files["devices/dev2/seg-0000000009.jsonl.zst"] = "pack"
+        gt.files["devices/dev2/seg-0000000010.jsonl.zst"] = "ten"
+        local gseen = seenSet{ dev1 = { 1 }, dev2 = { 1, 2 } }
+        local base = { device_id = "dev1", meta_path = meta, tmp_dir = tmp, seen = gseen }
+        local function run(extra)
+            local p = {}
+            for k, v in pairs(base) do p[k] = v end
+            for k, v in pairs(extra or {}) do p[k] = v end
+            gt.log, gt.requests = {}, 0
+            return NetJob.run(p, gt)
+        end
+        local function listedDev2()
+            for _, l in ipairs(gt.log) do if l == "list devices/dev2" then return true end end
+            return false
+        end
+        -- Not knowing dev2 packed anything: the gap looks like the end.
+        r = run()
+        check(r.ok and #r.downloads == 0 and not listedDev2(), "a gap above the highest known, nothing packed past it: the end")
+        -- Knowing dev2's highest pack is 9: its folder is listed once, and
+        -- the pack and what came after downloaded.
+        r = run{ packed = { dev2 = { stats = 9 } } }
+        local got = names(r)
+        check(got["dev2/seg-0000000009.jsonl.zst"] == "pack" and got["dev2/seg-0000000010.jsonl.zst"] == "ten"
+            and #r.downloads == 2 and listedDev2() and not r.full_listed,
+            "an ordinary sync lists the folder past a gap below a pack, and gets the pack and what follows")
+        -- Learnt from dev2's meta.json in the same sync (read for its name).
+        r = run{ named = {} }
+        got = names(r)
+        check(r.device_packed and r.device_packed.dev2 and r.device_packed.dev2.stats == 9,
+            "dev2's highest pack read from its meta.json")
+        check(got["dev2/seg-0000000009.jsonl.zst"] == "pack" and got["dev2/seg-0000000010.jsonl.zst"] == "ten",
+            "and used in the same sync")
+        -- Once past the pack, nothing new: no listing, one miss.
+        r = run{ seen = seenSet{ dev1 = { 1 }, dev2 = { 1, 2, 9, 10 } }, packed = { dev2 = { stats = 9 } } }
+        -- (1 listing of devices/, 1 miss for dev1, and for dev2 1 miss in
+        -- the gap, then 1 after the highest known.)
+        check(#r.downloads == 0 and not listedDev2() and gt.requests == 4,
+            "past the pack: no listing (" .. gt.requests .. " requests)")
+        -- A pack known bad doesn't make every sync list the folder: the
+        -- walk carries on after it.
+        r = run{ packed = { dev2 = { stats = 9 } }, bad = seenSet{ dev2 = { 9 } } }
+        got = names(r)
+        check(got["dev2/seg-0000000010.jsonl.zst"] == "ten" and #r.downloads == 1 and not listedDev2(),
+            "a bad pack: carried on past it, no listing")
+        -- Other streams' packs don't count.
+        r = run{ packed = { dev2 = { ann = 9 } } }
+        check(#r.downloads == 0 and not listedDev2(), "another stream's pack: the end")
+    end
+
     -- Same size as the known-bad copy: skipped
     r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = {}, tmp_dir = tmp, full_list = true,
                      bad = { dev2 = { ["seg-0000000002.jsonl.zst"] = { size = 4 } } } }, t)

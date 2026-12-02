@@ -30,6 +30,9 @@ number once used may have been imported by others even if its segment has
 since gone into a pack (and been deleted). So numbers stay contiguous, and
 readers can ask for "the next one" by name; a reader that finds a gap (the
 segments of a pack, deleted) carries on after the highest number it has.
+A gap above that highest number looks like the end, unless the device's
+meta.json says it has packed past it (params.packed): then its folder is
+listed, once, and what it holds is downloaded as on a full listing.
 Anything else out of sequence (a stray file) is picked up by the next full
 listing.
 
@@ -82,7 +85,8 @@ Result: { ok, error, stage, full_listed, uploaded = { name, size, etag,
           deleted = { [pack name] = segments deleted }, left = { [pack name]
           = its segments still there },
           folders = { [id] = { modified, reliable, complete = { [stream] = true } } },
-          device_names = { [id] = name } and device_meta_tags = { [id] = tag }
+          device_names = { [id] = name }, device_meta_tags = { [id] = tag }
+          and device_packed = { [id] = { [stream] = highest pack number } }
           (the meta.json files read),
           own_modified, own_reliable, dates_confirmed, dates_unreliable,
           bytes_up, bytes_down, requests }
@@ -189,7 +193,8 @@ end
 --  last segment number packed }, delete = { { stream, name, first, last,
 --  holders = { name, … } }, … }, deadline (os.time() after which no more
 --  segments are gathered for a pack), caps = { stats, ann, book, id } (records
---  at most), zstd (optional) }
+--  at most), zstd (optional) }; packed = { [device id] = { [stream] =
+--  highest pack number } } of other devices, from their meta.json.
 function NetJob.run(params, transport, report)
     report = report or function() end
     local result = { stage = "start", devices = {}, downloads = {}, segment_errors = {},
@@ -342,6 +347,16 @@ function NetJob.run(params, transport, report)
                         result.device_meta_tags = result.device_meta_tags or {}
                         result.device_meta_tags[id] = not ok and "-" or listed_tag
                             or (type(info) == "table" and NetJob.metaTag(info)) or "?"
+                    end
+                    if type(meta) == "table" then
+                        local p = {}
+                        if type(meta.packed) == "table" then
+                            for k, v in pairs(meta.packed) do
+                                if type(k) == "string" and type(v) == "number" then p[k] = v end
+                            end
+                        end
+                        result.device_packed = result.device_packed or {}
+                        result.device_packed[id] = p
                     end
                     if type(meta) == "table" and type(meta.deviceName) == "string" and meta.deviceName ~= "" then
                         result.device_names = result.device_names or {}
@@ -505,42 +520,59 @@ function NetJob.run(params, transport, report)
         complete[id][stream_id] = true
     end
 
+    -- The highest number a device's packs took in a stream, as its
+    -- meta.json last gave it (read this sync, or before).
+    local function packedTop(id, stream_id)
+        if id == own_id then return packed_floor[stream_id] or 0 end
+        local got = (result.device_packed and result.device_packed[id]) or (params.packed and params.packed[id])
+        return type(got) == "table" and tonumber(got[stream_id]) or 0
+    end
+
     local function downloadStream(stream)
         local def = stream.def
         local up_name = stream.uploaded_name
+        -- Downloads what a listing of a device's folder holds that isn't
+        -- imported or known bad. False when something failed or was put off.
+        local function fromListing(id, entries)
+            local dev_seen, dev_bad = seen[id] or {}, stream.bad[id] or {}
+            local whole = true
+            local cands = {}
+            for _, e in ipairs(entries) do
+                local seq = not e.is_dir and def.seq(e.name)
+                if seq and not (id == own_id and e.name == up_name) then
+                    local s, b = dev_seen[e.name], dev_bad[e.name]
+                    if s then
+                        if s.size and e.size and s.size ~= e.size then
+                            segErr(id .. "/" .. e.name .. " changed size since it was imported")
+                        end
+                    elseif not (b and b.size == e.size and (b.etag == nil or b.etag == e.etag)) then
+                        cands[#cands + 1] = { name = e.name, seq = seq, size = e.size, etag = e.etag }
+                    end
+                end
+            end
+            -- The folder's date says nothing changed since this device
+            -- went through it, yet there's something new: the dates
+            -- can't be trusted.
+            if #cands > 0 and unchanged(id, stream.id) then result.dates_unreliable = true end
+            table.sort(cands, function(a, b) return a.seq < b.seq end)
+            for _, c in ipairs(cands) do
+                if downloaded >= budget then result.remote_more = true; whole = false; break end
+                local ok, derr = download(stream, id, c.name, c.size, c.etag)
+                if not ok then
+                    whole = false
+                    segErr(id .. "/" .. c.name .. ": " .. tostring(derr))
+                end
+            end
+            return whole
+        end
+
         for _, id in ipairs(result.devices) do
             if downloaded >= budget then result.remote_more = true; break end
             local dev_seen, dev_bad = seen[id] or {}, stream.bad[id] or {}
             local entries = listings[id]
             local whole = true -- nothing failed or was put off for this folder
             if entries then
-                local cands = {}
-                for _, e in ipairs(entries) do
-                    local seq = not e.is_dir and def.seq(e.name)
-                    if seq and not (id == own_id and e.name == up_name) then
-                        local s, b = dev_seen[e.name], dev_bad[e.name]
-                        if s then
-                            if s.size and e.size and s.size ~= e.size then
-                                segErr(id .. "/" .. e.name .. " changed size since it was imported")
-                            end
-                        elseif not (b and b.size == e.size and (b.etag == nil or b.etag == e.etag)) then
-                            cands[#cands + 1] = { name = e.name, seq = seq, size = e.size, etag = e.etag }
-                        end
-                    end
-                end
-                -- The folder's date says nothing changed since this device
-                -- went through it, yet there's something new: the dates
-                -- can't be trusted.
-                if #cands > 0 and unchanged(id, stream.id) then result.dates_unreliable = true end
-                table.sort(cands, function(a, b) return a.seq < b.seq end)
-                for _, c in ipairs(cands) do
-                    if downloaded >= budget then result.remote_more = true; whole = false; break end
-                    local ok, derr = download(stream, id, c.name, c.size, c.etag)
-                    if not ok then
-                        whole = false
-                        segErr(id .. "/" .. c.name .. ": " .. tostring(derr))
-                    end
-                end
+                whole = fromListing(id, entries)
             elseif unchanged(id, stream.id) then
                 -- Skipped: nothing changed in this folder.
                 whole = true
@@ -562,7 +594,28 @@ function NetJob.run(params, transport, report)
                                 segErr(id .. "/" .. name .. ": " .. tostring(derr))
                                 break
                             end
-                            if seq >= top then break end
+                            if seq >= top then
+                                -- Past everything seen. The end, unless the
+                                -- device has packed beyond here: then these
+                                -- are a pack's segments, deleted before this
+                                -- device got them, and the pack (and what
+                                -- came after) is further on. Its folder says
+                                -- what's left; a pack already known (bad)
+                                -- needs no listing, the walk carries on after it.
+                                local ptop = packedTop(id, stream.id)
+                                if seq > ptop then break end
+                                if not is_known(def.name(ptop)) then
+                                    local listed, lerr = transport:list(NetJob.DEVICES .. "/" .. id)
+                                    if listed then
+                                        whole = fromListing(id, listed)
+                                    else
+                                        whole = false
+                                        segErr("listing " .. id .. " past a gap: " .. tostring(lerr))
+                                    end
+                                    break
+                                end
+                                top = ptop
+                            end
                             seq = top
                         end
                     end
