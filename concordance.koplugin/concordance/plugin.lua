@@ -47,8 +47,11 @@ end
 -- Settings live in KOReader's settings folder, in settings/concordance/:
 --
 --   settings.lua    the same on every device (fine to sync between devices
---                   with Concordance's own settings sync): server ({name, type}
---                   of a Cloud storage server, no credentials), root,
+--                   with Concordance's own settings sync): server (a Cloud
+--                   storage server, no credentials: WebDAV as {type,
+--                   address, username, name}, matched by address and
+--                   username; Dropbox as {type, name}; see
+--                   Plugin.serverChoice), root,
 --                   auto_stats and auto_annotations (on unless false),
 --                   allow_wifi, time_limit, sync_position (off unless
 --                   true: write other devices' reading positions into
@@ -220,23 +223,97 @@ function Plugin.servers()
     return servers
 end
 
---- The Cloud storage server Concordance uses: the one chosen (by name and
--- type), or with none chosen, the first Dropbox or WebDAV server. Returns
--- server, or nil and why.
+--- An address as compared and saved: trimmed, without trailing slashes,
+-- its scheme and host in lower case. Nil for one that isn't a string.
+function Plugin.normalAddress(address)
+    if type(address) ~= "string" then return nil end
+    local a = address:gsub("^%s+", ""):gsub("%s+$", ""):gsub("/+$", "")
+    local scheme, host, rest = a:match("^(%a[%w+.-]*://)([^/]*)(.*)$")
+    if scheme then
+        local userinfo, h = host:match("^(.*@)(.*)$")
+        a = scheme:lower() .. (userinfo and userinfo .. h:lower() or host:lower()) .. rest
+    end
+    return a
+end
+
+--- What's saved for a chosen Cloud storage server (no credentials). A
+-- WebDAV server is kept by its address and username, the same on every
+-- device that uses it; its name is only for showing and for
+-- Plugin.movedServer. A Dropbox server, whose address is the app's key and
+-- not a place, is kept by its name.
+function Plugin.serverChoice(server)
+    if server.type == "webdav" then
+        return { type = "webdav", name = server.name,
+                 address = Plugin.normalAddress(server.address), username = server.username }
+    end
+    return { type = server.type, name = server.name }
+end
+
+--- Whether a Cloud storage server is the chosen one (a saved choice). A
+-- choice saved before addresses were kept ({ name, type }) is matched by
+-- name, until Plugin.completeServerChoice fills it in.
+function Plugin.isChosen(server, chosen)
+    if type(chosen) ~= "table" then return false end
+    if chosen.type ~= nil and server.type ~= chosen.type then return false end
+    if chosen.address then
+        return Plugin.normalAddress(server.address) == chosen.address
+            and (server.username or "") == (chosen.username or "")
+    end
+    return server.name == chosen.name
+end
+
+--- The Cloud storage server Concordance uses: the one chosen (see
+-- Plugin.isChosen), or with none chosen, the first Dropbox or WebDAV
+-- server. Returns server, or nil and why.
 function Plugin.server()
     local servers = Plugin.servers()
     local chosen = Plugin.settings().server
     if chosen then
         for _, server in ipairs(servers) do
-            if server.name == chosen.name and (chosen.type == nil or server.type == chosen.type) then
-                return server
-            end
+            if Plugin.isChosen(server, chosen) then return server end
         end
-        -- Not another server instead: it could be a different place.
+        -- Not another server instead: it could be a different place
+        -- (Plugin.movedServer offers one, to ask about).
+        if chosen.address then
+            local WebDav = require("concordance/sync/webdav")
+            return nil, string.format("no server in Cloud storage has the address %s and username \"%s\"",
+                WebDav.redact(chosen.address), tostring(chosen.username or ""))
+        end
         return nil, string.format("server \"%s\" not found in Cloud storage", tostring(chosen.name))
     end
     if servers[1] then return servers[1] end
     return nil, "no Dropbox or WebDAV server in Cloud storage"
+end
+
+--- When the chosen WebDAV server's address (or username) isn't in Cloud
+-- storage but exactly one WebDAV server there has its name: that server,
+-- to ask whether it's the same one, moved. Never used without asking.
+function Plugin.movedServer()
+    local chosen = Plugin.settings().server
+    if type(chosen) ~= "table" or not chosen.address or Plugin.server() then return nil end
+    local found
+    for _, server in ipairs(Plugin.servers()) do
+        if server.type == chosen.type and server.name == chosen.name then
+            if found then return nil end
+            found = server
+        end
+    end
+    return found
+end
+
+--- A WebDAV server chosen before addresses were kept ({ name, type }):
+-- fills in the address and username of the server it names, so it's kept
+-- by those from now on. Every device using the same server writes the same
+-- values, so settings sync sees no conflict. Returns true if it changed
+-- anything. Only in KOReader's own process, not in a sync's subprocess.
+function Plugin.completeServerChoice()
+    local chosen = Plugin.settings().server
+    if type(chosen) ~= "table" or chosen.address then return false end
+    local server = Plugin.server()
+    if not server or server.type ~= "webdav" then return false end
+    Plugin.settings().server = Plugin.serverChoice(server)
+    Plugin.saveSettings()
+    return true
 end
 
 --- The server for statistics and annotations: WebDAV only.

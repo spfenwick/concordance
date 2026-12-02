@@ -3,7 +3,7 @@
 -- KOReader's UI modules stubbed, but the rest real: KOReader's statistics
 -- plugin as the open book's, forked subprocesses, and a WebDAV server
 -- (rclone). Checks the flush of unsaved page times, the server taken from
--- Cloud storage by name, separate syncs of statistics and highlights, the
+-- Cloud storage (by address and username), separate syncs of statistics and highlights, the
 -- automatic sync settings, and the
 -- refresh of the open book's totals.
 
@@ -210,9 +210,73 @@ check(wasShown("need a WebDAV server"), "statistics on Dropbox: told why")
 local sub = item("Server:").sub_item_table_func()
 check(#sub == 2 and sub[1].checked_func() and not sub[2].checked_func(), "Dropbox and WebDAV servers offered")
 sub[2].callback()
-check(fileData("concordance/settings.lua").server.name == "My DAV" and fileData("concordance/settings.lua").server.password == nil,
-    "chosen server kept by name, no credentials")
+do
+    local kept = fileData("concordance/settings.lua").server
+    check(kept.type == "webdav" and kept.address == P.normalAddress(server.url) and kept.username == "u"
+        and kept.name == "My DAV" and kept.password == nil, "chosen WebDAV server kept by address and username, no password")
+end
 check(item("Server: My DAV (WebDAV)"), "chosen server shown")
+
+-- Matching the chosen server (Plugin.isChosen, movedServer, completeServerChoice).
+check(P.normalAddress(" HTTPS://Dav.Example.COM/Remote.php/dav/// ") == "https://dav.example.com/Remote.php/dav",
+    "address normalized: trimmed, no trailing slashes, scheme and host in lower case, path kept")
+check(P.normalAddress("https://Me:Secret@Dav.Example.com/x/") == "https://Me:Secret@dav.example.com/x",
+    "a user:password@ in the address kept as it is")
+check(P.serverChoice({ type = "dropbox", name = "Box", address = "key", password = "t" }).address == nil,
+    "a Dropbox server is kept by name")
+do
+    local chosen_before = P.settings().server
+    local dav = { name = "My DAV", type = "webdav", address = server.url, username = "u", password = "p" }
+    local function servers(list)
+        writeCloudStorage(list)
+    end
+    -- Renamed in Cloud storage: still found by its address.
+    servers({ { name = "Renamed", type = "webdav", address = server.url .. "/", username = "u", password = "p" } })
+    check(P.server() and P.server().name == "Renamed", "a renamed server is still found by its address")
+    check(P.movedServer() == nil, "a found server isn't asked about")
+    -- Another username at the same address: not the chosen one.
+    servers({ { name = "My DAV", type = "webdav", address = server.url, username = "other", password = "p" } })
+    local found, why = P.server()
+    check(found == nil and why:find("no server in Cloud storage has the address", 1, true)
+        and not why:find("p@", 1, true), "another username isn't the chosen server: " .. tostring(why))
+    -- The address changed, one server with the name: asked about.
+    servers({ { name = "My DAV", type = "webdav", address = "https://new.example.com/dav", username = "u", password = "p" },
+              { name = "Box", type = "dropbox", address = "x", password = "y" } })
+    check(P.server() == nil, "a moved server isn't used without asking")
+    local moved = P.movedServer()
+    check(moved and moved.address == "https://new.example.com/dav", "a moved server with the same name is offered")
+    local n_shown = #shown
+    plugin:askMovedServer()
+    local asked = shown[#shown]
+    check(#shown == n_shown + 1 and asked.text:find("No WebDAV server in Cloud storage has the address", 1, true)
+        and asked.text:find("https://new.example.com/dav", 1, true), "asked about the moved server, naming both addresses")
+    plugin:askMovedServer()
+    check(#shown == n_shown + 1, "asked once per session")
+    -- Two servers with the name: not asked.
+    servers({ { name = "My DAV", type = "webdav", address = "https://a.example.com", username = "u", password = "p" },
+              { name = "My DAV", type = "webdav", address = "https://b.example.com", username = "u", password = "p" } })
+    check(P.movedServer() == nil, "two servers with the name: none offered")
+    -- A choice saved before addresses were kept: found by name, then filled in.
+    servers({ dav })
+    P.settings().server = { name = "My DAV", type = "webdav" }
+    check(P.server() and P.server().name == "My DAV", "an old { name, type } choice is found by name")
+    check(P.completeServerChoice(), "an old choice is filled in")
+    local kept = fileData("concordance/settings.lua").server
+    check(kept.address == P.normalAddress(server.url) and kept.username == "u" and kept.password == nil,
+        "filled in with the address and username, no password")
+    check(not P.completeServerChoice(), "a filled-in choice is left alone")
+    P.settings().server = { name = "Box", type = "dropbox" }
+    servers({ dav, { name = "Box", type = "dropbox", address = "x", password = "y" } })
+    check(not P.completeServerChoice() and P.server().type == "dropbox", "a Dropbox choice stays by name")
+    -- Back to the test's servers and choice.
+    writeCloudStorage({
+        { name = "Box", type = "dropbox", address = "x", password = "y" },
+        { name = "My DAV", type = "webdav", address = server.url, username = "u", password = "p", url = "/elsewhere" },
+    })
+    P.settings().server = chosen_before
+    P.saveSettings()
+    check(P.server() and P.server().name == "My DAV", "chosen server restored")
+end
 check(P.serverLocation() == server.url .. "/KOReader/Reading/", "location: " .. tostring(P.serverLocation()))
 check(P.serverLocation({ address = "https://me:secret@dav.example.com/dav/" })
     == "https://dav.example.com/dav/KOReader/Reading/", "location shown without credentials")
