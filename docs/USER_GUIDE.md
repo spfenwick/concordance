@@ -29,7 +29,7 @@ This relies on two things: each device's clock being roughly right (KOReader set
 
 1. Copy `concordance.koplugin` into `plugins/` and restart. Statistics need the Reading statistics plugin enabled.
 2. Add your server in file browser → Cloud storage. Use WebDAV for everything; Dropbox works for settings only.
-3. Tools → Concordance → **Server**: choose it. Give it the same name on every device.
+3. Tools → Concordance → **Server**: choose it. Use the same address and username on every device (the name can differ). If the server's address changes, Concordance asks whether the server with the old name is the one to use.
 4. Tools → Concordance → **Folder on server**: `/KOReader` unless you change it. Use the same folder on every device.
 5. For settings sync, list what to sync in `settings/concordance/sync.txt` (below).
 

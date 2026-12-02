@@ -34,8 +34,17 @@ It was called OmniSync.
    isn't there already. Statistics and highlights need a WebDAV server;
    settings work with Dropbox too.
 3. Tools → Concordance → Server: choose it (with none chosen, the first
-   Dropbox or WebDAV server in Cloud storage is used). The server is
-   remembered by its name, so give it the same name on every device.
+   Dropbox or WebDAV server in Cloud storage is used). A WebDAV server is
+   remembered by its address and username (never the password), so use
+   the same address and username on every device; a device that reaches
+   the server at another address (a LAN address on one, a domain on
+   another) doesn't find it. Renaming the server in Cloud storage is fine.
+   If the address changes and a server with the old name is there,
+   Concordance asks whether to use it, naming both addresses. (A Dropbox
+   server is remembered by its name. Older versions remembered WebDAV
+   servers by name too: such a choice is filled in with the address and
+   username at the next start, the same on every device, so settings sync
+   sees no conflict.)
 4. Tools → Concordance → Folder on server: `/KOReader` unless you change it.
    It's relative to the server's address; the folder set for the server in
    Cloud storage isn't used. Use the same server and folder on every device.

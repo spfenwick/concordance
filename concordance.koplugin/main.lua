@@ -116,12 +116,18 @@ function Concordance:init()
     Plugin.setupIdentity()
     if not started then
         started = true
+        local filled, fill_err = pcall(Plugin.completeServerChoice)
+        if not filled then logger.warn("Concordance: filling in the chosen server failed:", fill_err) end
         UIManager:scheduleIn(STARTUP_DELAY, function()
             -- ZenOS starts after Concordance: its config is loaded by now.
             local ok, err = pcall(Plugin.checkZenOS)
             if not ok then logger.warn("Concordance: checking ZenOS failed:", err) end
             self.trigger("start")
         end)
+    end
+    -- In the file browser, not over a book: ask about a server that moved.
+    if self.ui and not self.ui.document then
+        UIManager:scheduleIn(STARTUP_DELAY, function() self:askMovedServer() end)
     end
     Updater.scheduleCheck(self)
     -- Pulled settings put in place quietly; only a failure is reported.
@@ -643,6 +649,31 @@ function Concordance:serverText()
     return chosen and T(_("%1 (not in Cloud storage)"), chosen.name or "?") or _("not set")
 end
 
+local asked_moved -- once per KOReader session
+
+--- The chosen WebDAV server isn't in Cloud storage, but one there has its
+-- name (Plugin.movedServer): asks whether to use it. The question names
+-- both addresses, as either could be the newer one (the choice may have
+-- come from another device by settings sync).
+function Concordance:askMovedServer()
+    if asked_moved then return end
+    local ok, server = pcall(Plugin.movedServer)
+    if not ok or not server then return end
+    asked_moved = true
+    local WebDav = require("concordance/sync/webdav")
+    local chosen = Plugin.settings().server
+    UIManager:show(ConfirmBox:new{
+        text = T(_("No WebDAV server in Cloud storage has the address %1.\n\nUse %2 (%3)?"),
+            WebDav.redact(chosen.address), server.name or "?", WebDav.redact(server.address or "?")),
+        ok_text = _("Use it"),
+        ok_callback = function()
+            Plugin.settings().server = Plugin.serverChoice(server)
+            Plugin.saveSettings()
+            self.trigger("server")
+        end,
+    })
+end
+
 function Concordance:showStatus()
     local d = Plugin.deviceState()
     local st = d.status or {}
@@ -738,13 +769,15 @@ function Concordance:serverMenu()
     for _i, server in ipairs(Plugin.servers()) do
         table.insert(items, {
             text = T("%1 (%2)", server.name or server.address or "?", Plugin.TYPES[server.type] or server.type),
+            help_text = server.type == "webdav" and server.address
+                and require("concordance/sync/webdav").redact(server.address) or nil,
             radio = true,
             checked_func = function()
                 local current = Plugin.server()
-                return current ~= nil and current.name == server.name and current.type == server.type
+                return current ~= nil and Plugin.isChosen(server, Plugin.serverChoice(current))
             end,
             callback = function()
-                Plugin.settings().server = { name = server.name, type = server.type }
+                Plugin.settings().server = Plugin.serverChoice(server)
                 Plugin.saveSettings()
             end,
         })
@@ -913,7 +946,7 @@ Turn off KOReader's "Export annotations on book closing" (in the reader's Bookma
         },
         {
             text_func = function() return T(_("Server: %1"), self:serverText()) end,
-            help_text = _([[A Dropbox or WebDAV server set up in Cloud storage, which has its address and login. Only its name is kept here. Statistics and highlights need a WebDAV server.]]),
+            help_text = _([[A Dropbox or WebDAV server set up in Cloud storage, which has its address and login. A WebDAV server is kept by its address and username (not the password), so use the same ones on every device. Statistics and highlights need a WebDAV server.]]),
             sub_item_table_func = function() return self:serverMenu() end,
         },
         {
