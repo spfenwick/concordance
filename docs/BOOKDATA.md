@@ -284,7 +284,7 @@ fight over it.
 
 ## Reading progress
 
-Added after 0.4.1 (book data format minor 3). The file browser's progress bar
+Added in 0.4.2 (book data format minor 3). The file browser's progress bar
 and percentage, ZenOS's "x% Read", Home and Stats show KOReader's
 `percent_finished` from the book's sidecar. Syncing it lets a device show how
 far you've read elsewhere without opening the book. Moving to the place stays
