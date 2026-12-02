@@ -62,6 +62,8 @@ Tools → Concordance, in both the file browser and the reader:
   collections and favorites, and the reading history.
 - **Server** and **Folder on server**.
 - **Turn on Wi-Fi for automatic syncs** (off by default).
+- **Sync reading position** (off by default): writes other devices' reading
+  positions into closed books (BOOKDATA.md, Reading position).
 - **Status**: an overview (last syncs and errors, problems since KOReader
   started, see below), then the server and folders, devices seen and this
   device's ID, and a section each for statistics, highlights, book details and
@@ -117,7 +119,7 @@ In KOReader's `settings/concordance/` folder:
 
 - `settings.lua`: the settings that are the same on every device:
   server's name (no password: that stays in Cloud storage's
-  `cloudstorage.lua`), folder, the automatic syncs, "Turn on Wi-Fi for automatic syncs",
+  `cloudstorage.lua`), folder, the automatic syncs, "Turn on Wi-Fi for automatic syncs", "Sync reading position",
   and `time_limit` (seconds before the network step of a statistics sync is
   stopped, default 180; not in the menu). **Fine to sync**: add
   `/settings/concordance/settings.lua` to `sync.txt`. A synced change takes effect
