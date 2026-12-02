@@ -13,8 +13,10 @@ device. Each is a property of a book, identified by (md5, prop):
     coll.<id>           in collection <id> (favorites, or one of the user's): true
     hist                last opened (epoch seconds), from the reading history
     progress            how far through the book (0 to 1), KOReader's
-                        percent_finished: for display only, positions are
-                        KOReader's progress sync's
+                        percent_finished: for display
+    pos.<kind>          the reading position: an XPointer (rolling) or a
+                        page number (paging); written into closed books
+                        only with "Sync reading position" on
 
 Collections themselves are properties of a record that isn't a book, its
 MD5 "collections" (BookFormat.COLLECTIONS): coll.<id> -> { name }. The ID
@@ -45,7 +47,7 @@ local BookFormat = {}
 
 BookFormat.FORMAT = "statsync-book"
 BookFormat.VERSION = 1
-BookFormat.MINOR = 3
+BookFormat.MINOR = 4
 --- Version number recorded with bad segments (apart from the other streams').
 BookFormat.BAD_VERSION = 200000 + BookFormat.VERSION * 1000 + BookFormat.MINOR
 
@@ -83,6 +85,24 @@ BookFormat.HISTORY = "hist"
 BookFormat.PROGRESS = "progress"
 BookFormat.PROGRESS_SCALE = 10000 -- 0.01 %: the value survives KOReader saving it (14 digits)
 BookFormat.CLOSED_PROPS[BookFormat.PROGRESS] = true
+
+--- The reading position (KOReader's last_xpointer or last_page), recorded
+-- with the progress: same moments, same times. Not a closed-book property
+-- like the rest: written into closed books (with the progress) only when the
+-- device's "Sync reading position" setting is on, never into the open one,
+-- and never cleared (see docs/BOOKDATA.md, Reading position).
+BookFormat.POSITION = "pos"
+
+--- The position property for a kind ("rolling" or "paging").
+function BookFormat.positionProp(kind)
+    return BookFormat.POSITION .. "." .. kind
+end
+
+--- The kind of a position property, or nil.
+function BookFormat.positionKind(prop)
+    local kind = type(prop) == "string" and prop:match("^pos%.(%a+)$")
+    return kind and AnnFormat.KINDS[kind] and kind or nil
+end
 
 --- A percent_finished value as recorded (rounded), or nil if it isn't one.
 function BookFormat.progressValue(v)
@@ -130,11 +150,11 @@ end
 
 --- Is this property shared by versions of a book whose positions match
 -- (the same body: level 2 in docs/IDENTITY.md)? The handmade TOC and flows,
--- and the reading progress (a share of the same text).
+-- and the reading progress and position.
 function BookFormat.isPositionProp(prop)
     if prop == BookFormat.PROGRESS then return true end
     local what = type(prop) == "string" and prop:match("^(%a+)%.%a+$")
-    return what == "toc" or what == "flows"
+    return what == "toc" or what == "flows" or what == BookFormat.POSITION
 end
 
 local META = {}
@@ -178,6 +198,10 @@ function BookFormat.validValue(prop, v)
         if not isInt(v, 0) then return nil, "bad hist" end
     elseif prop == BookFormat.PROGRESS then
         if type(v) ~= "number" or v ~= v or v < 0 or v > 1 then return nil, "bad progress" end
+    elseif BookFormat.positionKind(prop) == "rolling" then
+        if type(v) ~= "string" or v == "" then return nil, "bad " .. prop end
+    elseif BookFormat.positionKind(prop) == "paging" then
+        if not isInt(v, 1) then return nil, "bad " .. prop end
     elseif BookFormat.collId(prop) then
         -- A book's membership, or a collection (on the collections record).
         if v ~= true and not (type(v) == "table" and type(v.name) == "string" and v.name ~= "") then
@@ -197,7 +221,7 @@ end
 --- Is this a property this version applies?
 function BookFormat.known(prop)
     if prop == "status" or prop == "rating" or prop == "note" or META[prop] then return true end
-    if prop == BookFormat.HISTORY or prop == BookFormat.PROGRESS then return true end
+    if prop == BookFormat.HISTORY or prop == BookFormat.PROGRESS or BookFormat.positionKind(prop) then return true end
     if BookFormat.collId(prop) then return true end
     local what, kind = prop:match("^(%a+)%.(%a+)$")
     return (what == "toc" or what == "flows") and AnnFormat.KINDS[kind] or false

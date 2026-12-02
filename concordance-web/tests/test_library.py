@@ -40,7 +40,7 @@ def check(cond: bool, msg: str) -> None:
 # aren't shared.
 SAMPLE_PROPS = [
     "status", "rating", "note", "hist", "toc.rolling", "toc.paging", "flows.rolling", "pos",
-    "coll.abc123", "coll.favorites", "meta.title", "meta.series_index", "meta.unknown", "progress",
+    "coll.abc123", "coll.favorites", "meta.title", "meta.series_index", "meta.unknown", "progress", "pos.rolling",
 ]
 
 LUA = """

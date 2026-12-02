@@ -92,6 +92,7 @@ Turn off KOReader's "Export annotations on book closing", and leave "Write highl
 - Collections and favorites follow the book, not its folder, so devices can organise files differently. Each device keeps its own sort order.
 - Books read on another device appear in this device's History at the time they were read: after that device has synced (on opening the book if its Wi-Fi is on, otherwise at its next sync) and this one syncs next. The latest book read anywhere is the one KOReader reopens.
 - A device's first sync doesn't overwrite what other devices already have.
+- **Sync reading position** (Tools → Concordance, off by default): a book that isn't open gets the place you reached on another device, so it opens there even offline. KOReader's Progress sync still keeps your place while you read and, once a book is open, moves to its server's place if that's different (or asks), as it does today. If you read offline and Concordance synced before Progress sync did, Progress sync may offer an older place as "latest location"; declining keeps the newer one.
 - How far you've read shows in the file browser on every device, without opening the book (only on books that have a status there). It's for display: where a book opens is still up to KOReader's Progress sync. Opening a book doesn't send your older place unless you move. Marking a book unread in ZenOS clears its progress on the other devices. A Wallabag article at 100% on another device is archived as if you'd finished it here.
 
 ### Menu
@@ -105,6 +106,7 @@ Tools → Concordance, in the file browser and the reader:
 | Statistics, Highlights and books | Sync now, and Sync automatically (on) |
 | Server, Folder on server | Where your data is kept |
 | Turn on Wi-Fi for automatic syncs | Off by default |
+| Sync reading position | Off by default. Books that aren't open get the place you reached on another device |
 | Status | Server, last syncs and errors, devices seen, books in several versions |
 | Troubleshooting → Rebuild from server | Imports every device's files again; deletes nothing |
 | Troubleshooting → Reset device ID | For a device restored from another's backup |
@@ -148,7 +150,7 @@ Editing a book on the server (a new cover, new tags) rewrites its file, so KORea
 | Reading progress (percentage) | No | Yes |
 | Reading statistics | Yes | Yes |
 | Highlights, bookmarks, handmade table of contents, hidden flows | No | Yes |
-| Reading position (with KOReader's Progress sync on) | No | Yes |
+| Reading position (KOReader's Progress sync, or Concordance's "Sync reading position") | No | Yes |
 
 Highlights and positions only cross between versions with the same text, so a different edition keeps its own.
 

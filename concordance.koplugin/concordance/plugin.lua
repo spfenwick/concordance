@@ -50,7 +50,9 @@ end
 --                   with Concordance's own settings sync): server ({name, type}
 --                   of a Cloud storage server, no credentials), root,
 --                   auto_stats and auto_annotations (on unless false),
---                   allow_wifi, time_limit
+--                   allow_wifi, time_limit, sync_position (off unless
+--                   true: write other devices' reading positions into
+--                   closed books)
 --   device.lua      this device's own: device_id, status, ann_scanned
 --   state.sqlite3   what was sent and received, merged annotations and book data
 Plugin.DIR = "concordance"
@@ -450,6 +452,7 @@ function Plugin.bookSync()
         logger = logger,
         ui_manager = UIManager,
         incognito = Plugin.incognito,
+        sync_position = function() return Plugin.settings().sync_position == true end,
         schedule = schedule,
         -- Athenaeum's library files: books never opened here can have a
         -- sidecar too (see BookSync:refresh).
