@@ -1,4 +1,5 @@
-// Chart tooltips (any element with data-tip) and the theme switch.
+// Chart tooltips (any element with data-tip), the theme switch, and the
+// top bar's Check for new data.
 (function () {
   const tip = document.querySelector(".tip");
   let current = null;
@@ -31,6 +32,19 @@
   // Calendars and recent-days charts open on the latest days when they don't fit.
   document.querySelectorAll(".chart-wrap").forEach((w) => {
     if (w.querySelector(".calendar") || w.hasAttribute("data-scroll-end")) w.scrollLeft = w.scrollWidth;
+  });
+
+  // Check for new data: asked for in the background, then the page reloaded
+  // a second later (the form still works without this).
+  const check = document.querySelector("[data-check]");
+  if (check) check.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const button = check.querySelector("button");
+    button.disabled = true;
+    button.textContent = "Checking…";
+    fetch(check.action, { method: "POST", body: new URLSearchParams(new FormData(check)), redirect: "manual" })
+      .catch(() => {})
+      .finally(() => setTimeout(() => location.reload(), 1000));
   });
 
   const toggle = document.querySelector("[data-theme-toggle]");

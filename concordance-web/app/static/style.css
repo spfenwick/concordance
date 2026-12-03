@@ -95,6 +95,9 @@ code.nowrap { white-space: nowrap; word-break: normal; }
 .sync-dot.busy span { background: var(--accent); animation: pulse 1s infinite alternate; }
 .sync-dot.err span { background: #d8464b; }
 @keyframes pulse { to { opacity: .3; } }
+.check button { background: none; border: 1px solid var(--border); color: var(--text-2); border-radius: 8px; padding: 4px 9px; font: inherit; font-size: .85rem; cursor: pointer; white-space: nowrap; }
+.check button:hover:not(:disabled) { background: var(--surface-2); }
+.check button:disabled { color: var(--muted); cursor: default; }
 .theme { background: none; border: 1px solid var(--border); color: var(--text-2); border-radius: 8px; padding: 5px 7px; cursor: pointer; display: flex; }
 
 /* Layout */

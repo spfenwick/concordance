@@ -35,6 +35,10 @@
       <input type="search" name="q" placeholder="Search highlights" aria-label="Search highlights" value="{{ q if q is defined and path.startswith('/highlights') else '' }}">
     </form>
     <div class="top-end">
+      <form class="check" method="post" action="/sync" data-check>
+        <input type="hidden" name="next" value="{{ request.url.path }}{{ '?' ~ request.url.query if request.url.query }}">
+        <button type="submit" {% if syncer.state.running %}disabled{% endif %}>{% if syncer.state.running %}Importing…{% else %}Check for new data{% endif %}</button>
+      </form>
       <a class="sync-dot {% if syncer.state.last_error %}err{% elif syncer.state.running %}busy{% endif %}" href="/status"
          title="{% if syncer.state.last_error %}Import problem: see Status{% elif syncer.state.last_finished %}Last checked {{ syncer.state.last_finished | when }}{% else %}Importing…{% endif %}">
         <span aria-hidden="true"></span>Status</a>

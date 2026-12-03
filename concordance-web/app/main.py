@@ -564,8 +564,16 @@ async def status_page(request: Request):
 
 
 async def sync_now(request: Request):
+    """Check for new data (the top bar's button). The page's script reloads
+    the page itself a second later; without it, back to the page it was
+    pressed on."""
     syncer.trigger()
-    return RedirectResponse("/status", 303)
+    form = await read_form(request)
+    back = str(form.get("next") or "")
+    # Only a path on this site: never somewhere else.
+    if not back.startswith("/") or back.startswith("//") or "\\" in back:
+        back = "/status"
+    return RedirectResponse(back, 303)
 
 
 async def cover(request: Request):

@@ -72,7 +72,7 @@ page), `sha-<commit>` (every release).
 |---|---|---|
 | `READING_DIR` | (required) | The host folder holding Concordance's `Reading/` (`<folder on server>/Reading`), mounted read-only |
 | `TZ` | `Pacific/Auckland` | Time zone for days and "today" |
-| `SYNC_INTERVAL` | `60` | Seconds between checks for new files. "Check for new data" on Status checks right away |
+| `SYNC_INTERVAL` | `60` | Seconds between checks for new files. "Check for new data" in the top bar checks right away |
 | `WEB_USERNAME`, `WEB_PASSWORD` | unset | Set both to require a password (HTTP basic auth) |
 
 The container runs as UID 1000, which needs read access to `READING_DIR`
