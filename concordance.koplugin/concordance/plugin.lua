@@ -298,8 +298,9 @@ function Plugin.isChosen(server, chosen)
 end
 
 --- The Cloud storage server Concordance uses: the one chosen (see
--- Plugin.isChosen), or with none chosen, the first Dropbox or WebDAV
--- server. Returns server, or nil and why.
+-- Plugin.isChosen). With none chosen, none: nothing syncs until one is
+-- (the setup wizard, or Tools → Concordance → Server). Returns server, or
+-- nil and why.
 function Plugin.server()
     local servers = Plugin.servers()
     local chosen = Plugin.settings().server
@@ -316,8 +317,8 @@ function Plugin.server()
         end
         return nil, string.format("server \"%s\" not found in Cloud storage", tostring(chosen.name))
     end
-    if servers[1] then return servers[1] end
-    return nil, "no Dropbox or WebDAV server in Cloud storage"
+    if not servers[1] then return nil, "no Dropbox or WebDAV server in Cloud storage" end
+    return nil, "no server chosen: Tools → Concordance → Server"
 end
 
 --- When the chosen WebDAV server's address (or username) isn't in Cloud

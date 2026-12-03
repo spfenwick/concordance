@@ -40,8 +40,8 @@ It was called OmniSync.
    Athenæum is installed: then Athenæum's wizard runs these steps after
    its own. Nothing is saved until Finish, which starts the first sync.
    Tools → Concordance → Server → **Set up…** runs it again. Or by hand:
-   Tools → Concordance → Server: choose it (with none chosen, the first
-   Dropbox or WebDAV server in Cloud storage is used). A WebDAV server is
+   Tools → Concordance → Server: choose it. Nothing syncs until a server
+   is chosen, even with one in Cloud storage. A WebDAV server is
    remembered by its address and username (never the password), so use
    the same address and username on every device; a device that reaches
    the server at another address (a LAN address on one, a domain on
