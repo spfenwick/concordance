@@ -191,24 +191,36 @@ local function item(...)
         list = found.sub_item_table or found.sub_item_table_func()
     end
 end
-check(item("Check for updates") and item("Automatic updates"), "update items in the menu")
+check(item("Updates", "Check for updates") and item("Updates", "Automatic updates"), "update items in the menu")
 
-check(menu.sub_item_table_func()[1].text == "Sync now" and item("Statistics", "Sync now")
-    and item("Highlights and books", "Sync now"), "a top-level Sync now and one per kind")
+do
+    local labels = {}
+    for _, it in ipairs(menu.sub_item_table_func()) do
+        labels[#labels + 1] = ((it.text or it.text_func()):gsub(":.*$", ""):gsub(" %(.*$", ""))
+        check(it.help_text ~= nil or it.help_text_func ~= nil, "menu entry explained: " .. labels[#labels])
+    end
+    check(table.concat(labels, " | ") == "Server | What to sync | Status | Settings sync | More | Updates",
+        "menu: " .. table.concat(labels, " | "))
+    local what = {}
+    for _, it in ipairs(item("What to sync").sub_item_table_func()) do what[#what + 1] = it.text or it.text_func() end
+    check(table.concat(what, " | ") == "Reading statistics | Highlights, notes and bookmarks"
+        .. " | Book status, collections and history | Reading position", "What to sync: " .. table.concat(what, " | "))
+    check(item("What to sync: all but position"), "What to sync says what's on")
+end
 
 local P = require("concordance/plugin")
 local function fileData(name) return dofile(dev.dir .. "/" .. name) end
 local saved = fileData("concordance/settings.lua")
 check(saved.allow_wifi == false and saved.time_limit == 120, "saved settings read")
-check(item("Folder on server: /KOReader"), "default folder shown in the menu")
+check(item("Server:", "Folder on server: /KOReader"), "default folder shown under the server")
 check(P.autoStats() and P.autoAnnotations(), "automatic syncs on by default")
 
 -- The first server is Dropbox: fine for settings, not for statistics.
 check(item("Server: Box (Dropbox)"), "first server used when none chosen")
-item("Statistics", "Sync now").callback()
+plugin:onConcordanceStatistics()
 check(wasShown("need a WebDAV server"), "statistics on Dropbox: told why")
 local sub = item("Server:").sub_item_table_func()
-check(#sub == 2 and sub[1].checked_func() and not sub[2].checked_func(), "Dropbox and WebDAV servers offered")
+check(#sub == 3 and sub[1].checked_func() and not sub[2].checked_func(), "Dropbox and WebDAV servers offered, then the folder")
 sub[2].callback()
 do
     local kept = fileData("concordance/settings.lua").server
@@ -328,7 +340,7 @@ local time_before = stats.book_read_time
 stats.page_stat = {}
 local ann_success = P.deviceState().status.ann_last_success
 S.sleep(1.1)
-item("Statistics", "Sync now").callback()
+plugin:onConcordanceStatistics()
 local syncing = shown[#shown]
 check(syncing and syncing.text == "Syncing statistics…", "manual sync says it's syncing: " .. tostring(syncing and syncing.text))
 loop:run(60)
@@ -339,7 +351,7 @@ check(P.deviceState().status.imported_events == 2, "two events imported")
 check(shown[#shown].text == "Statistics synced.\nStatistics: received 2 entries from 1 files.",
     "only what changed is reported: " .. shown[#shown].text)
 S.sleep(1.1)
-item("Statistics", "Sync now").callback()
+plugin:onConcordanceStatistics()
 loop:run(60)
 check(shown[#shown].text == "Statistics synced.\nNothing new to send or receive.",
     "nothing changed: " .. shown[#shown].text)
@@ -348,9 +360,9 @@ check(stats.book_read_time > time_before, "open book's cached totals refreshed (
     .. tostring(time_before) .. " -> " .. tostring(stats.book_read_time) .. ")")
 check(P.deviceState().status.devices == 2, "two devices seen")
 
--- Automatic statistics off: automatic syncs do highlights only.
-item("Statistics", "Sync automatically").callback()
-check(fileData("concordance/settings.lua").auto_stats == false, "automatic statistics off, saved")
+-- Statistics off: syncs do highlights only.
+item("What to sync", "Reading statistics").callback()
+check(fileData("concordance/settings.lua").auto_stats == false, "statistics off, saved")
 local stats_success = P.deviceState().status.stats_last_success
 S.sleep(1.1)
 plugin:onNetworkConnected()
@@ -358,24 +370,55 @@ loop:run(60)
 st = P.deviceState().status
 check(st.stats_last_success == stats_success and st.ann_last_success > ann_success and not st.last_error,
     "automatic sync: highlights only")
-item("Highlights and books", "Sync automatically").callback()
+item("What to sync", "Highlights, notes and bookmarks").callback()
+check(P.syncBooks() and fileData("concordance/settings.lua").sync_books == true,
+    "highlights off: book data keeps its own switch, on")
+item("What to sync", "Book status, collections and history").callback()
+check(not P.syncReading() and item("What to sync: nothing"), "all off")
 before = st.last_attempt
 S.sleep(1.1)
 plugin:onNetworkConnected()
 loop:run(10)
-check(P.deviceState().status.last_attempt == before, "both automatic syncs off: nothing synced")
-item("Statistics", "Sync automatically").callback()
-item("Highlights and books", "Sync automatically").callback()
-check(P.autoStats() and P.autoAnnotations(), "both on again")
+check(P.deviceState().status.last_attempt == before, "all off: nothing synced automatically")
+local n_shown = #shown
+plugin:onConcordanceNow()
+check(#shown == n_shown + 1 and shown[#shown].text:find("Nothing to sync", 1, true)
+    and P.deviceState().status.last_attempt == before, "all off: Sync now says so, syncs nothing")
+item("What to sync", "Reading statistics").callback()
+item("What to sync", "Highlights, notes and bookmarks").callback()
+item("What to sync", "Book status, collections and history").callback()
+check(P.syncStats() and P.syncHighlights() and P.syncBooks(), "all on again")
+do
+    -- A device that turned highlights off before book data had its own
+    -- switch: book data stays off with them.
+    local saved = { P.settings().auto_annotations, P.settings().sync_books }
+    P.settings().auto_annotations, P.settings().sync_books = false, nil
+    check(not P.syncHighlights() and not P.syncBooks() and not P.syncReading(),
+        "highlights off from before: book data off too")
+    P.settings().auto_annotations, P.settings().sync_books = saved[1], saved[2]
+    -- KOReader's Reading statistics off: said, not changed.
+    local st_settings = settings_data.statistics
+    settings_data.statistics = { is_enabled = false }
+    local stats_item = item("What to sync", "Reading statistics")
+    check(stats_item.text_func() == "Reading statistics (off in KOReader)"
+        and stats_item.help_text_func():find("won't be synced until it's on", 1, true),
+        "Reading statistics off in KOReader: the menu says so")
+    settings_data.statistics = st_settings
+    -- Status: the row and the page's Sync now.
+    check(item("Status: synced"), "status row: when it last synced")
+    item("Status:").callback()
+    local page = shown[#shown]
+    check(page.buttons_table and page.buttons_table[1][1].text == "Sync now", "status page has Sync now")
+end
 
 -- Status, rebuild
-item("Status").callback()
+item("Status:").callback()
 check(shown[#shown].text:find("Devices seen: 2", 1, true), "status shows devices seen")
 check(shown[#shown].title == "Concordance status" and shown[#shown].text:find("^Overview\n   Last attempt: "),
     "status opens with the overview")
 check(shown[#shown].text:find("Statistics and highlights folder: " .. server.url .. "/KOReader/Reading/", 1, true),
     "status shows the folder")
-item("Troubleshooting", "Rebuild from server").callback()
+item("More", "Troubleshooting", "Rebuild from server").callback()
 shown[#shown].ok_callback()
 loop:run(60)
 check(P.deviceState().status.imported_events == 5, "rebuild re-imported both devices' segments (3 + 2 events, got "
@@ -393,7 +436,7 @@ local own_files = count(server.dir .. "/Moved/Reading/devices/" .. id, "%.zst$")
 -- the wrong folder): stopped before writing anything, and asked.
 P.settings().root = "/Empty"
 P.saveSettings()
-item("Statistics", "Sync now").callback()
+plugin:onConcordanceStatistics()
 loop:run(60)
 local q0 = shown[#shown]
 check(q0 and q0.confirm and q0.text:find("files aren't in the folder"), "folder without this device's files: asked: "
@@ -402,13 +445,13 @@ check(not io.open(server.dir .. "/Empty/Reading/devices/" .. id), "nothing writt
 -- Then the folder with the copied files.
 P.settings().root = "/Moved"
 P.saveSettings()
-item("Statistics", "Sync now").callback()
+plugin:onConcordanceStatistics()
 loop:run(60)
 st = P.deviceState().status
 check(not st.last_error and st.uploaded_events == 0, "nothing sent again to the copied folder: "
     .. tostring(st.uploaded_events) .. ", " .. tostring(st.last_error))
 check(count(server.dir .. "/Moved/Reading/devices/" .. id, "%.zst$") == own_files, "no new files")
-item("Highlights and books", "Sync now").callback()
+plugin:onConcordanceAnnotations()
 loop:run(60)
 st = P.deviceState().status
 check(not st.last_error and st.ann_uploaded == 0, "no highlights sent again either")
@@ -417,7 +460,7 @@ check(not st.last_error and st.ann_uploaded == 0, "no highlights sent again eith
 Store.new{ sq3 = S.SQ3, stats_path = dev.db, state_path = dev.dir .. "/concordance/state.sqlite3" }:forgetLocation()
 P.settings().root = "/Fresh"
 P.saveSettings()
-item("Statistics", "Sync now").callback()
+plugin:onConcordanceStatistics()
 loop:run(60)
 q0 = shown[#shown]
 check(q0 and q0.confirm and q0.ok_text == "Send everything", "asked again")
@@ -467,7 +510,7 @@ local fresh = WebDav.new{ http = S.Http.new(), address = server.url, username = 
 check(require("concordance/core/zstd").compressFile(other_seg, other_seg .. ".zst"), "other device's annotations compressed")
 fresh:mkdir("devices/otherdev")
 check(fresh:put_new("devices/otherdev/ann-0000000001.jsonl.zst", other_seg .. ".zst"), "other device's annotations uploaded")
-item("Highlights and books", "Sync now").callback()
+plugin:onConcordanceAnnotations()
 loop:run(60)
 check(#reader.annotation.annotations == 2, "applied live to the open book (" .. #reader.annotation.annotations .. ")")
 local ev = events[#events]
@@ -504,7 +547,7 @@ loop:run(5, function() return shown[#shown].multi end)
 local q = shown[#shown]
 check(q.multi and q.text:find("6 of 6", 1, true) and q.text:find("Annotated", 1, true), "asked about the removed highlights: " .. tostring(q.text))
 check(item("Removed highlights waiting"), "held removals: menu item shown")
-item("Status").callback()
+item("Status:").callback()
 check(shown[#shown].text:find("Books with removals waiting for you: 1", 1, true), "status shows the held book")
 check(shown[#shown].text:find("Book status and details\n   Books: 1\n", 1, true),
     "status shows book data")
@@ -840,18 +883,18 @@ do
     due()
     check(#triggered == 4 - 1, "Wi-Fi off: no sync (never turned on for this)")
     connected = true
-    local auto = Pl.settings().auto_annotations
-    Pl.settings().auto_annotations = false
+    local books = Pl.settings().sync_books
+    Pl.settings().sync_books = false
     fmu.saveSummary("ds", {})
-    check(#loop.tasks == n, "automatic syncs of highlights and books off: no sync")
-    Pl.settings().auto_annotations = auto
+    check(#loop.tasks == n, "book data off: a book change doesn't sync")
+    Pl.settings().sync_books = books
     Concordance.trigger = real_trigger
     Pl.onBookChanged = real_changed
 end
 
 server.stop()
 -- Reset device ID
-item("Troubleshooting", "Reset device ID").callback()
+item("More", "Troubleshooting", "Reset device ID").callback()
 shown[#shown].ok_callback()
 check(P.deviceState().device_id ~= id, "device ID reset")
 

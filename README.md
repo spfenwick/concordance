@@ -21,7 +21,7 @@ with [Athenæum](https://github.com/spfenwick/athenaeum).
 Download `concordance.koplugin.zip` from
 [Releases](https://github.com/spfenwick/concordance/releases), unzip it
 into KOReader's `plugins/` folder and restart KOReader. After that it
-updates itself: Tools → Concordance → Check for updates, or Automatic
+updates itself: Tools → Concordance → Updates → Check for updates, or Automatic
 updates (once a day, asking first by default).
 
 ## Concordance web
