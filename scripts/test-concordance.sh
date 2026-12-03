@@ -48,6 +48,7 @@ case "$what" in
         "$lua_bin" tests/test_concordance_versions.lua
         "$lua_bin" tests/test_concordance_converge.lua
         "$lua_bin" tests/test_concordance_integration.lua
+        "$lua_bin" tests/test_concordance_keepalive.lua
         "$lua_bin" tests/test_concordance_plugin.lua
         "$lua_bin" tests/test_concordance_dump.lua
         "$lua_bin" tests/test_concordance_problems.lua

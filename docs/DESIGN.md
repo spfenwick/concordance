@@ -289,7 +289,23 @@ server, three devices with ~100k events each (5 years, 40 books):
 regular; real reading compresses about 8–11×). Before compression (0.2.2)
 the first two rows were 9.5 MB and 28.4 MB. An e-reader's CPU and flash are several
 times slower: expect each 20,000-event segment import to block the screen
-for a couple of seconds during a first sync. Not measured on a device.
+for a couple of seconds during a first sync.
+
+Measured on a Kobo (2026-12-03, HTTPS server, 8 other devices: 332
+statistics segments, 1.9 MB, 170,000 events it already had), with
+`cc_bench`-style runs of the plugin's own code on copies of its databases:
+
+| | Before | After |
+|---|---|---|
+| Downloading the 332 segments | 94.5 s (median 271 ms each) | 30.5 s (84 ms): `sync/keepalive.lua`, one connection |
+| Importing them | 167.5 s in 332 steps | 31.4 s in 39 steps: versions joined once per batch |
+
+Joining versions read every identity group after every segment (a
+quarter of a second each, even when the segment changed nothing), and that
+also pushed each segment past the step's time budget, so small segments
+weren't batched. Saving the network step's result after every download
+added half a minute more for 843 downloads (now at most once a second);
+and packs start at 20 small segments, not 100, so a folder stays short.
 
 ## Not verified / not tested
 
@@ -343,7 +359,7 @@ request per segment) grow with them. So each device packs its own small
 segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
 
 - **When:** on a full listing (daily), for each stream, once there are at
-  least 100 small segments (64 KB or less compressed) after the last one
+  least 20 small segments (64 KB or less compressed) after the last one
   packed. A pack takes up to 500 of them, and no more records than one
   upload holds (20,000 readings, 5,000 annotation or book data records), so
   importing it blocks the screen no longer than any segment. A pack that

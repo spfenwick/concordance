@@ -34,7 +34,10 @@ local Pack = {}
 -- than SMALL bytes (compressed): bigger ones, such as a first sync's, are
 -- left as they are. A pack holds no more records than one upload (the
 -- per-stream caps), so importing it blocks no longer than any segment.
-Pack.MIN = 100
+-- MIN is low so a device's folder stays short (a new device downloads one
+-- file per segment, a few tenths of a second each on an e-reader); a
+-- backlog is still packed MAX at a time.
+Pack.MIN = 20
 Pack.MAX = 500
 Pack.SMALL = 64 * 1024
 --- Seconds between making a pack and deleting the segments it holds, so
