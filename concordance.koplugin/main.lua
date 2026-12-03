@@ -29,6 +29,8 @@ local _ = require("gettext")
 local T = require("ffi/util").template
 
 local Plugin = require("concordance/plugin")
+-- Loaded now: Athenæum finds it here, to run these steps in its wizard.
+local Quickstart = require("concordance/quickstart")
 local SettingsEngine = require("concordance/settings/engine")
 local Updater = require("concordance/updatecore").new{
     name = "concordance",
@@ -39,6 +41,7 @@ local Updater = require("concordance/updatecore").new{
 }
 
 local STARTUP_DELAY = 20 -- s: let KOReader settle (and Wi-Fi come up) first
+local QUICKSTART_DELAY = 5 -- s: after Athenæum has had the chance to run the wizard
 local CLOSE_DELAY = 2    -- s: after the statistics plugin has written the closed book
 local OPEN_DELAY = 2     -- s: after KOReader has put the opened book into its history
 
@@ -125,9 +128,15 @@ function Concordance:init()
             self.trigger("start")
         end)
     end
-    -- In the file browser, not over a book: ask about a server that moved.
+    -- In the file browser, not over a book: ask about a server that moved,
+    -- and the setup wizard when nothing is set up (Athenæum runs it when
+    -- it's installed).
     if self.ui and not self.ui.document then
         UIManager:scheduleIn(STARTUP_DELAY, function() self:askMovedServer() end)
+        UIManager:scheduleIn(QUICKSTART_DELAY, function()
+            local qok, qerr = pcall(Quickstart.maybeRun)
+            if not qok then logger.warn("Concordance: the setup wizard failed:", qerr) end
+        end)
     end
     Updater.scheduleCheck(self)
     -- Pulled settings put in place quietly; only a failure is reported.
@@ -371,6 +380,8 @@ function Concordance.bookChanged()
     UIManager:scheduleIn(CHANGE_DELAY, change_tick)
 end
 Plugin.onBookChanged = Concordance.bookChanged
+-- After the wizard's Finish: the first sync.
+Quickstart.afterSync = function() Concordance.trigger("setup") end
 
 --- Calls fn after orig, whatever it returns; an error in fn is logged, the
 -- original's results stand.
@@ -819,9 +830,18 @@ function Concordance:statusSummary()
     return last and T(_("Status: synced %1"), last) or _("Status: not synced yet")
 end
 
---- The Dropbox and WebDAV servers from Cloud storage, to choose one.
+--- Set up… (the wizard's Concordance steps), then the Dropbox and WebDAV
+-- servers from Cloud storage to choose one, then the folder.
 function Concordance:serverMenu()
-    local items = {}
+    local items = {{
+        text = _("Set up…"),
+        help_text = _("Choose the WebDAV server, the folder on it and what to sync, step by step, checking the server answers."),
+        callback = function(touchmenu_instance)
+            if touchmenu_instance then touchmenu_instance:closeMenu() end
+            Quickstart.run({ from_menu = true })
+        end,
+        separator = true,
+    }}
     for _i, server in ipairs(Plugin.servers()) do
         table.insert(items, {
             text = T("%1 (%2)", server.name or server.address or "?", Plugin.TYPES[server.type] or server.type),
@@ -838,7 +858,7 @@ function Concordance:serverMenu()
             end,
         })
     end
-    if #items == 0 then
+    if #items == 1 then -- only Set up…
         table.insert(items, {
             text = _("No Dropbox or WebDAV servers in Cloud storage"),
             enabled = false,

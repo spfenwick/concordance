@@ -20,6 +20,12 @@ cd "$repo_dir"
     concordance.koplugin/main.lua \
     concordance.koplugin/concordance/*.lua concordance.koplugin/concordance/*/*.lua
 "$lua_bin" tests/test_updatecore.lua
+# The setup wizard's core is the same file in Athenæum and Concordance:
+# compared when the other repository is checked out beside this one.
+if [ -f "../athenaeum/athenaeum.koplugin/athenaeum/support/quickstartcore.lua" ]; then
+    cmp -s "concordance.koplugin/concordance/quickstartcore.lua" "../athenaeum/athenaeum.koplugin/athenaeum/support/quickstartcore.lua" \
+        || { echo "quickstartcore.lua differs from ../athenaeum/athenaeum.koplugin/athenaeum/support/quickstartcore.lua" >&2; exit 1; }
+fi
 "$lua_bin" tests/test_concordance_settings.lua
 # The web app's copy of the plugin's book data rules (needs Python 3 and LuaJIT).
 python3 concordance-web/tests/test_library.py

@@ -29,9 +29,10 @@ This relies on two things: each device's clock being roughly right (KOReader set
 
 1. Copy `concordance.koplugin` into `plugins/` and restart. Statistics need the Reading statistics plugin enabled.
 2. Add your server in file browser → Cloud storage. Use WebDAV for everything; Dropbox works for settings only.
-3. Tools → Concordance → **Server**: choose it. Use the same address and username on every device (the name can differ). If the server's address changes, Concordance asks whether the server with the old name is the one to use.
-4. Tools → Concordance → Server → **Folder on server**: `/KOReader` unless you change it. Use the same folder on every device.
-5. For settings sync, list what to sync in `settings/concordance/sync.txt` (below).
+3. Open the file browser: the setup wizard asks for the server (checking that it answers), the folder on it and what to sync (with Athenæum installed, after Athenæum's own steps). Nothing is saved until **Finish**, which runs the first sync. Run it again from Tools → Concordance → Server → **Set up…**. Or set it up by hand:
+4. Tools → Concordance → **Server**: choose it. Use the same address and username on every device (the name can differ). If the server's address changes, Concordance asks whether the server with the old name is the one to use.
+5. Tools → Concordance → Server → **Folder on server**: `/KOReader` unless you change it. Use the same folder on every device.
+6. For settings sync, list what to sync in `settings/concordance/sync.txt` (below).
 
 ### What syncs
 
@@ -101,7 +102,7 @@ Tools → Concordance, in the file browser and the reader:
 
 | Item | What it does |
 | --- | --- |
-| Server: *name* | Where your data is kept: the server, and **Folder on server** |
+| Server: *name* | Where your data is kept: **Set up…** (the setup wizard), the server, and **Folder on server** |
 | What to sync | **Reading statistics**, **Highlights, notes and bookmarks**, **Book status, collections and history** (on), **Reading position** (off: books that aren't open get the place you reached on another device). Each applies to every sync |
 | Status: synced … | When it last synced, or what's wrong. Opens the Status page (server, last syncs and errors, devices seen, books in several versions) with **Sync now** |
 | Settings sync → Sync now / Preview changes / Log | Settings sync |
