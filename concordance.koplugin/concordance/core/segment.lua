@@ -83,6 +83,9 @@ end
 -- invalid file, so callers that write as they go must roll back on error.
 -- Returns the header, with the counts (books, and spec.count) added; or
 -- nil and an error.
+-- What Segment.read returns (as its error) when handlers.stop said to stop.
+Segment.STOPPED = "stopped"
+
 function Segment.read(path, spec, handlers)
     handlers = handlers or {}
     local f, ferr = io.open(path, "rb")
@@ -92,7 +95,18 @@ function Segment.read(path, spec, handlers)
     local header, trailer, err
     local nbooks, nrecords, lineno = 0, 0, 0
     local books_seen = {}
-    for line in f:lines() do
+    -- handlers.cursor: a table kept between calls. handlers.stop(), asked
+    -- after each record: true stops the reading there, saving in the
+    -- cursor where it got to, and the next call with that cursor carries
+    -- on from there (the handlers aren't called again for what was read).
+    local cursor, stop = handlers.cursor, handlers.stop
+    if cursor and cursor.offset then
+        f:seek("set", cursor.offset)
+        header, nbooks, nrecords, lineno, books_seen = cursor.header, cursor.nbooks, cursor.nrecords, cursor.lineno, cursor.books_seen
+    end
+    while true do
+        local line = f:read("*l")
+        if not line then break end
         lineno = lineno + 1
         if line:sub(-1) == "\r" then line = line:sub(1, -2) end
         if trailer then err = "data after trailer"; break end
@@ -119,6 +133,14 @@ function Segment.read(path, spec, handlers)
             if spec.book and not books_seen[rec.md5] then err = spec.before_book; break end
             nrecords = nrecords + 1
             if on_record then on_record(rec) end
+            if stop and stop() then
+                if cursor then
+                    cursor.offset, cursor.header, cursor.nbooks, cursor.nrecords = f:seek(), header, nbooks, nrecords
+                    cursor.lineno, cursor.books_seen = lineno, books_seen
+                end
+                f:close()
+                return nil, Segment.STOPPED
+            end
         elseif t == "end" then
             if (spec.book and rec.books ~= nbooks) or rec[spec.count] ~= nrecords then
                 err = spec.count_error; break

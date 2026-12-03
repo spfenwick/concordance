@@ -894,6 +894,9 @@ end
 -- in. A step also takes two reads of the whole statistics table, which on
 -- an e-reader can take as long again.
 local IMPORT_BUDGET_MS = 150
+-- More statistics segments than this to import in a sync: a big import
+-- (see _importStats).
+Engine.BIG_IMPORT = 20
 
 local function isStats(item) return STREAM[item.stream] == nil end
 
@@ -971,7 +974,10 @@ function Engine:_recordImport(run, item, summary, err, kind)
             s and s.format.BAD_VERSION or nil)
     else
         -- Database trouble: stop; nothing is marked, the next sync retries.
-        for i = run.qi, #run.queue do os.remove(run.queue[i].path) end
+        for i = run.qi, #run.queue do
+            os.remove(run.queue[i].path)
+            os.remove(run.queue[i].path .. ".jsonl") -- one merged in parts
+        end
         Problems.report("engine:import", "Writing into a database failed", err)
         self:_fail(run, "import: " .. tostring(err))
         return true
@@ -982,6 +988,8 @@ end
 function Engine:_importOne(run, item)
     local d = self.deps
     run.qi = run.qi + 1
+    -- Book identity changes the versions of books: read them again.
+    run.stats_cache = nil
     local t0 = os.clock()
     local plain = item.path .. ".jsonl"
     local summary, err, kind
@@ -1004,7 +1012,10 @@ function Engine:_importOne(run, item)
 end
 
 --- Statistics segments, as many in a row as fit in IMPORT_BUDGET_MS, in
--- one transaction.
+-- one transaction. A big one (a first sync's, 20,000 events) is merged in
+-- parts, one per step, so it doesn't freeze the screen for seconds: its
+-- decompressed file and where it got to (item.cursor) are kept till its
+-- last part.
 function Engine:_importStats(run)
     local d = self.deps
     local t0 = os.clock()
@@ -1022,6 +1033,13 @@ function Engine:_importStats(run)
             if #handed > 0 and d.clock() - budget_start >= IMPORT_BUDGET_MS then return nil end
             run.qi = run.qi + 1
             local plain = item.path .. ".jsonl"
+            if item.cursor then
+                -- Carrying on with one merged in parts.
+                handed[#handed + 1] = plain
+                return { path = plain, device = item.device, name = item.name, size = item.size,
+                         etag = item.etag, queued = item, cursor = item.cursor }
+            end
+            item.cursor = {}
             local tl = d.clock()
             local uok, uerr = self:_zstd().decompressFile(item.path, plain)
             unzip_ms = unzip_ms + (d.clock() - tl)
@@ -1029,15 +1047,39 @@ function Engine:_importStats(run)
             if uok then
                 handed[#handed + 1] = plain
                 return { path = plain, device = item.device, name = item.name, size = item.size,
-                         etag = item.etag, queued = item }
+                         etag = item.etag, queued = item, cursor = item.cursor }
             end
             os.remove(plain)
             -- Recorded after the batch: the state database is ours till then.
             bad[#bad + 1] = { item = item, err = "can't decompress: " .. tostring(uerr) }
         end
     end
-    local results, err = d.store:importSegments(nextItem, d.now())
-    for _, plain in ipairs(handed) do os.remove(plain) end
+    -- A big import (a first sync's) gives up the "all exported" mark at
+    -- once rather than checking it twice a batch (see importSegments).
+    if run.drop_clean == nil then
+        local n = 0
+        for i = run.qi, #run.queue do
+            if isStats(run.queue[i]) then n = n + 1 end
+        end
+        run.drop_clean = n > Engine.BIG_IMPORT
+    end
+    run.stats_cache = run.stats_cache or {}
+    local results, err = d.store:importSegments(nextItem, d.now(), {
+        stop = function() return budget_start ~= nil and d.clock() - budget_start >= IMPORT_BUDGET_MS end,
+        drop_clean = run.drop_clean,
+        cache = run.stats_cache,
+    })
+    -- Stopped partway: the same segment next step, its file kept.
+    local last = results and results[#results]
+    local keep = last and last.partial and last.item.path
+    if keep then
+        run.qi = run.qi - 1
+        run.import_parts = (run.import_parts or 0) + 1
+        run.drop_clean = true -- more batches to come for it
+    end
+    for _, plain in ipairs(handed) do
+        if plain ~= keep then os.remove(plain) end
+    end
     run.import_cpu = (run.import_cpu or 0) + (os.clock() - t0)
     local now = d.clock()
     self:_lap(run, "import", "decompress", now - unzip_ms)
@@ -1049,7 +1091,7 @@ function Engine:_importStats(run)
         return self:_recordImport(run, run.queue[run.qi - 1] or {}, nil, err, "db")
     end
     for _, r in ipairs(results) do
-        if self:_recordImport(run, r.item.queued, r.summary, r.err, r.kind) then return true end
+        if not r.partial and self:_recordImport(run, r.item.queued, r.summary, r.err, r.kind) then return true end
     end
 end
 
