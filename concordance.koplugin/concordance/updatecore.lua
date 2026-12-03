@@ -496,6 +496,15 @@ function UpdateCore.new(cfg)
         }
     end
 
+    --- One menu row, "Updates (version)", holding menuItems.
+    function U.menuEntry(plugin)
+        return {
+            text = T(_("Updates (%1)"), plugin.version or "?"),
+            help_text = _("Check for a new version now, or choose what the daily check does."),
+            sub_item_table = U.menuItems(plugin),
+        }
+    end
+
     return U
 end
 

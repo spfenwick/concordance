@@ -145,8 +145,9 @@ end
 -- Statistics and annotations ----------------------------------------------------
 
 local function syncWhat(run)
-    if run.stats and run.ann then return _("Statistics and highlights") end
-    return run.ann and _("Highlights and bookmarks") or _("Statistics")
+    local reading = run.reading or run.ann
+    if run.stats and reading then return _("Statistics and highlights") end
+    return reading and _("Highlights and bookmarks") or _("Statistics")
 end
 
 --- Shown from when a sync asked for from the menu or a gesture starts until
@@ -177,8 +178,15 @@ end
 -- set to sync automatically.
 function Concordance.trigger(reason, what, interactive, scanned, refreshed)
     if not what then
-        what = { stats = Plugin.autoStats(), ann = Plugin.autoAnnotations() }
+        what = { stats = Plugin.syncStats(), ann = Plugin.syncReading() }
         if not what.stats and not what.ann then return end
+    else
+        -- What to sync applies to syncs asked for too.
+        what = { stats = what.stats and Plugin.syncStats() or false, ann = what.ann and Plugin.syncReading() or false }
+        if not what.stats and not what.ann then
+            if interactive then notify(_("Nothing to sync: it's all turned off in Concordance → What to sync.")) end
+            return
+        end
     end
     if interactive and NetworkMgr:isConnected() then showProgress(what) end
     if what.ann and not scanned and Plugin.annotationsNeedScan() then
@@ -345,7 +353,7 @@ local change_tick
 -- sync highlights and books soon, while Wi-Fi is on already (never turned
 -- on for this). Nothing when their automatic syncs are off.
 function Concordance.bookChanged()
-    if not Plugin.autoAnnotations() then return end
+    if not Plugin.syncBooks() then return end
     if change_tick then UIManager:unschedule(change_tick) end
     change_tick = function()
         change_tick = nil
@@ -704,10 +712,10 @@ function Concordance:showStatus()
     local overview = {
         T(_("Last attempt: %1"), when(st.last_attempt)),
         T(_("Last error: %1"), st.last_error or _("none")),
-        T(_("Statistics: last synced %1 (automatic sync %2)"),
-            when(st.stats_last_success or st.last_success), onOff(Plugin.autoStats())),
-        T(_("Highlights and books: last synced %1 (automatic sync %2)"),
-            when(st.ann_last_success), onOff(Plugin.autoAnnotations())),
+        T(_("Statistics: last synced %1 (%2)"),
+            when(st.stats_last_success or st.last_success), onOff(Plugin.syncStats())),
+        T(_("Highlights: %1. Book status, collections and history: %2. Last synced %3"),
+            onOff(Plugin.syncHighlights()), onOff(Plugin.syncBooks()), when(st.ann_last_success)),
     }
     if #problems == 0 then
         table.insert(overview, _("Problems since KOReader started: none"))
@@ -756,11 +764,48 @@ function Concordance:showStatus()
         files(counts.id_seen, counts.id_bad),
     })
     local TextViewer = require("ui/widget/textviewer")
-    UIManager:show(TextViewer:new{
+    local viewer
+    viewer = TextViewer:new{
         title = _("Concordance status"),
         text = table.concat(lines, "\n"),
         justified = false,
-    })
+        buttons_table = {{
+            {
+                text = _("Sync now"),
+                enabled = Plugin.syncStats() or Plugin.syncReading(),
+                callback = function()
+                    UIManager:close(viewer)
+                    self.trigger("manual", { stats = true, ann = true }, true)
+                end,
+            },
+            { text = _("Close"), callback = function() UIManager:close(viewer) end },
+        }},
+    }
+    UIManager:show(viewer)
+end
+
+local function ago(t)
+    t = tonumber(t)
+    if not t then return nil end
+    local d = os.time() - t
+    if d < 90 then return _("just now") end
+    if d < 90 * 60 then return T(_("%1 min ago"), math.floor(d / 60)) end
+    if d < 36 * 3600 then return T(_("%1 h ago"), math.floor(d / 3600)) end
+    return T(_("%1 days ago"), math.floor(d / 86400))
+end
+
+--- The Status row's text: when it last synced, or what's wrong.
+function Concordance:statusSummary()
+    if not Plugin.server() then
+        return Plugin.settings().server and _("Status: server not found") or _("Status: no server")
+    end
+    if not (Plugin.syncStats() or Plugin.syncReading()) then return _("Status: nothing to sync") end
+    local ok, engine = pcall(Plugin.engine)
+    if ok and engine and engine.running then return _("Status: syncing…") end
+    local st = Plugin.deviceState().status or {}
+    if st.last_error and (st.last_attempt or 0) > (st.last_success or 0) then return _("Status: sync failed") end
+    local last = ago(st.last_success)
+    return last and T(_("Status: synced %1"), last) or _("Status: not synced yet")
 end
 
 --- The Dropbox and WebDAV servers from Cloud storage, to choose one.
@@ -789,6 +834,13 @@ function Concordance:serverMenu()
             help_text = _("Add a server in Cloud storage (file browser → Cloud storage) first."),
         })
     end
+    items[#items].separator = true
+    table.insert(items, {
+        text_func = function() return T(_("Folder on server: %1"), Plugin.root()) end,
+        help_text = _([[Settings are synced in its Files folder, statistics, highlights and book data in its Reading folder. Use the same server and folder on every device.]]),
+        keep_menu_open = true,
+        callback = function(touchmenu_instance) self:editRoot(touchmenu_instance) end,
+    })
     return items
 end
 
@@ -817,12 +869,6 @@ function Concordance:editRoot(touchmenu_instance)
     dialog:onShowKeyboard()
 end
 
-local function toggle(key)
-    local s = Plugin.settings()
-    s[key] = s[key] == false -- on unless false
-    Plugin.saveSettings()
-end
-
 local function heldCount()
     local ok, n = pcall(function() return #Plugin.annStore():held() end)
     return ok and n or 0
@@ -840,14 +886,104 @@ function Concordance:showSettingsLog(p)
     self:showLog(_("Settings sync log"), log or _("No settings sync has run yet."))
 end
 
+--- What to sync: four switches, each for every sync, automatic or not.
+function Concordance:whatToSyncMenu()
+    local s = Plugin.settings()
+    local function set(key, value)
+        s[key] = value
+        Plugin.saveSettings()
+    end
+    return {
+        {
+            text_func = function()
+                if Plugin.statsPluginOff() then return _("Reading statistics (off in KOReader)") end
+                return _("Reading statistics")
+            end,
+            help_text_func = function()
+                local text = _([[Time read per page, from KOReader's Reading statistics plugin.]])
+                if Plugin.statsPluginOff() then
+                    text = text .. "\n\n" .. _([[Reading statistics is turned off in KOReader, so statistics won't be synced until it's on.]])
+                end
+                return text
+            end,
+            checked_func = Plugin.syncStats,
+            callback = function()
+                if Plugin.syncStats() then set("auto_stats", false) else set("auto_stats", nil) end
+            end,
+        },
+        {
+            text = _("Highlights, notes and bookmarks"),
+            help_text = _([[Highlights, notes and page bookmarks, for books with the same text on each device. Changes from other devices are written into books right after a sync, including books that aren't open (if they've been opened on this device before). Notes are stored on the server as plain text.
+
+Turn off KOReader's "Export annotations on book closing" (in the reader's Bookmarks settings): the import that goes with it deletes highlights that aren't in the exported file.]]),
+            checked_func = Plugin.syncHighlights,
+            callback = function()
+                local books = Plugin.syncBooks()
+                if Plugin.syncHighlights() then set("auto_annotations", false) else set("auto_annotations", nil) end
+                -- Book data keeps its own state when this changes.
+                if s.sync_books == nil and Plugin.syncBooks() ~= books then set("sync_books", books) end
+            end,
+        },
+        {
+            text = _("Book status, collections and history"),
+            help_text_func = function()
+                local text = _([[Book status (reading, on hold, finished), rating, review, custom metadata (title, authors, series…), the handmade table of contents and hidden flows, collections and favorites, and the reading history (a book read on another device goes into this device's history at the time it was read; books removed from the history aren't removed elsewhere).]])
+                if package.loaded["athenaeum/library"] then
+                    text = text .. "\n\n" .. _([[Athenæum uses it to show what you've read on cloud books.]])
+                end
+                return text
+            end,
+            checked_func = Plugin.syncBooks,
+            callback = function() set("sync_books", not Plugin.syncBooks()) end,
+        },
+        {
+            text = _("Reading position"),
+            help_text = _([[A book that isn't open gets the place you reached on another device, so it opens there even offline. Off by default. KOReader's Progress sync still keeps your place while you read, and decides where a book goes once it's open: if its server has a different place, it moves there (or asks) as it does today.
+Only for books with a status, and between versions with the same text. Needs Book status, collections and history.]]),
+            enabled_func = Plugin.syncBooks,
+            checked_func = function() return s.sync_position == true end,
+            callback = function() set("sync_position", s.sync_position ~= true or nil) end,
+        },
+    }
+end
+
+--- The "What to sync" row's text: what's on.
+function Concordance:whatToSyncText()
+    local on = {}
+    if Plugin.syncStats() then table.insert(on, _("statistics")) end
+    if Plugin.syncHighlights() then table.insert(on, _("highlights")) end
+    if Plugin.syncBooks() then table.insert(on, _("books")) end
+    if Plugin.settings().sync_position == true and Plugin.syncBooks() then table.insert(on, _("position")) end
+    if #on == 0 then return _("What to sync: nothing") end
+    if #on >= 3 and Plugin.syncStats() and Plugin.syncHighlights() and Plugin.syncBooks() then
+        return Plugin.settings().sync_position == true and _("What to sync: all") or _("What to sync: all but position")
+    end
+    return T(_("What to sync: %1"), table.concat(on, ", "))
+end
+
+--- Tools → Concordance: the server, what's synced, how it's doing (Sync
+-- now is on the Status page: syncs run on their own), what's waiting for
+-- you, then settings sync and the rest.
 function Concordance:menuItems()
     local p = settingsPaths()
     local items = {
         {
-            text = _("Sync now"),
-            help_text = _([[Sync statistics, highlights, bookmarks and book status. Settings are synced on their own, in Settings.]]),
+            text_func = function() return T(_("Server: %1"), self:serverText()) end,
+            help_text = _([[A Dropbox or WebDAV server set up in Cloud storage, which has its address and login, and the folder on it. A WebDAV server is kept by its address and username (not the password), so use the same ones on every device. Statistics and highlights need a WebDAV server.]]),
+            sub_item_table_func = function() return self:serverMenu() end,
+            separator = true,
+        },
+        {
+            text_func = function() return self:whatToSyncText() end,
+            help_text = _([[What Concordance keeps the same on your devices. Each applies to every sync, automatic or not. Automatic syncs run when a book is opened or closed, on wake-up, when the network connects and when KOReader starts.]]),
+            sub_item_table_func = function() return self:whatToSyncMenu() end,
+            separator = true,
+        },
+        {
+            text_func = function() return self:statusSummary() end,
+            help_text = _([[Last syncs and errors, problems since KOReader started, the server and folders, devices seen, and what was sent and received. Sync now is there, for when you don't want to wait for the automatic syncs.]]),
             keep_menu_open = true,
-            callback = function() self.trigger("manual", { stats = true, ann = true }, true) end,
+            callback = function() self:showStatus() end,
         },
     }
     -- Only when there's something to decide.
@@ -862,8 +998,33 @@ function Concordance:menuItems()
             end,
         })
     end
+    items[#items].separator = true
+
+    local settings_sync = {
+        {
+            text = _("Sync now"),
+            callback = function(touchmenu_instance)
+                if touchmenu_instance then touchmenu_instance:closeMenu() end
+                self:syncSettings()
+            end,
+        },
+        {
+            text = _("Preview changes"),
+            help_text = _("Shows what a sync would change, without changing anything."),
+            callback = function(touchmenu_instance)
+                if touchmenu_instance then touchmenu_instance:closeMenu() end
+                self:syncSettings(true)
+            end,
+        },
+        {
+            text = _("Log"),
+            help_text = _("The last settings sync, and putting pulled settings in place."),
+            keep_menu_open = true,
+            callback = function() self:showSettingsLog(p) end,
+        },
+    }
     if SettingsEngine.isPending(p) then
-        table.insert(items, {
+        table.insert(settings_sync, {
             text = _("Discard pulled settings waiting for a restart"),
             callback = function(touchmenu_instance)
                 SettingsEngine.discardPending(p)
@@ -872,89 +1033,8 @@ function Concordance:menuItems()
             end,
         })
     end
-    items[#items].separator = true
 
     local more = {
-        {
-            text = _("Sync Settings"),
-            help_text = _([[Settings, plugins, patches, dictionaries, fonts and anything else in KOReader's folder that settings/concordance/sync.txt lists. Pulled settings are put in place at the next start.]]),
-            sub_item_table = {
-                {
-                    text = _("Sync now"),
-                    callback = function(touchmenu_instance)
-                        if touchmenu_instance then touchmenu_instance:closeMenu() end
-                        self:syncSettings()
-                    end,
-                },
-                {
-                    text = _("Preview changes"),
-                    help_text = _("Shows what a sync would change, without changing anything."),
-                    callback = function(touchmenu_instance)
-                        if touchmenu_instance then touchmenu_instance:closeMenu() end
-                        self:syncSettings(true)
-                    end,
-                },
-                {
-                    text = _("Log"),
-                    help_text = _("The last settings sync, and putting pulled settings in place."),
-                    keep_menu_open = true,
-                    callback = function() self:showSettingsLog(p) end,
-                },
-            },
-        },
-        {
-            text = _("Statistics"),
-            sub_item_table = {
-                {
-                    text = _("Sync now"),
-                    keep_menu_open = true,
-                    callback = function() self.trigger("manual", { stats = true }, true) end,
-                },
-                {
-                    text = _("Sync automatically"),
-                    help_text = _([[Sync reading statistics when a book is closed, on wake-up, when the network connects and when KOReader starts. Without a network connection, the sync is skipped; the next one catches up.]]),
-                    checked_func = Plugin.autoStats,
-                    callback = function() toggle("auto_stats") end,
-                },
-            },
-        },
-        {
-            text = _("Highlights and books"),
-            help_text = _([[Highlights, notes and page bookmarks, with book status (reading, on hold, finished), rating, review, custom metadata (title, authors, series…), the handmade table of contents, hidden flows, collections and favorites, and the reading history.]]),
-            sub_item_table = {
-                {
-                    text = _("Sync now"),
-                    keep_menu_open = true,
-                    callback = function() self.trigger("manual", { ann = true }, true) end,
-                },
-                {
-                    text = _("Sync automatically"),
-                    help_text = _([[Sync highlights, notes and page bookmarks at the same times as statistics, for books with the same file on each device. Changes from other devices are written into books right after a sync, including books that aren't open (if they've been opened on this device before).
-
-Book status (reading, on hold, finished), rating, review, custom metadata (title, authors, series…) and the handmade table of contents and hidden flows are synced with them, and so are collections and favorites (which books are in which, and the collections' names) and the reading history (when each book was last opened: a book read on another device goes into this device's history at the time it was read; books removed from the history aren't removed elsewhere). Status, rating, review, metadata and collections are written into books that aren't open too; the table of contents waits until the book is opened.
-
-A book read elsewhere that isn't on this device appears in the history only if Athenæum is installed and has it: tap it to download it.
-
-Notes and reviews are stored on the server as plain text.
-
-Turn off KOReader's "Export annotations on book closing" (in the reader's Bookmarks settings): the import that goes with it deletes highlights that aren't in the exported file.]]),
-                    checked_func = Plugin.autoAnnotations,
-                    callback = function() toggle("auto_annotations") end,
-                },
-            },
-            separator = true,
-        },
-        {
-            text_func = function() return T(_("Server: %1"), self:serverText()) end,
-            help_text = _([[A Dropbox or WebDAV server set up in Cloud storage, which has its address and login. A WebDAV server is kept by its address and username (not the password), so use the same ones on every device. Statistics and highlights need a WebDAV server.]]),
-            sub_item_table_func = function() return self:serverMenu() end,
-        },
-        {
-            text_func = function() return T(_("Folder on server: %1"), Plugin.root()) end,
-            help_text = _([[Settings are synced in its Files folder, statistics, highlights and book data in its Reading folder. Use the same server and folder on every device.]]),
-            keep_menu_open = true,
-            callback = function(touchmenu_instance) self:editRoot(touchmenu_instance) end,
-        },
         {
             text = _("Turn on Wi-Fi for automatic syncs"),
             help_text = _([[When off (the default), automatic syncs are skipped while offline. When on, they turn on Wi-Fi as set in KOReader's network settings. Syncs from the menu always offer to connect.]]),
@@ -964,23 +1044,6 @@ Turn off KOReader's "Export annotations on book closing" (in the reader's Bookma
                 s.allow_wifi = not s.allow_wifi
                 Plugin.saveSettings()
             end,
-        },
-        {
-            text = _("Sync reading position"),
-            help_text = _([[When on, a book that isn't open gets the place you reached on another device, so it opens there even offline. Off by default. KOReader's Progress sync still keeps your place while you read, and decides where a book goes once it's open: if its server has a different place, it moves there (or asks) as it does today.
-Only for books with a status, and between versions with the same text.]]),
-            checked_func = function() return Plugin.settings().sync_position == true end,
-            callback = function()
-                local s = Plugin.settings()
-                s.sync_position = not s.sync_position or nil
-                Plugin.saveSettings()
-            end,
-            separator = true,
-        },
-        {
-            text = _("Status"),
-            keep_menu_open = true,
-            callback = function() self:showStatus() end,
         },
         {
             text = _("Troubleshooting"),
@@ -1015,11 +1078,22 @@ Only for books with a status, and between versions with the same text.]]),
                     end,
                 },
             },
-            separator = true,
         },
     }
-    for _i, item in ipairs(more) do table.insert(items, item) end
-    for _i, item in ipairs(Updater.menuItems(self)) do table.insert(items, item) end
+
+    table.insert(items, {
+        text_func = function()
+            return SettingsEngine.isPending(p) and _("Settings sync (restart to finish)") or _("Settings sync")
+        end,
+        help_text = _([[Settings, plugins, patches, dictionaries, fonts and anything else in KOReader's folder that settings/concordance/sync.txt lists. Only when you ask. Pulled settings are put in place at the next start.]]),
+        sub_item_table = settings_sync,
+    })
+    table.insert(items, {
+        text = _("More"),
+        help_text = _("Wi-Fi for automatic syncs, and troubleshooting."),
+        sub_item_table = more,
+    })
+    table.insert(items, Updater.menuEntry(self))
     return items
 end
 

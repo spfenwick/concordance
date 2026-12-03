@@ -55,32 +55,35 @@ It was called OmniSync.
 
 Tools → Concordance, in both the file browser and the reader:
 
-- **Sync now**: statistics, highlights, bookmarks and book status.
+- **Server: *name*** → the Dropbox and WebDAV servers in Cloud storage to
+  choose from, then **Folder on server**.
+- **What to sync: *all*** → **Reading statistics**, **Highlights, notes
+  and bookmarks**, **Book status, collections and history** (status,
+  rating, review, metadata, the handmade table of contents, hidden flows,
+  collections and favorites, the reading history), each on unless you turn
+  it off, and **Reading position** (off by default: writes other devices'
+  reading positions into closed books, BOOKDATA.md, Reading position; needs
+  book status). Each applies to every sync, automatic or asked for. The row
+  says what's on. When KOReader's Reading statistics plugin is off, its item
+  says so: statistics aren't synced until it's on.
+- **Status: synced *when*** (or what's wrong): opens the Status page, an
+  overview (last syncs and errors, problems since KOReader started, see
+  below), then the server and folders, devices seen and this device's ID,
+  and a section each for statistics, highlights, book details and book
+  versions (what was sent and received, what's waiting). Its **Sync now**
+  syncs what's on in What to sync.
 - **Removed highlights waiting for you** (only while there are some):
   highlights and bookmarks removed in bulk on this device, waiting for you
   to say whether to remove them everywhere.
-- **Discard pulled settings waiting for a restart** (only while there are
-  some; see [SETTINGS.md](SETTINGS.md#moving-to-another-server)).
-- **Sync Settings** → **Sync now**, **Preview changes** (what would change),
-  **Log**.
-- **Statistics** → **Sync now**, **Sync automatically** (on unless you turn
-  it off).
-- **Highlights and books** → **Sync now**, **Sync automatically** (on unless
-  you turn it off). Highlights, notes and bookmarks, with book status,
-  rating, review, metadata, the handmade table of contents,
-  collections and favorites, and the reading history.
-- **Server** and **Folder on server**.
-- **Turn on Wi-Fi for automatic syncs** (off by default).
-- **Sync reading position** (off by default): writes other devices' reading
-  positions into closed books (BOOKDATA.md, Reading position).
-- **Status**: an overview (last syncs and errors, problems since KOReader
-  started, see below), then the server and folders, devices seen and this
-  device's ID, and a section each for statistics, highlights, book details and
-  book versions (what was sent and received, what's waiting).
-- **Troubleshooting** → **Rebuild from server** (imports every device's
+- **Settings sync** → **Sync now**, **Preview changes** (what would change),
+  **Log**, and **Discard pulled settings waiting for a restart** (only while
+  there are some; see [SETTINGS.md](SETTINGS.md#moving-to-another-server)).
+- **More** → **Turn on Wi-Fi for automatic syncs** (off by default),
+  **Troubleshooting** → **Rebuild from server** (imports every device's
   files again; nothing is deleted), **Reset device ID** (for a device
   restored from a backup of another one).
-- **Check for updates** and **Automatic updates** (see Updates).
+- **Updates (*version*)** → **Check for updates** and **Automatic updates**
+  (see Updates).
 
 The syncs are also gestures (General → "Concordance: sync statistics and
 highlights", "Concordance: sync settings", "Concordance: sync statistics",
@@ -91,10 +94,10 @@ highlights", "Concordance: sync settings", "Concordance: sync statistics",
 Settings only sync when you ask (a settings sync can ask to restart
 KOReader).
 
-Statistics and highlights sync automatically (each unless turned off): when
+Statistics, highlights and book data sync automatically (each unless turned off in What to sync): when
 a book is opened (only while Wi-Fi is on) or closed, on wake-up, when the network connects, and 20 seconds
 after KOReader starts.
-Highlights and books also sync a few seconds after a book's status, rating,
+Book data also syncs a few seconds after a book's status, rating,
 review or metadata is changed on the device (from the file browser, the
 book information dialog, the reader's book status page, a metadata editor,
 or Athenæum's buttons on a cloud book), while Wi-Fi is on.
@@ -127,8 +130,12 @@ into a book when it's opened, whether or not automatic sync is on.
 In KOReader's `settings/concordance/` folder:
 
 - `settings.lua`: the settings that are the same on every device:
-  server's name (no password: that stays in Cloud storage's
-  `cloudstorage.lua`), folder, the automatic syncs, "Turn on Wi-Fi for automatic syncs", "Sync reading position",
+  the server (a WebDAV server's address, username and name, a Dropbox
+  server's name; no password: that stays in Cloud storage's
+  `cloudstorage.lua`), folder, what to sync (`auto_stats`,
+  `auto_annotations`: highlights, `sync_books`: book data, which follows
+  `auto_annotations` until set; `sync_position`), "Turn on Wi-Fi for
+  automatic syncs",
   and `time_limit` (seconds before the network step of a statistics sync is
   stopped, default 180; not in the menu). **Fine to sync**: add
   `/settings/concordance/settings.lua` to `sync.txt`. A synced change takes effect

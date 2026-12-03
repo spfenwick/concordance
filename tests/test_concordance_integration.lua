@@ -74,6 +74,12 @@ function Sim:makeEngine()
         },
         book = {
             store = self.book_store,
+            -- Its own switch (sync_books in the plugin); on and off with
+            -- highlights here.
+            enabled = function()
+                if sim.book_on ~= nil then return sim.book_on end
+                return sim.ann_on == true
+            end,
             collect = function() end,
             -- As in KOReader: book data, collections, history, a tick each.
             -- One that fails mustn't stop the others or the sync.
@@ -754,6 +760,23 @@ sync({ B })
 S.sleep(3)
 converge("changed folder found while the others are skipped")
 WebDav.list = real_list
+
+-- Book data on its own switch: synced with highlights off, and the other way round.
+do
+    local ann_on, book_on = A.ann_on, A.book_on
+    A.ann_on, A.book_on = false, true
+    sync({ A })
+    local r = A.last_run
+    check(r and r.reading and r.book and r.id and not r.ann and not r.error,
+        "highlights off, book data on: book data and identity synced, highlights not")
+    A.ann_on, A.book_on = true, false
+    sync({ A })
+    r = A.last_run
+    check(r and r.reading and r.ann and not r.book and not r.error, "book data off, highlights on: highlights only")
+    A.ann_on, A.book_on = false, false
+    check(A.engine:request("test", { stats = false }) == "skipped", "both off (and no statistics asked for): nothing to sync")
+    A.ann_on, A.book_on = ann_on, book_on
+end
 
 server.stop()
 S.finish("concordance integration test")

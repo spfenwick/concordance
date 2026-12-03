@@ -30,7 +30,7 @@ This relies on two things: each device's clock being roughly right (KOReader set
 1. Copy `concordance.koplugin` into `plugins/` and restart. Statistics need the Reading statistics plugin enabled.
 2. Add your server in file browser → Cloud storage. Use WebDAV for everything; Dropbox works for settings only.
 3. Tools → Concordance → **Server**: choose it. Use the same address and username on every device (the name can differ). If the server's address changes, Concordance asks whether the server with the old name is the one to use.
-4. Tools → Concordance → **Folder on server**: `/KOReader` unless you change it. Use the same folder on every device.
+4. Tools → Concordance → Server → **Folder on server**: `/KOReader` unless you change it. Use the same folder on every device.
 5. For settings sync, list what to sync in `settings/concordance/sync.txt` (below).
 
 ### What syncs
@@ -45,7 +45,7 @@ This relies on two things: each device's clock being roughly right (KOReader set
 | Handmade table of contents, hidden flows | WebDAV | Automatically |
 | Collections, favorites and reading history | WebDAV | Automatically |
 
-Automatic syncs run when a book is opened (only if Wi-Fi is already on) or closed, on wake-up, when the network connects, and 20 seconds after KOReader starts. Highlights and books also sync a few seconds after you change a book's status, rating, review or metadata (only if Wi-Fi is already on). They run in the background, so reading isn't interrupted. Without a network they're skipped and the next sync catches up, unless you turn on **Turn on Wi-Fi for automatic syncs**.
+Each can be turned off in Tools → Concordance → **What to sync** (settings sync has its own menu). Automatic syncs run when a book is opened (only if Wi-Fi is already on) or closed, on wake-up, when the network connects, and 20 seconds after KOReader starts. Book status and the rest also sync a few seconds after you change a book's status, rating, review or metadata (only if Wi-Fi is already on). They run in the background, so reading isn't interrupted. Without a network they're skipped and the next sync catches up, unless you turn on More → **Turn on Wi-Fi for automatic syncs**. You rarely need to sync by hand; when you do, **Sync now** is on the Status page.
 
 ### Settings sync
 
@@ -92,7 +92,7 @@ Turn off KOReader's "Export annotations on book closing", and leave "Write highl
 - Collections and favorites follow the book, not its folder, so devices can organise files differently. Each device keeps its own sort order.
 - Books read on another device appear in this device's History at the time they were read: after that device has synced (on opening the book if its Wi-Fi is on, otherwise at its next sync) and this one syncs next. The latest book read anywhere is the one KOReader reopens.
 - A device's first sync doesn't overwrite what other devices already have.
-- **Sync reading position** (Tools → Concordance, off by default): a book that isn't open gets the place you reached on another device, so it opens there even offline. KOReader's Progress sync still keeps your place while you read and, once a book is open, moves to its server's place if that's different (or asks), as it does today. If you read offline and Concordance synced before Progress sync did, Progress sync may offer an older place as "latest location"; declining keeps the newer one.
+- **Reading position** (Tools → Concordance → What to sync, off by default): a book that isn't open gets the place you reached on another device, so it opens there even offline. KOReader's Progress sync still keeps your place while you read and, once a book is open, moves to its server's place if that's different (or asks), as it does today. If you read offline and Concordance synced before Progress sync did, Progress sync may offer an older place as "latest location"; declining keeps the newer one.
 - How far you've read shows in the file browser on every device, without opening the book (only on books that have a status there). It's for display: where a book opens is still up to KOReader's Progress sync. Opening a book doesn't send your older place unless you move. Marking a book unread in ZenOS clears its progress on the other devices. A Wallabag article at 100% on another device is archived as if you'd finished it here.
 
 ### Menu
@@ -101,16 +101,14 @@ Tools → Concordance, in the file browser and the reader:
 
 | Item | What it does |
 | --- | --- |
-| Sync now | Statistics, highlights, bookmarks and book status |
-| Sync Settings → Sync now / Preview changes / Log | Settings sync |
-| Statistics, Highlights and books | Sync now, and Sync automatically (on) |
-| Server, Folder on server | Where your data is kept |
-| Turn on Wi-Fi for automatic syncs | Off by default |
-| Sync reading position | Off by default. Books that aren't open get the place you reached on another device |
-| Status | Server, last syncs and errors, devices seen, books in several versions |
-| Troubleshooting → Rebuild from server | Imports every device's files again; deletes nothing |
-| Troubleshooting → Reset device ID | For a device restored from another's backup |
-| Check for updates / Automatic updates | Concordance's own updates; Athenæum checks for its own |
+| Server: *name* | Where your data is kept: the server, and **Folder on server** |
+| What to sync | **Reading statistics**, **Highlights, notes and bookmarks**, **Book status, collections and history** (on), **Reading position** (off: books that aren't open get the place you reached on another device). Each applies to every sync |
+| Status: synced … | When it last synced, or what's wrong. Opens the Status page (server, last syncs and errors, devices seen, books in several versions) with **Sync now** |
+| Settings sync → Sync now / Preview changes / Log | Settings sync |
+| More → Turn on Wi-Fi for automatic syncs | Off by default |
+| More → Troubleshooting → Rebuild from server | Imports every device's files again; deletes nothing |
+| More → Troubleshooting → Reset device ID | For a device restored from another's backup |
+| Updates (*version*) → Check for updates / Automatic updates | Concordance's own updates; Athenæum checks for its own |
 
 Each sync is also a gesture under General ("Concordance: sync statistics and highlights", "Concordance: sync settings", and so on).
 
@@ -165,8 +163,8 @@ Tools → Concordance → **Status** shows how many books are known in more than
 
 | Problem | What to do |
 | --- | --- |
-| Statistics missing on a device | Concordance → Troubleshooting → Rebuild from server (adds only, never deletes) |
-| Device restored from another device's backup | Concordance → Troubleshooting → Reset device ID |
+| Statistics missing on a device | Concordance → More → Troubleshooting → Rebuild from server (adds only, never deletes) |
+| Device restored from another device's backup | Concordance → More → Troubleshooting → Reset device ID |
 | "Removed highlights waiting for you" in the menu | Choose whether to restore them here or remove them everywhere |
 | Pulled settings waiting for a restart | Restart KOReader, or discard them from the menu to keep this device's settings |
 | Moving to another server | Copy the whole folder to the new server, then choose it under Concordance → Server on each device |

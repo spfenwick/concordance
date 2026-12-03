@@ -52,7 +52,8 @@ end
 --                   address, username, name}, matched by address and
 --                   username; Dropbox as {type, name}; see
 --                   Plugin.serverChoice), root,
---                   auto_stats and auto_annotations (on unless false),
+--                   auto_stats, auto_annotations and sync_books (what to
+--                   sync: see Plugin.syncStats),
 --                   allow_wifi, time_limit, sync_position (off unless
 --                   true: write other devices' reading positions into
 --                   closed books)
@@ -117,8 +118,31 @@ end
 
 --- Automatic syncs of statistics, and of highlights and bookmarks: each on
 -- unless turned off.
-function Plugin.autoStats() return Plugin.settings().auto_stats ~= false end
-function Plugin.autoAnnotations() return Plugin.settings().auto_annotations ~= false end
+-- What to sync (Tools → Concordance → What to sync). Each is on unless
+-- false, and applies to every sync, automatic or not. The keys keep their
+-- old names (auto_stats, auto_annotations: from when they only covered
+-- automatic syncs). sync_books unset follows auto_annotations, as book
+-- data synced with highlights before it had a switch of its own.
+function Plugin.syncStats() return Plugin.settings().auto_stats ~= false end
+function Plugin.syncHighlights() return Plugin.settings().auto_annotations ~= false end
+function Plugin.syncBooks()
+    local v = Plugin.settings().sync_books
+    if v == nil then return Plugin.syncHighlights() end
+    return v == true
+end
+--- Highlights or book data: the reading data side of a sync (opts.ann).
+function Plugin.syncReading() return Plugin.syncHighlights() or Plugin.syncBooks() end
+-- Older names.
+Plugin.autoStats, Plugin.autoAnnotations = Plugin.syncStats, Plugin.syncReading
+
+--- Whether KOReader's Reading statistics plugin is off (then statistics
+-- aren't synced, whatever "What to sync" says).
+function Plugin.statsPluginOff()
+    local disabled = G_reader_settings and G_reader_settings:readSetting("plugins_disabled")
+    if type(disabled) == "table" and disabled.statistics then return true end
+    local st = G_reader_settings and G_reader_settings:readSetting("statistics")
+    return type(st) == "table" and st.is_enabled == false
+end
 
 local function randomId()
     local f = io.open("/dev/urandom", "rb")
@@ -976,11 +1000,13 @@ function Plugin.engine()
         end,
         ann = {
             store = Plugin.annStore(),
+            enabled = Plugin.syncHighlights,
             collect = function() Plugin.annSync():collect() end,
             afterSync = function(run) Plugin.annSync():afterSync(run) end,
         },
         book = {
             store = Plugin.bookStore(),
+            enabled = Plugin.syncBooks,
             collect = function()
                 Plugin.bookSync():collect()
                 local ok, err = pcall(function() Plugin.collSync():observe() end)

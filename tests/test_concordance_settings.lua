@@ -899,7 +899,7 @@ check(#restarts == 0 and #notified == 0 and flushed == 0, "nothing to report at 
 
 local menu_items = {}
 plugin:addToMainMenu(menu_items)
--- item("Folder on server") at the top; item("Statistics", "Sync now") in a submenu.
+-- item("Status:") at the top; item("Settings sync", "Sync now") in a submenu.
 local function item(...)
     local path = { ... }
     local list = menu_items.concordance.sub_item_table_func()
@@ -913,16 +913,16 @@ local function item(...)
         list = found.sub_item_table or found.sub_item_table_func()
     end
 end
-check(item("Sync Settings", "Sync now") and item("Statistics", "Sync now") and item("Highlights and books", "Sync now")
-    and item("Sync Settings", "Preview changes"), "a sync item each for settings, statistics and highlights")
-check(item("Statistics", "Sync automatically").checked_func() and item("Highlights and books", "Sync automatically").checked_func(),
-    "automatic syncs shown on")
-item("Statistics", "Sync automatically").callback()
+check(item("Settings sync", "Sync now") and item("Settings sync", "Preview changes") and item("Settings sync", "Log"),
+    "settings sync's items under Settings sync")
+check(item("What to sync", "Reading statistics").checked_func()
+    and item("What to sync", "Highlights, notes and bookmarks").checked_func(), "what to sync shown on")
+item("What to sync", "Reading statistics").callback()
 check(Settings.settings().auto_stats == false and not Settings.autoStats() and Settings.autoAnnotations(),
-    "statistics' automatic sync turned off alone")
-item("Statistics", "Sync automatically").callback()
+    "statistics turned off alone")
+item("What to sync", "Reading statistics").callback()
 check(Settings.autoStats(), "and on again")
-check(item("Folder on server: /KOReader"), "folder shown")
+check(item("Server:", "Folder on server: /KOReader"), "folder shown under the server")
 check(Settings.settingsRoot() == "/KOReader/Files", "settings in <folder>/Files")
 check(Settings.remoteRoot() == "KOReader/Reading", "statistics in <folder>/Reading")
 check(Settings.server().name == "Mine", "first server by default")
@@ -973,7 +973,7 @@ check(read(P.kodir .. "/settings/gestures.lua") == "return { p = 1 }\n", "not in
 local broadcasts = #broadcast
 plugin:onConcordanceSettings()
 check(#restarts == 2 and #broadcast == broadcasts, "sync refused while settings wait")
-check(item("Discard pulled settings"), "menu offers to discard")
+check(item("Settings sync (restart to finish)", "Discard pulled settings"), "menu offers to discard, under Settings sync")
 
 -- The next start puts them in place.
 local notified_before_start = #notified

@@ -7,9 +7,12 @@ At most one cycle runs at a time. A request while one runs is remembered,
 and exactly one more cycle runs after it (however many requests came), for
 everything they asked for.
 
-A request is for statistics, annotations or both (opts.stats, opts.ann:
-each on unless false; annotations only with deps.ann). Book data (deps.book)
-is synced whenever annotations are.
+A request is for statistics, reading data or both (opts.stats, opts.ann:
+each on unless false). Reading data is the highlights (deps.ann), book data
+(deps.book) and book identity (deps.id) streams, each synced when its deps
+are given and its enabled() (if any) says so; identity goes with the
+others. A run has run.reading for the reading data side, and run.ann,
+run.book and run.id for the streams that ran.
 
 Everything KOReader-specific is passed in (`deps`), so tests can drive it:
 
@@ -173,10 +176,15 @@ function Engine:refreshIdentity(which)
     end
     return changed, book_affected, ann_pending
 end
+-- Whether a stream's deps are given and it's on.
+local function streamOn(dep)
+    return dep ~= nil and (dep.enabled == nil or dep.enabled() == true)
+end
+
 function Engine:_wants(opts)
-    local a = self.deps.ann
+    local d = self.deps
     return opts.stats ~= false,
-        opts.ann ~= false and a ~= nil and (a.enabled == nil or a.enabled()) or false
+        opts.ann ~= false and (streamOn(d.ann) or streamOn(d.book)) or false
 end
 
 --- Asks for a sync. opts.interactive: a user asked (shown in onDone);
@@ -201,13 +209,13 @@ function Engine:request(reason, opts)
         self.log.info("Concordance: not syncing (" .. reason .. "):", why)
         if opts.interactive and self.deps.onDone then
             self.deps.onDone({ last_error = why },
-                { interactive = true, skipped = true, stats = stats, ann = ann, error = why })
+                { interactive = true, skipped = true, stats = stats, reading = ann, ann = ann, error = why })
         end
         return "skipped"
     end
     self.running = true
     local run = { reason = reason, interactive = opts.interactive, started = self.deps.now(),
-                  stats = stats, ann = ann,
+                  stats = stats, reading = ann,
                   imported_events = 0, inserted = 0, updated = 0, uploaded_events = 0,
                   segments_imported = 0, segments_bad = 0, affected = {},
                   id_scanned = 0, id_new_facts = 0,
@@ -391,7 +399,7 @@ function Engine:_export(run)
     end
     run.due_keys = {}
     if run.stats and due("last_full_list") then table.insert(run.due_keys, "last_full_list") end
-    if run.ann and due("ann_last_full_list") then table.insert(run.due_keys, "ann_last_full_list") end
+    if run.reading and due("ann_last_full_list") then table.insert(run.due_keys, "ann_last_full_list") end
     run.full_list = run.interactive or nil
     for _, key in ipairs(run.due_keys) do
         if needed(key) then run.full_list = true end
@@ -413,7 +421,7 @@ function Engine:_export(run)
     local stream_params = {}
     for _, s in ipairs(STREAMS) do
         local dep = d[s.id]
-        if run.ann and dep then
+        if run.reading and streamOn(dep) then
             run[s.id] = true
             if dep.collect then
                 local cok, cerr = pcall(dep.collect)
@@ -1144,7 +1152,7 @@ function Engine:_finishStatus(run)
     for _, s in ipairs(STREAMS) do st.last_error = st.last_error or run[s.id .. "_upload_error"] end
     if run.full_listed then
         if run.stats then st.last_full_list = run.full_listed end
-        if run.ann then st.ann_last_full_list = run.full_listed end
+        if run.reading then st.ann_last_full_list = run.full_listed end
         st.full_listed_at = run.full_listed
     elseif run.full_list_skipped and not run.full_list and not run.error then
         -- Not needed (see _export): due again in a day.
@@ -1158,7 +1166,7 @@ function Engine:_finishStatus(run)
             st.imported_events = run.imported_events
             st.uploaded_events = run.uploaded_events
         end
-        if run.ann then st.ann_last_success = st.last_success end
+        if run.reading then st.ann_last_success = st.last_success end
         for _, s in ipairs(STREAMS) do
             if run[s.id] then
                 st[s.id .. "_uploaded"] = run[s.id .. "_uploaded_records"]
@@ -1219,7 +1227,7 @@ function Engine:_finishEnd(run)
         local reason = again and table.concat(again.reasons, ",") or "continue"
         local opts = { interactive = again and again.interactive,
                        stats = run.stats or (again and again.stats) or false,
-                       ann = run.ann or (again and again.ann) or false }
+                       ann = run.reading or (again and again.ann) or false }
         if again and not (progressed and unfinished) then
             opts.stats, opts.ann = again.stats or false, again.ann or false
         end
