@@ -216,12 +216,19 @@ check(saved.allow_wifi == false and saved.time_limit == 120, "saved settings rea
 check(item("Server:", "Folder on server: /KOReader"), "default folder shown under the server")
 check(P.autoStats() and P.autoAnnotations(), "automatic syncs on by default")
 
--- The first server is Dropbox: fine for settings, not for statistics.
-check(item("Server: Box (Dropbox)"), "first server used when none chosen")
+-- None chosen: none used, not the first in Cloud storage.
+check(item("Server: not set"), "no server until one is chosen")
+check(P.server() == nil and P.statsServer() == nil, "nothing to sync to until one is chosen")
+plugin:onConcordanceStatistics()
+check(wasShown("no server chosen"), "a sync with no server chosen: told why")
+local sub = item("Server:").sub_item_table_func()
+check(#sub == 4 and sub[1].text == "Set up…" and not sub[2].checked_func() and not sub[3].checked_func(),
+    "Set up…, the Dropbox and WebDAV servers (neither ticked), then the folder")
+-- Dropbox chosen: fine for settings, not for statistics.
+sub[2].callback()
+check(item("Server: Box (Dropbox)"), "Dropbox chosen")
 plugin:onConcordanceStatistics()
 check(wasShown("need a WebDAV server"), "statistics on Dropbox: told why")
-local sub = item("Server:").sub_item_table_func()
-check(#sub == 4 and sub[1].text == "Set up…" and sub[2].checked_func() and not sub[3].checked_func(), "Set up…, the Dropbox and WebDAV servers, then the folder")
 sub[3].callback()
 do
     local kept = fileData("concordance/settings.lua").server

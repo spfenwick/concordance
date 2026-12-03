@@ -180,7 +180,7 @@ end
 local function folderStep()
     local step = { id = "concordance_folder" }
     -- No server chosen (its step skipped, none before): nothing to put a
-    -- folder on. (Not the first server Plugin.server falls back on.)
+    -- folder on.
     function step.skip(state) return state.server == nil and Plugin.settings().server == nil end
     function step.show(W, state)
         W:screen{

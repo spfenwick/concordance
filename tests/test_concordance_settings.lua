@@ -925,7 +925,9 @@ check(Settings.autoStats(), "and on again")
 check(item("Server:", "Folder on server: /KOReader"), "folder shown under the server")
 check(Settings.settingsRoot() == "/KOReader/Files", "settings in <folder>/Files")
 check(Settings.remoteRoot() == "KOReader/Reading", "statistics in <folder>/Reading")
-check(Settings.server().name == "Mine", "first server by default")
+check(Settings.server() == nil and select(2, Settings.server()):find("no server chosen"), "no server until one is chosen")
+Settings.settings().server = { name = "Mine", type = "folder" }
+check(Settings.server().name == "Mine", "the server once chosen")
 Settings.settings().server = { name = "Box", type = "dropbox" }
 check(Settings.server().name == "Box", "chosen server")
 local none, why = Settings.statsServer()

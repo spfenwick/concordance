@@ -249,8 +249,9 @@ identity in IDENTITY.md.
   are read from `cloudstorage.lua` when syncing. Statistics and annotations
   need a WebDAV server (settings sync also works with Dropbox). Nothing is
   shared with Reading statistics' own Cloud sync setting. With no server
-  chosen, the first Dropbox or WebDAV server is used; a chosen one that's
-  gone is an error, not a fallback to another (that could be a different
+  chosen nothing syncs: not the first server in Cloud storage, which may
+  not be the one meant (the setup wizard asks). A chosen one that's gone
+  is an error, not a fallback to another (that could be a different
   place).
 - **A changed server or folder resets the sync record.** The state database
   remembers the location (address without credentials, and folder). When it
