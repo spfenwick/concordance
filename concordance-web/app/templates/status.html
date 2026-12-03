@@ -3,7 +3,6 @@
 {% block content %}
 <div class="page-head">
   <h1>Status</h1>
-  <form method="post" action="/sync"><button type="submit" {% if state.running %}disabled{% endif %}>{% if state.running %}Importing…{% else %}Check for new data{% endif %}</button></form>
 </div>
 
 {% if state.last_error %}
