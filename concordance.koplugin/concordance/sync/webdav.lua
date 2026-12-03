@@ -108,35 +108,44 @@ function WebDav:request(opts)
     local url = opts.url or self:url(opts.path or "", opts.is_dir)
     local headers = opts.headers or {}
     if self.auth then headers["Authorization"] = self.auth end
-    local source, src_file
+    local src_file
+    -- The request body's source; made again if the request is sent again
+    -- (see sync/keepalive.lua).
+    local makeSource
     if opts.body then
-        local sent = false
-        source = function()
-            if sent then return nil end
-            sent = true
-            return opts.body
-        end
         headers["Content-Length"] = tostring(#opts.body)
         self.bytes_up = self.bytes_up + #opts.body
-    elseif opts.file then
-        local err
-        src_file, err = io.open(opts.file, "rb")
-        if not src_file then return nil, err end
-        local size = src_file:seek("end")
-        src_file:seek("set", 0)
-        headers["Content-Length"] = tostring(size)
-        source = function()
-            if not src_file then return nil end
-            local chunk = src_file:read(16384)
-            if chunk then
-                self.bytes_up = self.bytes_up + #chunk
-                return chunk
+        makeSource = function()
+            local sent = false
+            return function()
+                if sent then return nil end
+                sent = true
+                return opts.body
             end
-            src_file:close()
-            src_file = nil
-            return nil
+        end
+    elseif opts.file then
+        local f, err = io.open(opts.file, "rb")
+        if not f then return nil, err end
+        local size = f:seek("end")
+        f:close()
+        headers["Content-Length"] = tostring(size)
+        makeSource = function()
+            if src_file then src_file:close() end
+            src_file = io.open(opts.file, "rb")
+            return function()
+                if not src_file then return nil end
+                local chunk = src_file:read(16384)
+                if chunk then
+                    self.bytes_up = self.bytes_up + #chunk
+                    return chunk
+                end
+                src_file:close()
+                src_file = nil
+                return nil
+            end
         end
     end
+    local source = makeSource and makeSource()
     local body_parts, out_file = {}, nil
     if opts.sink_path then
         local err
@@ -156,6 +165,7 @@ function WebDav:request(opts)
     self.requests = self.requests + 1
     local ok, code, rheaders, status = self.http.request{
         url = url, method = opts.method, headers = headers, source = source, sink = sink,
+        retry_source = makeSource,
     }
     if src_file then src_file:close() end
     if out_file then out_file:close() end

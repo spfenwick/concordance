@@ -1099,6 +1099,11 @@ end
 
 -- Packs ------------------------------------------------------------------------------------
 local Pack = require("concordance/sync/pack")
+-- These cases were written around runs of 100: what they check is how runs
+-- are found, not the threshold itself.
+local PACK_MIN = Pack.MIN
+Pack.MIN = 100
+check(PACK_MIN <= 20, "a device's folder is packed once it holds 20 small segments")
 local AnnFormat = require("concordance/ann/format")
 local AnnStore = require("concordance/ann/store")
 local BookFormat = require("concordance/book/format")
@@ -1430,6 +1435,7 @@ do
         "then the next 40 (got " .. tostring(r.packed[1] and r.packed[1].first) .. "-"
         .. tostring(r.packed[1] and r.packed[1].last) .. ")")
 end
+Pack.MIN = PACK_MIN
 
 -- Folder dates: unchanged folders are skipped by ordinary syncs.
 do

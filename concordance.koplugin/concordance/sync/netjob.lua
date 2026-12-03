@@ -199,9 +199,16 @@ function NetJob.run(params, transport, report)
     report = report or function() end
     local result = { stage = "start", devices = {}, downloads = {}, segment_errors = {},
                      packed = {}, deleted = {}, left = {}, folders = {} }
+    -- The result is saved after each step that changes it, but while
+    -- downloading at most once a second: it holds every download so far,
+    -- so saving it after each of hundreds took half a minute on a Kobo. A
+    -- download not saved yet when the step is stopped is fetched again.
+    local reported_at
     local function update(stage)
         result.stage = stage
         result.bytes_up, result.bytes_down, result.requests = transport.bytes_up, transport.bytes_down, transport.requests
+        if stage == "downloading" and reported_at == os.time() then return end
+        reported_at = os.time()
         report(result)
     end
     local function failed(msg)

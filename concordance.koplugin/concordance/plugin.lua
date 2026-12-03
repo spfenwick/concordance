@@ -940,7 +940,11 @@ function Plugin.engine()
             -- Runs in the subprocess: the server is read from settings as
             -- they were when it was forked.
             local server = Plugin.statsServer()
+            -- One connection for all of the sync's requests (a first sync
+            -- makes hundreds): see sync/keepalive.lua. It needs LuaSocket's
+            -- http.open; without it, a connection per request.
             local http = require("socket.http")
+            if type(http.open) == "function" then http = require("concordance/sync/keepalive").new() end
             local sok, socketutil = pcall(require, "socketutil")
             if sok then socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT) end
             local WebDav = require("concordance/sync/webdav")

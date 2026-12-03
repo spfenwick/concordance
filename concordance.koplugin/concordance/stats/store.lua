@@ -737,7 +737,8 @@ local function mergeSegment(stats, state, path, opts)
     opts = opts or {}
     local summary = { events = 0, inserted = 0, updated = 0, books_new = 0, books_updated = 0, affected = {} }
     local now_foreign = {}
-    local groups = opts.join and loadGroups(stats, state) or {}
+    -- The identity groups: the batch's (see importSegments), or read now.
+    local groups = opts.groups or (opts.join and loadGroups(stats, state)) or {}
 
     local q_ids = stats:prepare("SELECT id, title, authors, series, language, pages, last_open FROM book WHERE md5 = ? ORDER BY last_open DESC, id ASC;")
     local q_foreign = state:prepare("SELECT md5, last_open FROM foreign_books WHERE id_book = ?;")
@@ -886,9 +887,7 @@ local function mergeSegment(stats, state, path, opts)
     end
     set_foreign:close()
     if not header then return nil, err end
-    if opts.join then
-        summary.joined = Store.joinVersionsIn(stats, state, summary.affected, opts.keep_md5)
-    end
+    -- Joining versions is the caller's, once per batch (importSegments).
     Store.consolidate(stats, summary.affected)
     Store.recomputeTotals(stats, summary.affected)
     return summary
@@ -957,7 +956,12 @@ function Store:importSegments(nextItem, now)
         local clean_row = q_clean:step()
         q_clean:close()
         local was_clean = clean_row and clean_row[1] == fingerprint(stats)
-        local merge_opts = { join = self.join_versions, keep_md5 = self.join_versions and self:_openMd5() or nil }
+        local join = self.join_versions
+        local merge_opts = { join = join, keep_md5 = join and self:_openMd5() or nil }
+        -- The identity groups, read once for the batch: they only change
+        -- with a segment that adds a book row or changes one's title.
+        merge_opts.groups = join and loadGroups(stats, state) or nil
+        local changed, last_ok = {}, nil -- book rows changed in the batch; its last imported result
         local imported = 0
         local item = nextItem()
         while item do
@@ -970,6 +974,11 @@ function Store:importSegments(nextItem, now)
                 state:exec("RELEASE segment;")
                 imported = imported + 1
                 results[#results + 1] = { item = item, summary = s }
+                last_ok = s
+                for id in pairs(s.affected) do changed[id] = true end
+                if join and (s.books_new > 0 or s.books_updated > 0) then
+                    merge_opts.groups = loadGroups(stats, state)
+                end
             else
                 for _, conn in ipairs({ stats, state }) do
                     conn:exec("ROLLBACK TO segment;")
@@ -978,6 +987,18 @@ function Store:importSegments(nextItem, now)
                 results[#results + 1] = { item = item, err = e, kind = "format" }
             end
             item = nextItem()
+        end
+        -- Versions of a book joined once for the batch, and only if it
+        -- changed something (reading every group is slow on an e-reader:
+        -- a quarter of a second, per segment, as it was).
+        if join and next(changed) then
+            local joined = {}
+            Store.joinVersionsIn(stats, state, joined, merge_opts.keep_md5)
+            if next(joined) then
+                Store.consolidate(stats, joined)
+                Store.recomputeTotals(stats, joined)
+                for id in pairs(joined) do last_ok.affected[id] = true end
+            end
         end
         if was_clean and imported > 0 then
             state:prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('clean_fingerprint', ?);")
