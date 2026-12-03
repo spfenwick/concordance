@@ -1437,6 +1437,140 @@ do
 end
 Pack.MIN = PACK_MIN
 
+-- A full listing skips segments a listed pack holds, by the markers beside
+-- packs, and packs holding only what was imported.
+do
+    local tmp = TMP .. "/covered"
+    S.mkdirp(tmp)
+    local meta = tmp .. "/meta.json"
+    S.writeFile(meta, Codec.encode{ deviceId = "dev2", deviceName = "", schema = Codec.VERSION, createdAt = 1 })
+    local function file(i) return "x" .. i end -- contents don't matter: nothing is imported here
+    local function seg(i) return "devices/dev1/" .. Codec.segmentName(i) end
+    local function marker(n, first, last) return "devices/dev1/" .. NetJob.markerName(Codec.segmentName(n), first, last) end
+    -- 1 to 25, the pack of them (26) with its marker, and 27 after it.
+    local function server(with_marker)
+        local t = memTransport()
+        t.files["devices"] = true
+        t.files["devices/dev1"] = true
+        for i = 1, 27 do t.files[seg(i)] = file(i) end
+        if with_marker ~= false then t.files[marker(26, 1, 25)] = "" end
+        return t
+    end
+    local function names(r)
+        local got = {}
+        for _, d in ipairs(r.downloads) do got[#got + 1] = d.name end
+        table.sort(got)
+        return got
+    end
+    local function firstSync(t, extra)
+        local params = { device_id = "dev2", meta_path = meta, seen = {}, tmp_dir = tmp, full_list = true }
+        for k, v in pairs(extra or {}) do params[k] = v end
+        return NetJob.run(params, t)
+    end
+    local function seenAll(from, to, also)
+        local s = also or {}
+        for i = from, to do s[Codec.segmentName(i)] = { size = #file(i) } end
+        return { dev1 = s }
+    end
+
+    check(NetJob.markerName("seg-000026.jsonl.zst", 1, 25) == "seg-000026.jsonl.zst.holds-1-25", "a marker's name")
+    check(not Codec.segmentSeq(NetJob.markerName("seg-000026.jsonl.zst", 1, 25)), "which isn't a segment's")
+
+    local r = firstSync(server())
+    local got = names(r)
+    check(#got == 2 and got[1] == Codec.segmentName(26) and got[2] == Codec.segmentName(27),
+        "the pack and what came after it, not the 25 it holds: " .. table.concat(got, ", "))
+    local pack_dl
+    for _, d in ipairs(r.downloads) do if d.name == Codec.segmentName(26) then pack_dl = d end end
+    check(pack_dl and pack_dl.covers and #pack_dl.covers == 25 and pack_dl.covers[1].name == Codec.segmentName(1),
+        "the pack's download lists the segments it holds, to count them seen once it's imported")
+    check(not r.covered_seen, "nothing counted seen before the pack is imported")
+
+    -- No marker (packed by an older version): everything, as before.
+    check(#names(firstSync(server(false))) == 27, "no marker: all 27 downloaded")
+    -- Markers that make no sense are left out.
+    local t = server(false)
+    t.files[marker(20, 1, 25)] = ""
+    t.files[marker(26, 0, 3)] = ""
+    t.files[marker(26, 9, 2)] = ""
+    t.files["devices/dev1/seg-26.holds-1-25"] = ""
+    t.files["devices/dev1/" .. Codec.segmentName(26) .. ".holds-x-25"] = ""
+    check(#names(firstSync(t)) == 27, "nonsense markers: all 27 downloaded")
+    -- The pack isn't there: the segments are.
+    t = server()
+    t.files[seg(26)] = nil
+    check(#names(firstSync(t)) == 26, "the pack missing: its segments downloaded")
+    -- The pack is known bad: the segments are.
+    r = firstSync(server(), { bad = { dev1 = { [Codec.segmentName(26)] = { size = #file(26) } } } })
+    check(#names(r) == 26, "the pack known bad: its segments downloaded (" .. #names(r) .. ")")
+    -- The pack was imported before: the segments are seen now, nothing downloaded for them.
+    r = firstSync(server(), { seen = { dev1 = { [Codec.segmentName(26)] = { size = #file(26) } } } })
+    got = names(r)
+    check(#got == 1 and got[1] == Codec.segmentName(27) and r.covered_seen and #r.covered_seen == 25,
+        "the pack imported before: its segments counted seen, not downloaded")
+    -- The pack went into a later pack (and is gone): that one holds them.
+    t = server()
+    t.files[seg(26)] = nil
+    for i = 28, 29 do t.files[seg(i)] = file(i) end
+    t.files[seg(30)] = file(30)
+    t.files[marker(30, 26, 29)] = ""
+    got = names(firstSync(t))
+    check(#got == 1 and got[1] == Codec.segmentName(30), "a pack in a later pack: the later one holds both: " .. table.concat(got, ", "))
+    -- Every segment the pack holds imported already: not the pack either.
+    r = firstSync(server(), { seen = seenAll(1, 25) })
+    got = names(r)
+    check(#got == 1 and got[1] == Codec.segmentName(27) and r.covered_seen and #r.covered_seen == 1
+        and r.covered_seen[1].name == Codec.segmentName(26), "a pack holding nothing new: counted seen, not downloaded")
+    -- All but one: the pack, for that one.
+    local partly = seenAll(1, 25)
+    partly.dev1[Codec.segmentName(7)] = nil
+    r = firstSync(server(), { seen = partly })
+    got = names(r)
+    check(#got == 2 and got[1] == Codec.segmentName(26) and not r.covered_seen, "one segment not imported: the pack, instead of it")
+    -- A gap in the range (a segment lost before packing): the pack is downloaded.
+    t = server()
+    t.files[seg(7)] = nil
+    partly = seenAll(1, 25)
+    partly.dev1[Codec.segmentName(7)] = nil
+    check(#names(firstSync(t, { seen = partly })) == 2, "a gap in what the pack holds: the pack downloaded")
+    -- The download budget runs out before the pack: the held segments
+    -- aren't downloaded, and not counted seen either (the next sync gets the pack).
+    r = firstSync(server(), { max_download_bytes = 0 })
+    check(#r.downloads == 0 and r.remote_more and not r.covered_seen, "budget spent: nothing skipped is counted seen")
+    S.rmrf(tmp)
+end
+
+-- The packing device puts a marker beside a pack, one beside a pack made
+-- before markers were, and deletes it once none of the segments are left.
+do
+    local tmp = TMP .. "/markers"
+    S.mkdirp(tmp)
+    local t = memTransport()
+    t.files["devices"] = true
+    t.files["devices/dev1"] = true
+    for i = 1, 26 do t.files["devices/dev1/" .. Codec.segmentName(i)] = "x" .. i end
+    local function run(pack)
+        local result = { packed = {}, deleted = {}, left = {}, segment_errors = {} }
+        local listing = t:list("devices/dev1")
+        NetJob.pack({ device_id = "dev1", tmp_dir = tmp, pack = pack }, t, result,
+            { { id = "stats", def = NetJob.STREAMS.stats } }, listing, function() end, function() return 26 end)
+        return result
+    end
+    local m = "devices/dev1/" .. NetJob.markerName(Codec.segmentName(26), 1, 25)
+    local open = { { stream = "stats", name = Codec.segmentName(26), first = 1, last = 25 } }
+    local r = run({ after = { stats = 25 }, open = open })
+    check(t.files[m] == "" and #r.segment_errors == 0, "a marker put beside an open pack that had none")
+    check(not io.open(tmp .. "/marker.empty"), "the empty file made for it is gone")
+    r = run({ after = { stats = 25 }, open = open })
+    local puts = 0
+    for _, l in ipairs(t.log) do if l == "put " .. m then puts = puts + 1 end end
+    check(puts == 1, "and not put again when it's there")
+    r = run({ after = { stats = 25 }, open = open,
+        delete = { { stream = "stats", name = Codec.segmentName(26), first = 1, last = 25, holders = { Codec.segmentName(26) } } } })
+    check(r.left[Codec.segmentName(26)] == 0 and t.files[m] == nil, "deleted with the segments it names")
+    S.rmrf(tmp)
+end
+
 -- Folder dates: unchanged folders are skipped by ordinary syncs.
 do
     check(NetJob.parseHttpDate("Thu, 05 Nov 2026 21:31:52 GMT") == 1793914312
