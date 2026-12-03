@@ -738,6 +738,24 @@ sync({ A })
 sync({ E })
 check(E:dump() == A:dump() and not E.last_run.full_listed, "an ordinary sync on E gets A's new readings past the gap")
 
+-- A device whose import steps always overrun their budget: every segment
+-- of more than a few dozen events is merged in parts, one per step, and
+-- it ends up the same as the others.
+do
+    local G = newSim("G")
+    local t = 0
+    G.engine.deps.clock = function() t = t + 1000; return t end
+    local parts = 0
+    sync({ G })
+    parts = parts + (G.last_run.import_parts or 0)
+    sync({ G })
+    parts = parts + (G.last_run.import_parts or 0)
+    check(parts > 0, "segments merged in parts: " .. parts .. " parts")
+    check(G:dump() == A:dump(), "a device importing in parts has everything")
+    local ok, why = G:totalsMatch()
+    check(ok, "and its totals are right: " .. tostring(why))
+end
+
 -- rclone keeps a folder's first date: devices notice and check every folder.
 check(A.engine.status.folder_dates == "unreliable", "rclone's folder dates found unreliable: "
     .. tostring(A.engine.status.folder_dates))

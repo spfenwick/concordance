@@ -14,6 +14,7 @@ doesn't depend on order).
 --]]
 
 local Codec = require("concordance/core/codec")
+local Segment = require("concordance/core/segment")
 local Schema = require("concordance/core/schema")
 local SqlStore = require("concordance/core/sqlstore")
 
@@ -733,9 +734,17 @@ end
 
 -- Merges one parsed segment into the open stats and state connections,
 -- inside transactions the caller opened. Returns the summary, or raises.
+-- opts.cursor (a table kept between calls) and opts.stop() (asked as it
+-- goes): merging in parts, so one big segment doesn't hold the screen
+-- (see importSegments). Returns the summary, and "partial" when it stopped
+-- before the end: the next call with that cursor carries on, and the last
+-- one's summary covers the whole segment.
 local function mergeSegment(stats, state, path, opts)
     opts = opts or {}
-    local summary = { events = 0, inserted = 0, updated = 0, books_new = 0, books_updated = 0, affected = {} }
+    local cursor = opts.cursor
+    local summary = cursor and cursor.summary
+        or { events = 0, inserted = 0, updated = 0, books_new = 0, books_updated = 0, affected = {} }
+    if cursor then cursor.summary = summary end
     local now_foreign = {}
     -- The identity groups: the batch's (see importSegments), or read now.
     local groups = opts.groups or (opts.join and loadGroups(stats, state)) or {}
@@ -777,8 +786,15 @@ local function mergeSegment(stats, state, path, opts)
         return f[1] == md5 and num(f[2]) == row.last_open
     end
 
+    local replaying = false
     local function onBook(rec)
         local md5 = rec.md5
+        -- Kept, to find the book rows again when carrying on (they may
+        -- have changed in between: versions joined, a row added).
+        if cursor and not replaying then
+            cursor.books = cursor.books or {}
+            table.insert(cursor.books, rec)
+        end
         local rows = localRows(md5)
         -- A version of a book with no row of its own that KOReader uses:
         -- its readings go to the book's row (another version's).
@@ -808,7 +824,7 @@ local function mergeSegment(stats, state, path, opts)
             local id = num(stats:rowexec("SELECT last_insert_rowid();"))
             books[md5] = { target = id, ids = { id } }
             now_foreign[id] = { md5 = md5, last_open = rec.last_open }
-            summary.books_new = summary.books_new + 1
+            if not replaying then summary.books_new = summary.books_new + 1 end
             summary.affected[id] = true
             return
         end
@@ -827,7 +843,7 @@ local function mergeSegment(stats, state, path, opts)
                 upd_full:reset():bind(title, authors, rec.series or "N/A", rec.language or "N/A",
                     rec.pages, rec.last_open, target.id):step()
                 now_foreign[target.id] = { md5 = md5, last_open = rec.last_open }
-                summary.books_updated = summary.books_updated + 1
+                if not replaying then summary.books_updated = summary.books_updated + 1 end
             end
         elseif in_last > t_last then
             -- KOReader finds this row by its own title and authors: keep
@@ -839,7 +855,7 @@ local function mergeSegment(stats, state, path, opts)
             else
                 upd_last:reset():bind(rec.last_open, target.id):step()
             end
-            summary.books_updated = summary.books_updated + 1
+            if not replaying then summary.books_updated = summary.books_updated + 1 end
         end
     end
 
@@ -875,17 +891,50 @@ local function mergeSegment(stats, state, path, opts)
         end
     end
 
-    local header, err = Codec.readSegment(path, { book = onBook, event = onEvent })
+    -- Carrying on: the book rows found before, if they're all still
+    -- there (and versions weren't joined since: see importSegments);
+    -- otherwise found again from the book records read before.
+    if cursor and cursor.map then
+        local ids, n = {}, 0
+        for _, b in pairs(cursor.map) do
+            for _, id in ipairs(b.ids) do
+                if not ids[id] then ids[id] = true; n = n + 1 end
+            end
+        end
+        local list = {}
+        for id in pairs(ids) do list[#list + 1] = tostring(math.floor(id)) end
+        local found = n == 0 and 0
+            or num(stats:rowexec("SELECT count(*) FROM book WHERE id IN (" .. table.concat(list, ",") .. ");"))
+        if found == n then books = cursor.map else cursor.map = nil end
+    end
+    if cursor and cursor.books and not cursor.map then
+        replaying = true
+        for _, rec in ipairs(cursor.books) do onBook(rec) end
+        replaying = false
+    end
+    if cursor then cursor.map = books end
+    -- Stopping when asked, but not before some progress.
+    local stop, done = nil, 0
+    if cursor and opts.stop then
+        stop = function()
+            done = done + 1
+            return done >= 64 and done % 16 == 0 and opts.stop()
+        end
+    end
+    local header, err = Codec.readSegment(path, { book = onBook, event = onEvent, cursor = cursor, stop = stop })
+    local stopped = not header and err == Segment.STOPPED
     for _, s in ipairs({ q_ids, q_foreign, q_exists, ins_book, upd_full, upd_meta, upd_last,
                          q_event, ins_event, upd_event, up_exported }) do
         s:close()
     end
-    if header then
+    if header or stopped then
         for id, f in pairs(now_foreign) do
             set_foreign:reset():bind(id, f.md5, f.last_open):step()
         end
     end
     set_foreign:close()
+    -- Consolidating and totals once, at the end: they take a while.
+    if stopped then return summary, "partial" end
     if not header then return nil, err end
     -- Joining versions is the caller's, once per batch (importSegments).
     Store.consolidate(stats, summary.affected)
@@ -934,13 +983,23 @@ end
 -- far longer than merging a small segment: in a batch it's done once
 -- before and once after, not for every segment.
 --
--- nextItem() gives the segments, { path, device, name, size, etag }, and
--- nil when there are no more for this batch. Returns a list with each
--- item's result, in order: { item, summary } or { item, err, kind = "format" }
--- (the file is bad, and left unseen). Or nil, an error and "db" (database
--- trouble): then nothing of the batch is in, and the error is the first
--- item's (others may not have been asked for).
-function Store:importSegments(nextItem, now)
+-- nextItem() gives the segments, { path, device, name, size, etag,
+-- cursor }, and nil when there are no more for this batch. Returns a list
+-- with each item's result, in order: { item, summary } or { item, err,
+-- kind = "format" } (the file is bad, and left unseen). Or nil, an error
+-- and "db" (database trouble): then nothing of the batch is in, and the
+-- error is the first item's (others may not have been asked for).
+--
+-- With opts.stop() and an item's cursor (a table the caller keeps), a
+-- big segment is merged in parts: when stop() says so, what's merged so
+-- far is committed, the batch ends, and the last result is { item,
+-- partial = true }. The same item given again, with its cursor, carries
+-- on; it's seen once its last part is in. Merging is idempotent, so an
+-- import stopped between parts and done again later gives the same
+-- result; but a segment found bad in a later part keeps its earlier
+-- parts (each record in them was valid).
+function Store:importSegments(nextItem, now, opts)
+    opts = opts or {}
     local stats, err = self:openStats()
     if not stats then return nil, err, "db" end
     local state = self:openState()
@@ -952,23 +1011,61 @@ function Store:importSegments(nextItem, now)
         -- (imported events go into `exported`), so carry the fingerprint
         -- forward. Nothing else can write while we hold the write lock.
         -- (Statements that returned a row must be closed before COMMIT.)
-        local q_clean = state:prepare("SELECT value FROM meta WHERE key = 'clean_fingerprint';")
-        local clean_row = q_clean:step()
-        q_clean:close()
-        local was_clean = clean_row and clean_row[1] == fingerprint(stats)
+        -- opts.drop_clean: a big import, in many batches, where reading all
+        -- of page_stat_data twice a batch would cost more than the next
+        -- export's full look (in the background): the mark goes instead.
+        local was_clean = false
+        if opts.drop_clean then
+            state:exec("DELETE FROM meta WHERE key = 'clean_fingerprint';")
+        else
+            local q_clean = state:prepare("SELECT value FROM meta WHERE key = 'clean_fingerprint';")
+            local clean_row = q_clean:step()
+            q_clean:close()
+            was_clean = clean_row and clean_row[1] == fingerprint(stats)
+        end
         local join = self.join_versions
         local merge_opts = { join = join, keep_md5 = join and self:_openMd5() or nil }
         -- The identity groups, read once for the batch: they only change
-        -- with a segment that adds a book row or changes one's title.
-        merge_opts.groups = join and loadGroups(stats, state) or nil
+        -- with a segment that adds a book row or changes one's title. With
+        -- opts.cache (kept by the caller between batches), read again only
+        -- when the book rows or the identity tables changed since.
+        local cache = opts.cache
+        local function groupsNow()
+            local sig
+            if cache then
+                local n, maxid = stats:rowexec("SELECT count(*), max(id) FROM book;")
+                local g = hasTable(state, "id_groups") and state:rowexec("SELECT count(*) FROM id_groups;") or 0
+                local f = hasTable(state, "id_facts") and state:rowexec("SELECT count(*) FROM id_facts;") or 0
+                sig = table.concat({ tostring(num(n)), tostring(num(maxid)), tostring(num(g)), tostring(num(f)) }, "/")
+                if cache.groups_sig == sig and cache.groups then return cache.groups end
+            end
+            local groups = loadGroups(stats, state)
+            if cache then cache.groups, cache.groups_sig = groups, sig end
+            return groups
+        end
+        merge_opts.groups = join and groupsNow() or nil
         local changed, last_ok = {}, nil -- book rows changed in the batch; its last imported result
+        local partial -- the summary so far of a segment stopped partway
         local imported = 0
         local item = nextItem()
         while item do
             stats:exec("SAVEPOINT segment;")
             state:exec("SAVEPOINT segment;")
+            merge_opts.cursor, merge_opts.stop = item.cursor, item.cursor and opts.stop or nil
             local s, e = mergeSegment(stats, state, item.path, merge_opts)
-            if s then
+            if s and e == "partial" then
+                stats:exec("RELEASE segment;")
+                state:exec("RELEASE segment;")
+                imported = imported + 1
+                results[#results + 1] = { item = item, partial = true }
+                partial = s
+                for id in pairs(s.affected) do changed[id] = true end
+                -- Book rows added or changed in this part: the groups may differ.
+                local books_changed = s.books_new + s.books_updated
+                if cache and books_changed > (item.cursor.books_changed or 0) then cache.groups = nil end
+                item.cursor.books_changed = books_changed
+                break
+            elseif s then
                 state:prepare(INSERT_SEEN):bind(item.device, item.name, item.size, item.etag, now, s.events):step()
                 stats:exec("RELEASE segment;")
                 state:exec("RELEASE segment;")
@@ -978,6 +1075,7 @@ function Store:importSegments(nextItem, now)
                 for id in pairs(s.affected) do changed[id] = true end
                 if join and (s.books_new > 0 or s.books_updated > 0) then
                     merge_opts.groups = loadGroups(stats, state)
+                    if cache then cache.groups = nil end
                 end
             else
                 for _, conn in ipairs({ stats, state }) do
@@ -997,7 +1095,13 @@ function Store:importSegments(nextItem, now)
             if next(joined) then
                 Store.consolidate(stats, joined)
                 Store.recomputeTotals(stats, joined)
-                for id in pairs(joined) do last_ok.affected[id] = true end
+                -- Reported with the last segment imported, or the one
+                -- still being imported when it's done.
+                local into = last_ok or partial
+                for id in pairs(joined) do into.affected[id] = true end
+                -- Rows joined: the one still being imported finds its
+                -- book rows again when it carries on.
+                if partial and merge_opts.cursor then merge_opts.cursor.map = nil end
             end
         end
         if was_clean and imported > 0 then

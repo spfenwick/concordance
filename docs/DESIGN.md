@@ -214,7 +214,24 @@ identity in IDENTITY.md.
   exported). The import carries the fingerprint (above) forward, which
   reads the whole table before and after: per segment, that was most of the
   time on an e-reader (about 350 ms a segment, 20 s for 56 small ones), so
-  it's once per batch. Steps are scheduled 50 ms apart, not with
+  it's once per batch.
+- **Big segments in parts:** the budget is only looked at between
+  segments, and a first sync's segment holds 20,000 events: 3 to 5 s each
+  on a Kobo, with the screen frozen. So a statistics segment is merged in
+  parts: when the budget runs out partway, what's merged so far is
+  committed, and the next step carries on from that place in the file
+  (`Segment.read`'s cursor), its book rows kept (found again from its book
+  records if versions were joined or a row went in between). Consolidating
+  and totals wait for the last part; the segment is seen only then.
+  Merging is idempotent, so a sync stopped between parts just does it again
+  next time. Two per-batch costs grew with the number of batches: the
+  fingerprint (a sync with more than 20 statistics segments, or one in
+  parts, drops the clean mark instead, so the next export makes one full
+  look in the background), and reading the version groups (kept between
+  batches, read again when the book rows or identity tables change). On a
+  Kobo (245 segments, 121,496 events): steps of about 170 ms instead of
+  320–450, the longest 0.65–1.3 s instead of 3–5 s, about as long in all.
+- **Steps** are scheduled 50 ms apart, not with
   `nextTick`: UIManager runs every task due, including ones scheduled with
   no delay from inside them, before it reads input, so a chain of
   `nextTick` steps holds the screen till the end. The finish is in steps

@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Concordance{% endblock %} · Concordance</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v={{ VERSION }}">
 <script>
   try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 </script>
-<script src="/static/app.js" defer></script>
+<script src="/static/app.js?v={{ VERSION }}" defer></script>
 </head>
 <body>
 <header class="top">

@@ -448,6 +448,113 @@ do -- importSegments: several segments in one transaction, a bad one among them 
     check(C:dump() == before and next(C.store:seenSegments()) == nil, "and nothing of it is in")
 end
 
+do -- importSegments in parts: a big segment merged over several calls, as if whole
+    local A = device("BigA")
+    local BOOK3 = { title = "Book Three", authors = "C", md5 = "cccccccccccccccccccccccccccccccc", pages = 900 }
+    local s1, s2 = {}, {}
+    for i = 1, 400 do s1[i] = { i, 10000 + i * 60, 30 } end
+    for i = 1, 300 do s2[i] = { i, 90000 + i * 60, 20 } end
+    A:read(BOOK1, s1)
+    A:read(BOOK3, s2)
+    local big = export(A)
+    local function parts(d, path, name, between)
+        local cursor, n, final = {}, 0, nil
+        while true do
+            local given = false
+            local results = assert(d.store:importSegments(function()
+                if given then return nil end
+                given = true
+                return { path = path, device = "BigA", name = name, cursor = cursor }
+            end, 1, { stop = function() return true end }))
+            n = n + 1
+            final = results[#results]
+            if not final.partial then break end
+            if between then between(n) end
+            if n == 1 then
+                check(not (d.store:seenSegments().BigA or {})[name], "not seen while partly in")
+            end
+        end
+        return n, final
+    end
+    local X, Y = device("BigWhole"), device("BigParts")
+    assert(X.store:importSegment(big, "BigA", "big", nil, nil, 1))
+    local n, final = parts(Y, big, "big")
+    check(n >= 5, "merged in parts: " .. n)
+    check(final.summary and final.summary.events == 700 and final.summary.inserted == 700,
+        "the last part's summary covers the whole segment: " .. tostring(final.summary and final.summary.events))
+    check(Y:dump() == X:dump(), "the same as merged whole")
+    check((Y.store:seenSegments().BigA or {}).big, "seen once its last part is in")
+    local ok, why = Y:totalsMatch()
+    check(ok, "totals right after the last part: " .. tostring(why))
+
+    -- Reading on this device between parts: both kept.
+    local Z, W = device("BigLocal"), device("BigLocalWhole")
+    n = parts(Z, big, "big", function(k) if k == 2 then Z:read(BOOK1, { { 7, 500000, 45 } }) end end)
+    assert(W.store:importSegment(big, "BigA", "big", nil, nil, 1))
+    W:read(BOOK1, { { 7, 500000, 45 } })
+    check(Z:dump() == W:dump(), "a reading here between parts is kept, with all of the segment")
+    ok, why = Z:totalsMatch()
+    check(ok, "and the totals count both: " .. tostring(why))
+
+    -- A book's row deleted between parts (its statistics reset here): the
+    -- rest of its readings go to a row of its own, none left without one.
+    local R = device("BigReset")
+    parts(R, big, "big", function(k)
+        if k == 3 then
+            local c = R:open()
+            c:exec("DELETE FROM page_stat_data WHERE id_book IN (SELECT id FROM book WHERE md5 = '" .. BOOK1.md5 .. "');")
+            c:exec("DELETE FROM book WHERE md5 = '" .. BOOK1.md5 .. "';")
+            c:close()
+        end
+    end)
+    check(R:count("SELECT count(*) FROM page_stat_data WHERE id_book NOT IN (SELECT id FROM book)") == 0
+        and R:count("SELECT count(*) FROM book WHERE md5 = '" .. BOOK1.md5 .. "'") == 1,
+        "a row deleted between parts: the rest go to a new row, none lost")
+
+    -- Bad at the end (the trailer's count wrong): the parts before stay,
+    -- it's reported bad and isn't seen.
+    local lines = {}
+    for l in io.lines(big) do lines[#lines + 1] = l end
+    lines[#lines] = lines[#lines]:gsub('"events":%d+', '"events":1')
+    local badbig = segment(lines)
+    local V = device("BigBad")
+    local _, last = parts(V, badbig, "badbig")
+    check(last.kind == "format" and not (V.store:seenSegments().BigA or {}).badbig, "bad at the end: reported bad, not seen")
+    check(V:count("SELECT count(*) FROM page_stat_data") > 0, "what came before in it stays in")
+
+    -- A big import gives up the "all exported" mark: the next export
+    -- looks at everything, and finds nothing of its own to send.
+    local Q = device("BigClean")
+    Q:read(BOOK2, { { 1, 7000, 20 } })
+    local qpath = TMP .. "/bigclean.jsonl"
+    local qres = Q.store:export{ device_id = "Q", out_path = qpath, now = 1, max_events = 100 }
+    Q.store:markExported(qpath, "Q", "seg-1", qres.size, nil, 1)
+    Q.store:markClean(qres.fp)
+    local cache = {}
+    local given = false
+    assert(Q.store:importSegments(function()
+        if given then return nil end
+        given = true
+        return { path = big, device = "BigA", name = "big" }
+    end, 1, { drop_clean = true, cache = cache }))
+    check(Q.store:_getMeta("clean_fingerprint") == nil, "a big import drops the mark")
+    local _, _, qwhy = Q.store:export{ device_id = "Q", out_path = qpath, now = 1, max_events = 100 }
+    check(qwhy == "nothing new", "the next export looks, and finds nothing to send: " .. tostring(qwhy))
+
+    -- Several small segments then a big one in one batch: the small ones
+    -- done, the big one partly, in one call.
+    local U = device("BigBatch")
+    local B2 = device("Small")
+    B2:read(BOOK2, { { 1, 5000, 20 } })
+    local small = export(B2)
+    local items = { { path = small, device = "Small", name = "small" },
+                    { path = big, device = "BigA", name = "big", cursor = {} } }
+    local i = 0
+    local results = assert(U.store:importSegments(function() i = i + 1; return items[i] end, 1,
+        { stop = function() return true end }))
+    check(#results == 2 and results[1].summary and results[2].partial, "a small one done and a big one begun in a batch")
+end
+
 do -- pruneBad forgets bad segments from an older reader, and ones since imported
     local B = device("B")
     B.store:recordBad("X", "id-1.jsonl.zst", 10, "e", "unsupported format version 2", 301000) -- older reader
