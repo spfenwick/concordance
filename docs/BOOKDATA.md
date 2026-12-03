@@ -340,7 +340,8 @@ another device, as intended). Nothing reads it to set the place.
 ## Reading position
 
 Added in 0.4.5 (book data format minor 4), behind a setting, **Sync reading
-position** (`sync_position` in the shared settings, off by default). With it
+position** (`sync_position` in the shared settings: on unless false; it
+was off by default when it was added). With it
 on, a book that isn't open gets the place reached on another device, so it
 opens there, also offline or without a progress sync server.
 

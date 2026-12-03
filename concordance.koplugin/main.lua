@@ -969,11 +969,14 @@ Turn off KOReader's "Export annotations on book closing" (in the reader's Bookma
         },
         {
             text = _("Reading position"),
-            help_text = _([[A book that isn't open gets the place you reached on another device, so it opens there even offline. Off by default. KOReader's Progress sync still keeps your place while you read, and decides where a book goes once it's open: if its server has a different place, it moves there (or asks) as it does today.
+            help_text = _([[A book that isn't open gets the place you reached on another device, so it opens there even offline. On by default. KOReader's Progress sync still keeps your place while you read, and decides where a book goes once it's open: if its server has a different place, it moves there (or asks) as it does today.
 Only for books with a status, and between versions with the same text. Needs Book status, collections and history.]]),
             enabled_func = Plugin.syncBooks,
-            checked_func = function() return s.sync_position == true end,
-            callback = function() set("sync_position", s.sync_position ~= true or nil) end,
+            checked_func = Plugin.syncPosition,
+            callback = function()
+                -- On unless false: nothing saved for on.
+                if Plugin.syncPosition() then set("sync_position", false) else set("sync_position", nil) end
+            end,
         },
     }
 end
@@ -984,10 +987,10 @@ function Concordance:whatToSyncText()
     if Plugin.syncStats() then table.insert(on, _("statistics")) end
     if Plugin.syncHighlights() then table.insert(on, _("highlights")) end
     if Plugin.syncBooks() then table.insert(on, _("books")) end
-    if Plugin.settings().sync_position == true and Plugin.syncBooks() then table.insert(on, _("position")) end
+    if Plugin.syncPosition() and Plugin.syncBooks() then table.insert(on, _("position")) end
     if #on == 0 then return _("What to sync: nothing") end
     if #on >= 3 and Plugin.syncStats() and Plugin.syncHighlights() and Plugin.syncBooks() then
-        return Plugin.settings().sync_position == true and _("What to sync: all") or _("What to sync: all but position")
+        return Plugin.syncPosition() and _("What to sync: all") or _("What to sync: all but position")
     end
     return T(_("What to sync: %1"), table.concat(on, ", "))
 end

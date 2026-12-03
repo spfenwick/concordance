@@ -68,7 +68,7 @@ Tools → Concordance, in both the file browser and the reader:
   and bookmarks**, **Book status, collections and history** (status,
   rating, review, metadata, the handmade table of contents, hidden flows,
   collections and favorites, the reading history), each on unless you turn
-  it off, and **Reading position** (off by default: writes other devices'
+  it off, and **Reading position** (on by default: writes other devices'
   reading positions into closed books, BOOKDATA.md, Reading position; needs
   book status). Each applies to every sync, automatic or asked for. The row
   says what's on. When KOReader's Reading statistics plugin is off, its item
