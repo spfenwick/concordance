@@ -654,6 +654,7 @@ check(#aplan == 1 and aplan[1].op == "add" and aplan[1].item.note == "from B's f
 -- Packing needs only a few segments here, and deleting waits for nothing,
 -- so it all happens in this test.
 local Pack = require("concordance/sync/pack")
+local NetJob = require("concordance/sync/netjob")
 Pack.MIN = 3
 for _, d in ipairs(devices) do d.engine.deps.pack_grace = 0 end
 local function fullListingNext(list)
@@ -677,8 +678,19 @@ check(a_pack and A.last_run.packed >= 1 and onServer(A.id, a_pack), "A packed it
 check(a_info and Codec.segmentSeq(a_pack) > a_info.last and onServer(A.id, Codec.segmentName(a_info.last)),
     "the pack is A's next segment; the packed segments are still there")
 
--- Everyone gets the pack as A's next segment, and a new device too.
+local function marker() return a_info and NetJob.markerName(a_pack, a_info.first, a_info.last) end
+check(a_info and onServer(A.id, marker()), "a marker beside the pack says what it holds: " .. tostring(marker()))
+-- A device joining now (the packed segments still there) skips them: it
+-- downloads the pack instead, and counts them as seen.
+local held = a_info and (a_info.last - a_info.first + 1) or 0
 local D = newSim("D")
+sync({ D })
+check(held > 0 and (D.last_run.covered or 0) >= held,
+    "a new device skips the " .. held .. " segments A's pack holds (skipped " .. tostring(D.last_run.covered) .. ")")
+local d_seen = D.engine.deps.store:seenSegments()[A.id] or {}
+check(a_info and d_seen[Codec.segmentName(a_info.first)] and d_seen[Codec.segmentName(a_info.last)] and d_seen[a_pack],
+    "and counts them as seen, with the pack")
+-- Everyone gets the pack as A's next segment, and the new device the same data.
 converge("after packing", { A, B, C, D })
 
 -- The packed segments go (at A's next full listing, the wait being over).
@@ -689,8 +701,31 @@ local still = 0
 for n = a_info and a_info.first or 1, a_info and a_info.last or 0 do
     if onServer(A.id, Codec.segmentName(n)) then still = still + 1 end
 end
+check(a_info and not onServer(A.id, marker()), "and the marker with them")
 check(a_info and A.last_run.deleted_originals > 0 and still == 0 and onServer(A.id, a_pack),
     "A deleted its packed segments, and kept the pack (" .. tostring(A.last_run.deleted_originals) .. " deleted)")
+
+-- A packs again, B keeping up with the segments: at a full listing B
+-- counts the pack seen without downloading it.
+for _, d in ipairs(devices) do d.engine.deps.pack_grace = 3600 end
+for i = 1, 4 do
+    readSome(A, BOOKS[1 + i % 6], 3)
+    sync({ A })
+    sync({ B })
+end
+fullListingNext({ A })
+sync({ A })
+local b_pack, b_info
+for name, p in pairs(A.engine.status.packs or {}) do
+    if p.stream == "stats" and p.first > (a_info and a_info.last or 0) and (not b_info or p.last > b_info.last) then b_pack, b_info = name, p end
+end
+check(b_pack and onServer(A.id, NetJob.markerName(b_pack, b_info.first, b_info.last)), "A packed again, with a marker")
+fullListingNext({ B })
+sync({ B })
+local b_seen = B.engine.deps.store:seenSegments()[A.id] or {}
+check(b_pack and b_seen[b_pack] and (B.last_run.covered or 0) == 1,
+    "B, holding all the pack holds, counts it seen without downloading it (skipped " .. tostring(B.last_run.covered) .. ")")
+for _, d in ipairs(devices) do d.engine.deps.pack_grace = 0 end
 
 -- New readings on A carry on after the pack's number, and reach everyone,
 -- including a device that joins after the deletion.

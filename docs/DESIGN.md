@@ -392,6 +392,23 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   (`status.packs`: name -> stream, first, last, time, done), the owner
   deletes the segments a pack holds, as long as the pack (or a later pack
   holding it) is on the server.
+- **Markers:** beside each pack whose segments are still there, the owner
+  puts an empty file whose name says what it holds:
+  `seg-000026.jsonl.zst.holds-1-25` (the pack's name, then its range). It
+  puts one with each new pack, and at a full listing for any open pack
+  that has none (made by an older version, or the upload failed), and
+  deletes it once none of those segments are left. Older versions don't
+  know the name and ignore it.
+- **Skipping:** on a full listing (a first sync, and daily), a reader skips
+  a segment a listed marker covers when that pack, or a later pack it went
+  into, is to be downloaded too (not known bad), or was imported before.
+  The skipped segments count as seen once the pack is imported; if it
+  isn't (it failed, or the run stopped first), nothing is marked, and the
+  next sync gets what it needs. A pack all of whose range was imported
+  already counts as seen without downloading it; a range with a number
+  never seen (a gap, or a segment already deleted) means the pack is
+  downloaded. Ordinary syncs list no folders, so see no markers: they take
+  each next number as before.
 - **Numbering:** a number once used is never used again, as others may
   have imported its segment: a device writes the first free number above
   the highest it has used itself (its seen segments, or for a copy restored

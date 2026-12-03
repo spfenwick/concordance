@@ -15,7 +15,9 @@ With a transport (see sync/webdav.lua) rooted at <configured folder>/Reading:
 4. Download segments not imported yet. On a full listing, every one listed
    that isn't seen or known bad; otherwise, for each device, the segment
    numbers from the first one not imported, skipping imported ones, until
-   one isn't there (a 404). So an ordinary sync costs one small listing
+   one isn't there (a 404). A full listing skips segments a listed pack
+   holds, by the marker beside it (see NetJob.markerName and
+   docs/DESIGN.md, Packs). So an ordinary sync costs one small listing
    plus one request per device, however long the history; and on servers
    whose folder dates can be trusted, nothing for a device folder that
    hasn't changed since this device last went through it (see below).
@@ -159,6 +161,35 @@ local function listedNames(entries)
         if not e.is_dir then set[e.name] = true end
     end
     return set
+end
+
+--- A pack's marker: an empty file beside it whose name says which
+-- segments it holds, e.g. "seg-000026.jsonl.zst.holds-1-25". Made with the
+-- pack, deleted once none of those segments are left. A device listing the
+-- folder skips segments a listed pack holds, and a pack holding only
+-- segments it has imported (see fromListing); older versions don't know
+-- the name and leave it alone.
+function NetJob.markerName(pack_name, first, last)
+    return string.format("%s.holds-%d-%d", pack_name, first, last)
+end
+
+--- A stream's markers in a listing: { { pack number, first, last, name =
+-- the marker's, pack = the pack's }, … }. Only ones that make sense (the
+-- pack numbered after what it holds); anything else is left out, and what
+-- it would have said is downloaded as usual.
+function NetJob.markers(entries, def)
+    local out = {}
+    for _, e in ipairs(entries) do
+        local base, first, last
+        if not e.is_dir then base, first, last = e.name:match("^(.+)%.holds%-(%d+)%-(%d+)$") end
+        local n = base and def.seq(base)
+        first, last = tonumber(first), tonumber(last)
+        if n and first and last and first >= 1 and first <= last and last < n then
+            out[#out + 1] = { n, first, last, name = e.name, pack = base }
+        end
+    end
+    table.sort(out, function(a, b) return a[1] < b[1] end)
+    return out
 end
 
 --- An HTTP date (RFC 1123, as WebDAV servers give them) in seconds since
@@ -562,12 +593,16 @@ function NetJob.run(params, transport, report)
             -- can't be trusted.
             if #cands > 0 and unchanged(id, stream.id) then result.dates_unreliable = true end
             table.sort(cands, function(a, b) return a.seq < b.seq end)
+            cands = NetJob.skipPacked(id, def, entries, cands, dev_seen, result)
             for _, c in ipairs(cands) do
                 if downloaded >= budget then result.remote_more = true; whole = false; break end
                 local ok, derr = download(stream, id, c.name, c.size, c.etag)
                 if not ok then
                     whole = false
                     segErr(id .. "/" .. c.name .. ": " .. tostring(derr))
+                elseif c.covers then
+                    -- Counted seen once the pack is imported (see Engine).
+                    result.downloads[#result.downloads].covers = c.covers
                 end
             end
             return whole
@@ -658,6 +693,70 @@ end
 
 -- Packing ---------------------------------------------------------------------------
 
+--- What of a folder's candidates (to download, oldest first) the packs
+-- its markers name make needless:
+--  * a segment a pack holds, when that pack (or a later pack it went
+--    into) is a candidate too: it goes on the pack's `covers`, counted seen
+--    once the pack is imported; or already imported: counted seen now
+--    (result.covered_seen). A pack known bad is neither: its segments are
+--    downloaded.
+--  * a pack holding only segments already imported: counted seen now.
+-- Returns the candidates left.
+function NetJob.skipPacked(id, def, entries, cands, dev_seen, result)
+    local markers = NetJob.markers(entries, def)
+    if #markers == 0 then return cands end
+    local function covered(name, size, etag)
+        result.covered_seen = result.covered_seen or {}
+        table.insert(result.covered_seen, { device = id, name = name, size = size, etag = etag })
+    end
+    local is_cand = {}
+    for _, c in ipairs(cands) do is_cand[c.name] = c end
+    -- The pack holding seq that's a candidate or imported: its name.
+    local function holderOf(seq)
+        for _ = 1, 64 do
+            local holder
+            for _, m in ipairs(markers) do
+                if m[2] <= seq and seq <= m[3] then holder = m end
+            end
+            if not holder then return nil end
+            if is_cand[holder.pack] or dev_seen[holder.pack] then return holder.pack end
+            seq = holder[1] -- not here (gone, or bad): perhaps in a later pack
+        end
+        return nil
+    end
+    -- Packs holding nothing new.
+    local skip = {}
+    for _, m in ipairs(markers) do
+        local c = is_cand[m.pack]
+        if c then
+            local all = true
+            for k = m[2], m[3] do
+                if not dev_seen[def.name(k)] then all = false break end
+            end
+            if all then
+                skip[c.name] = true
+                covered(c.name, c.size, c.etag)
+            end
+        end
+    end
+    local kept = {}
+    for _, c in ipairs(cands) do
+        if not skip[c.name] then
+            local holder = holderOf(c.seq)
+            if not holder or skip[holder] then
+                kept[#kept + 1] = c
+            elseif dev_seen[holder] then
+                covered(c.name, c.size, c.etag)
+            else
+                local h = is_cand[holder]
+                h.covers = h.covers or {}
+                table.insert(h.covers, { name = c.name, size = c.size, etag = c.etag })
+            end
+        end
+    end
+    return kept
+end
+
 --- Step 5 (on a full listing): for each stream, delete the segments of
 -- packs made long enough ago (as long as the pack, or a later pack holding
 -- it, is there), then pack the next run of small segments if there are
@@ -667,6 +766,20 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
     local own = NetJob.DEVICES .. "/" .. params.device_id
     local zstd = P.zstd or require("concordance/core/zstd")
     local listed = listedNames(own_listing)
+    -- An empty file to upload as a marker.
+    local empty = params.tmp_dir .. "/marker.empty"
+    local ef = io.open(empty, "wb")
+    if ef then ef:close() end
+    local function putMarker(pname, first, last)
+        local mname = NetJob.markerName(pname, first, last)
+        if listed[mname] then return end
+        local ok, merr = transport:put(own .. "/" .. mname, empty)
+        if ok then
+            listed[mname] = true
+        else
+            result.segment_errors[#result.segment_errors + 1] = "marking " .. pname .. ": " .. tostring(merr)
+        end
+    end
     for _, stream in ipairs(streams) do
         local def = stream.def
         local segs = {}
@@ -699,6 +812,26 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                 end
                 result.left[p.name] = left
             end
+        end
+
+        -- Markers: one for each pack whose segments may be there (made
+        -- before markers were, or whose marker didn't upload), and none
+        -- for a pack none of whose segments are left.
+        for _, p in ipairs(P.open or {}) do
+            if p.stream == stream.id and listed[p.name] then
+                local any = false
+                for n = p.first, p.last do
+                    if segs[n] then any = true break end
+                end
+                if any then putMarker(p.name, p.first, p.last) end
+            end
+        end
+        for _, m in ipairs(NetJob.markers(own_listing, def)) do
+            local any = false
+            for n = m[2], m[3] do
+                if segs[n] then any = true break end
+            end
+            if not any and transport:delete(own .. "/" .. m.name) then listed[m.name] = nil end
         end
 
         -- The next run of small segments after the last packed one. A run
@@ -788,6 +921,7 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                     if st and (st.size == nil or st.size == size) then
                         table.insert(result.packed, { stream = stream.id, name = pname, first = first, last = last,
                                                       size = size, etag = st.etag })
+                        putMarker(pname, first, last)
                     else
                         up_err = "pack not found with the right size"
                         up_ok = false
@@ -803,6 +937,7 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             end
         end
     end
+    os.remove(empty)
 end
 
 return NetJob

@@ -717,6 +717,12 @@ function Engine:_collect(run)
         end
         self.status.device_packed = next(packed) and packed or nil
     end
+    -- Segments skipped for a pack imported before, and packs holding
+    -- nothing new: seen now.
+    if result.covered_seen and #result.covered_seen > 0 then
+        self:_markCovered(result.covered_seen)
+        run.covered = (run.covered or 0) + #result.covered_seen
+    end
     run.missing_own = result.missing_own
     if result.full_listed and not run.killed then run.full_listed = d.now() end
     for _, e in ipairs(result.segment_errors or {}) do self.log.warn("Concordance:", e) end
@@ -806,9 +812,11 @@ end
 function Engine:_packParams()
     local d = self.deps
     local packs = self.status.packs or {}
-    local after, delete = {}, {}
-    for _, p in pairs(packs) do
+    local after, delete, open = {}, {}, {}
+    for name, p in pairs(packs) do
         if p.last > (after[p.stream] or 0) then after[p.stream] = p.last end
+        -- Its segments may still be there: it wants a marker.
+        if not p.done then open[#open + 1] = { stream = p.stream, name = name, first = p.first, last = p.last } end
     end
     for name, p in pairs(packs) do
         if not p.done and d.now() - p.t >= d.pack_grace then
@@ -826,7 +834,7 @@ function Engine:_packParams()
             delete[#delete + 1] = { stream = p.stream, name = name, first = p.first, last = p.last, holders = holders }
         end
     end
-    return { after = after, delete = delete }
+    return { after = after, delete = delete, open = open }
 end
 
 --- What the network step did with packs and folder dates (folder dates are
@@ -906,9 +914,38 @@ function Engine:_import(run)
     d.schedule(0, function() self:_step(run, "import") end)
 end
 
+--- Records segments as seen without importing them (a pack holding them
+-- was imported, or they're a pack holding only what was).
+-- items: { { device, name, size, etag }, … }.
+function Engine:_markCovered(items)
+    local d = self.deps
+    local by_device = {}
+    for _, it in ipairs(items) do
+        by_device[it.device] = by_device[it.device] or {}
+        table.insert(by_device[it.device], { name = it.name, size = it.size, etag = it.etag, exact = true })
+    end
+    for device, list in pairs(by_device) do
+        local ok, err = pcall(d.store.markSeen, d.store, device, list, d.now())
+        if not ok then
+            self:_problem("engine:record-covered", "Recording segments a pack holds failed",
+                "Concordance: recording segments packed in another failed:", err)
+        end
+    end
+end
+
 --- Counts a segment's import in the run; true when the run failed (database trouble).
 function Engine:_recordImport(run, item, summary, err, kind)
     local d = self.deps
+    -- A pack imported: the segments it holds that weren't downloaded are
+    -- seen now too.
+    if summary and item.covers then
+        local list = {}
+        for _, c in ipairs(item.covers) do
+            list[#list + 1] = { device = item.device, name = c.name, size = c.size, etag = c.etag }
+        end
+        self:_markCovered(list)
+        run.covered = (run.covered or 0) + #list
+    end
     local s = STREAM[item.stream]
     if summary and s then
         local p = s.id .. "_"
@@ -1182,6 +1219,9 @@ function Engine:_finishStatus(run)
     self.log.info(string.format("Concordance: sync (%s%s) %s: uploaded %d events, imported %d segments (%d events: %d new, %d longer), %d bad",
         run.reason, run.stats and "" or ", annotations only", run.error and ("failed: " .. run.error) or "done",
         run.uploaded_events, run.segments_imported, run.imported_events, run.inserted, run.updated, run.segments_bad))
+    if (run.covered or 0) > 0 then
+        self.log.info(string.format("Concordance: skipped %d segments packed in others (or packs holding nothing new)", run.covered))
+    end
     if run.ann then
         self.log.info(string.format("Concordance: annotations: sent %d changes, imported %d segments (%d changes, %d new here)",
             run.ann_uploaded_records, run.ann_segments_imported, run.ann_imported_records, run.ann_applied))
