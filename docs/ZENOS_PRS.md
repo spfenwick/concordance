@@ -288,6 +288,44 @@ show none (the `BookList`/`Menu:paintTo` hooks, the row indent and their
 startup check are gone). Not yet checked in the emulator with cloud books
 (colour screens, night mode, small list rows).
 
+Icon packs (2026-12-03, asked for by the maintainer; on `custom` as 3c94a42
+"Let icon packs replace book source badge icons"): a source's `badge()`
+can also give `name` (letters, digits, `_`, `-`). ZenOS makes it
+`<source id>.badge.<name>`, and `SourceBadge.get` draws the active icon
+pack's SVG of that name (or the custom icons folder's, with no pack picked)
+in place of the source's icon (`IconPacks.custom(name)`: the pack's icons
+only, never ZenOS's or KOReader's bundled ones). The source id in the name
+keeps a source from replacing another's icons or ZenOS's own. Still drawn
+as a mask in the badge colours, so a colour pack's colours are lost, and a
+PNG is ignored (the mask is drawn from SVG). Documented in
+`docs/icon-packs.md`. Athenæum gives its kinds as names:
+`athenaeum.badge.cloud`, `.local` and `.noncloud`. An older ZenOS ignores
+`name`, and an older Athenæum just doesn't give it.
+
+Possible next step, to raise with the maintainer once icon packs are in:
+**colours and switches per badge kind.** A source declares its kinds
+(`badgeKinds()` → `{ { id, label, enabled = fn, setEnabled = fn }, ... }`)
+and `badge()` returns the `kind`. ZenOS adds a row per kind in its badge
+settings, beside its own badges (e.g. "Cloud books" next to "Favorites"):
+a colour (colour wheel, falling back to the shared badge colour) and an
+on/off switch.
+- The switch reads and writes the source's own setting through
+  `enabled`/`setEnabled`, so there's still one setting (Athenæum's
+  `badge_cloud` etc., shared between devices), not one in each plugin.
+- The source gives the label and its translation. ZenOS never shows a
+  generic "book source badges" switch: that is why the earlier toggle was
+  removed (it would confuse users), and a label like "Cloud books" doesn't
+  have the problem. Say so in the PR description.
+- No rows when no source declares kinds (ZenOS's Kindle source gives no
+  badges). Prefix rows with the source's name only if a second source ever
+  declares kinds.
+- A kind's colour needs its own foreground (black or white), worked out as
+  `isBadgeDark` does now.
+- Would want the lighter `badgesChanged()` from the known gaps above.
+- Open question: whether the maintainer accepts ZenOS calling a setter a
+  plugin gives. The alternative is colours only in ZenOS and the switches
+  left in Athenæum.
+
 **Plugins lose:** `Badge.installHome`, `forHome`, `badgeHomeCover`,
 `coverRect` and `Badge.place` in `athenaeum/badge.lua`.
 
