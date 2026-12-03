@@ -724,14 +724,16 @@ function NetJob.skipPacked(id, def, entries, cands, dev_seen, result)
         end
         return nil
     end
-    -- Packs holding nothing new.
+    -- Packs holding nothing new, oldest first: one skipped counts as held
+    -- for a later pack it went into.
     local skip = {}
     for _, m in ipairs(markers) do
         local c = is_cand[m.pack]
         if c then
             local all = true
             for k = m[2], m[3] do
-                if not dev_seen[def.name(k)] then all = false break end
+                local name = def.name(k)
+                if not (dev_seen[name] or skip[name]) then all = false break end
             end
             if all then
                 skip[c.name] = true

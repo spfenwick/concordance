@@ -28,7 +28,7 @@ from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, RedirectResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
@@ -563,12 +563,30 @@ async def status_page(request: Request):
                   state=syncer.state, reading_dir=READING_DIR, loaded_at=library.loaded_at, interval=INTERVAL)
 
 
+def sync_state() -> dict:
+    st = syncer.state
+    return {"running": st.running, "runs": st.runs, "error": st.last_error,
+            "loaded": library.loaded_at.isoformat() if library.loaded_at else ""}
+
+
+async def sync_state_page(request: Request):
+    """The importer's state, for the top bar's script: it waits for an import
+    to finish, then reloads the page if the data or the error changed."""
+    return JSONResponse(sync_state(), headers={"Cache-Control": "no-store"})
+
+
 async def sync_now(request: Request):
-    """Check for new data (the top bar's button). The page's script reloads
-    the page itself a second later; without it, back to the page it was
-    pressed on."""
+    """Check for new data (the top bar's button). Asked for by the page's
+    script (Accept: application/json): the state, and `until`, the number
+    of finished imports that includes the one asked for (one more, or two
+    while one runs: that one may have looked before the new data came).
+    Without the script, back to the page it was pressed on."""
+    state = sync_state()
+    state["until"] = state["runs"] + (2 if state["running"] else 1)
     syncer.trigger()
     form = await read_form(request)
+    if "application/json" in request.headers.get("accept", ""):
+        return JSONResponse(state, headers={"Cache-Control": "no-store"})
     back = str(form.get("next") or "")
     # Only a path on this site: never somewhere else.
     if not back.startswith("/") or back.startswith("//") or "\\" in back:
@@ -723,6 +741,7 @@ app = Starlette(
         Route("/versions", versions_page),
         Route("/status", status_page),
         Route("/sync", sync_now, methods=["POST"]),
+        Route("/sync/state", sync_state_page),
         Route("/settings", settings_page),
         Route("/settings", settings_save, methods=["POST"]),
         Route("/cover/{id}", cover),
