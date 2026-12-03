@@ -34,6 +34,7 @@ _G.G_reader_settings = {
     end,
     saveSetting = function(_, k, v) settings_data[k] = v end,
     delSetting = function(_, k) settings_data[k] = nil end,
+    isTrue = function(_, k) return settings_data[k] == true end,
 }
 
 -- The open book: KOReader's statistics plugin, with page times not yet written.
@@ -404,6 +405,17 @@ do
         and stats_item.help_text_func():find("won't be synced until it's on", 1, true),
         "Reading statistics off in KOReader: the menu says so")
     settings_data.statistics = st_settings
+    -- KOReader's "Export annotations on book closing": warned about with
+    -- highlights synced, in Status too.
+    check(P.exportOnClosingWarning() == nil, "export on closing off: no warning")
+    settings_data.annotations_export_on_closing = true
+    check(P.exportOnClosingWarning():find("Export annotations on book closing", 1, true), "export on closing on: warned")
+    item("Status:").callback()
+    check(shown[#shown].text:find("Export annotations on book closing", 1, true), "and in Status")
+    P.settings().auto_annotations = false
+    check(P.exportOnClosingWarning() == nil, "highlights not synced: no warning")
+    P.settings().auto_annotations = nil
+    settings_data.annotations_export_on_closing = nil
     -- Status: the row and the page's Sync now.
     check(item("Status: synced"), "status row: when it last synced")
     item("Status:").callback()

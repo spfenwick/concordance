@@ -1000,6 +1000,28 @@ cs_servers = {}
 plugin:onConcordanceSettings()
 check(notified[#notified]:find("Cloud storage"), "no server: points to Cloud storage")
 
+-- A starter list for a device without one.
+do
+    local kodir = base .. "/starter"
+    os.execute("mkdir -p " .. q(kodir .. "/settings/ZenOS") .. " " .. q(kodir .. "/settings/athenaeum"))
+    local sp = Engine.paths(kodir)
+    check(Engine.listEmpty(sp), "no sync.txt: empty")
+    local f = assert(io.open(kodir .. "/settings/athenaeum/shared.lua", "w"))
+    f:write("return {}\n") f:close()
+    local text = Engine.starterList(sp)
+    check(text:find("/settings/gestures.lua\n", 1, true) and text:find("/styletweaks/**\n", 1, true)
+        and text:find("/settings/ZenOS/**\n", 1, true) and text:find("/settings/athenaeum/shared.lua\n", 1, true),
+        "starter list: gestures, style tweaks, and ZenOS and Athenæum when they're there")
+    check(Engine.compile((function() local t = {} for l in text:gmatch("[^\n]+") do t[#t + 1] = l end return t end)()).bad[1] == nil,
+        "starter list compiles without bad lines")
+    check(Engine.writeStarterList(sp) and not Engine.listEmpty(sp), "starter list written")
+    local f2 = assert(io.open(sp.list, "w")) f2:write("# only a comment\n\n") f2:close()
+    check(Engine.listEmpty(sp), "a list of only comments is empty")
+    os.execute("rm -rf " .. q(kodir .. "/settings/ZenOS") .. " " .. q(kodir .. "/settings/athenaeum"))
+    check(not Engine.starterList(sp):find("ZenOS", 1, true) and not Engine.starterList(sp):find("athenaeum", 1, true),
+        "without ZenOS and Athenæum: not listed")
+end
+
 os.execute("rm -rf " .. q(base:match("^(.*)/[^/]+$")))
 print(string.format("concordance settings: %d checks, %d failures", count, failures))
 if failures > 0 then os.exit(1) end

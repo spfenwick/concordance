@@ -18,6 +18,13 @@ What `settings/concordance/sync.txt` lists, from anywhere in KOReader's
 folder. The list itself is always synced, first, so the rest of the sync
 uses the newest one: change it on any device and the others get it.
 
+A device without a list (or with one that names nothing) is offered a
+first one under Settings sync → **Start a list of what to sync…**:
+KOReader's gestures and style tweaks, plus ZenOS's settings and
+Athenæum's `shared.lua` when they're there. If your other devices
+already sync settings, use **Sync now** instead: a device without a
+list fetches theirs.
+
 ```
 # One pattern per line, from KOReader's folder.
 /settings/gestures.lua
