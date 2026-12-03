@@ -36,8 +36,10 @@
 
   // Check for new data: asked for in the background, then the page waits
   // for that import to finish and reloads a second later if the data (or
-  // the error) changed. An import already running when the page loaded is
-  // waited for the same way. The form still works without this.
+  // the error) changed. The Status page reloads whatever the import found:
+  // it shows the import itself (when it ran, what it took in), not only the
+  // data. An import already running when the page loaded is waited for the
+  // same way. The form still works without this.
   const check = document.querySelector("[data-check]");
   if (check) {
     const button = check.querySelector("button");
@@ -48,6 +50,7 @@
     });
     // What this page shows.
     const shown = { loaded: check.dataset.loaded || "", error: check.dataset.error || "" };
+    const always = document.querySelector("[data-reload-after-check]") !== null;
     // Polls until `done(state)`, then reloads if the data or the error
     // isn't what this page shows.
     const wait = (done) => {
@@ -58,8 +61,9 @@
           setTimeout(poll, 1000);
           return;
         }
-        if (s.loaded !== shown.loaded || s.error !== shown.error) {
-          button.textContent = "New data: reloading…";
+        const changed = s.loaded !== shown.loaded || s.error !== shown.error;
+        if (changed || always) {
+          button.textContent = changed ? "New data: reloading…" : "Nothing new: reloading…";
           setTimeout(() => location.reload(), 1000);
         } else {
           button.textContent = "Nothing new";
