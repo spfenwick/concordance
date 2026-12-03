@@ -240,7 +240,7 @@ local function whatStep()
         if not state.what then
             state.what = {
                 stats = Plugin.syncStats(), highlights = Plugin.syncHighlights(), books = Plugin.syncBooks(),
-                position = Plugin.settings().sync_position == true,
+                position = Plugin.syncPosition(),
             }
         end
         return state.what
@@ -282,7 +282,7 @@ local function whatStep()
         if what.stats then s.auto_stats = nil else s.auto_stats = false end
         if what.highlights then s.auto_annotations = nil else s.auto_annotations = false end
         s.sync_books = what.books == true
-        if what.position and what.books then s.sync_position = true else s.sync_position = nil end
+        if what.position then s.sync_position = nil else s.sync_position = false end
         Plugin.saveSettings()
     end
     return step

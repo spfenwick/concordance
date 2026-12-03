@@ -54,8 +54,8 @@ end
 --                   Plugin.serverChoice), root,
 --                   auto_stats, auto_annotations and sync_books (what to
 --                   sync: see Plugin.syncStats),
---                   allow_wifi, time_limit, sync_position (off unless
---                   true: write other devices' reading positions into
+--                   allow_wifi, time_limit, sync_position (on unless
+--                   false: write other devices' reading positions into
 --                   closed books)
 --   device.lua      this device's own: device_id, status, ann_scanned
 --   state.sqlite3   what was sent and received, merged annotations and book data
@@ -129,6 +129,13 @@ function Plugin.syncBooks()
     local v = Plugin.settings().sync_books
     if v == nil then return Plugin.syncHighlights() end
     return v == true
+end
+
+--- Whether to write other devices' reading positions into closed books
+-- (BOOKDATA.md, Reading position): on unless false. It needs book data
+-- (Plugin.syncBooks) on too.
+function Plugin.syncPosition()
+    return Plugin.settings().sync_position ~= false
 end
 --- Highlights or book data: the reading data side of a sync (opts.ann).
 function Plugin.syncReading() return Plugin.syncHighlights() or Plugin.syncBooks() end
@@ -565,7 +572,7 @@ function Plugin.bookSync()
         logger = logger,
         ui_manager = UIManager,
         incognito = Plugin.incognito,
-        sync_position = function() return Plugin.settings().sync_position == true end,
+        sync_position = Plugin.syncPosition,
         schedule = schedule,
         -- Athenaeum's library files: books never opened here can have a
         -- sidecar too (see BookSync:refresh).
