@@ -405,8 +405,23 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   name saying which segments it holds): every device downloads and imports
   each pack once, a couple of seconds on an e-reader. In exchange, readers
   need nothing new, and old versions read packs.
+- **Tiers:** a pack isn't taken into the next one (it would be, being
+  small: packed statistics compress so well that a year of one device's
+  readings is under 64 KB, so each pack held all the ones before, and every
+  other device downloaded and merged the whole history again every few
+  days). Packs of segments are tier 1. Once 20 or more packs of a tier are
+  in no other pack, and no segment sits between the newest of them and the
+  next number, they make one pack of the next tier (several, if one would
+  go over the record limit), holding its span: from the oldest one's first
+  number to the newest one's own, those packs and anything else there not
+  in one of them. A pack never takes in one of its own tier or higher, so a
+  reading is packed again once per tier: 2 or 3 times in years. On a year
+  replayed from real segments (the busiest device's statistics), every
+  other device merges about 55,000 records again instead of about 2
+  million. The owner keeps a pack in `status.packs` till it's in a pack
+  of a higher tier, so it knows its packs and their tiers.
 - **Deleting:** at a full listing a week after making it
-  (`status.packs`: name -> stream, first, last, time, done), the owner
+  (`status.packs`: name -> stream, first, last, tier, time, done), the owner
   deletes the segments a pack holds, as long as the pack (or a later pack
   holding it) is on the server.
 - **Markers:** beside each pack whose segments are still there, the owner

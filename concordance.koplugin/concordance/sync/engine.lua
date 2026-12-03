@@ -805,16 +805,20 @@ function Engine:_recordScans(run, result)
     run.id_scan_left = run.scan_items and (#run.scan_items - run.id_scanned) or 0
 end
 
---- This device's packs (status.packs: name -> { stream, first, last, t,
+--- This device's packs (status.packs: name -> { stream, first, last, t, tier,
 -- done }) as the network step wants them: where the next pack starts, and
 -- which packs' segments may go. A pack is "held" while its own file, or a
 -- later pack it went into, is on the server.
 function Engine:_packParams()
     local d = self.deps
     local packs = self.status.packs or {}
-    local after, delete, open = {}, {}, {}
+    local after, delete, open, known = {}, {}, {}, {}
     for name, p in pairs(packs) do
         if p.last > (after[p.stream] or 0) then after[p.stream] = p.last end
+        -- All of them, with their tiers: packs aren't packed again till
+        -- there are enough of a tier (see NetJob.pack).
+        known[p.stream] = known[p.stream] or {}
+        table.insert(known[p.stream], { name = name, first = p.first, last = p.last, tier = p.tier or 1 })
         -- Its segments may still be there: it wants a marker.
         if not p.done then open[#open + 1] = { stream = p.stream, name = name, first = p.first, last = p.last } end
     end
@@ -834,7 +838,7 @@ function Engine:_packParams()
             delete[#delete + 1] = { stream = p.stream, name = name, first = p.first, last = p.last, holders = holders }
         end
     end
-    return { after = after, delete = delete, open = open }
+    return { after = after, delete = delete, open = open, packs = known }
 end
 
 --- What the network step did with packs and folder dates (folder dates are
@@ -843,7 +847,7 @@ function Engine:_packs(run, result)
     local d = self.deps
     local packs = self.status.packs or {}
     for _, p in ipairs(result.packed or {}) do
-        packs[p.name] = { stream = p.stream, first = p.first, last = p.last, t = d.now() }
+        packs[p.name] = { stream = p.stream, first = p.first, last = p.last, t = d.now(), tier = p.tier or 1 }
         -- Its records are this device's own: nothing to import.
         local ok, err = pcall(d.store.markSeen, d.store, run.device_id,
             { { name = p.name, size = p.size, etag = p.etag, exact = true } }, d.now())
@@ -861,8 +865,17 @@ function Engine:_packs(run, result)
     for name, p in pairs(packs) do
         if not last[p.stream] or p.last > packs[last[p.stream]].last then last[p.stream] = name end
     end
+    -- And only once it's in a pack of a higher tier: till then it's
+    -- one of its tier's, to be packed with the others.
+    local function inAnother(name, p)
+        local seq = NetJob.STREAMS[p.stream].seq(name)
+        for other, q in pairs(packs) do
+            if other ~= name and q.stream == p.stream and seq and q.first <= seq and seq <= q.last then return true end
+        end
+        return false
+    end
     for name, p in pairs(packs) do
-        if p.done and d.now() - p.t > 4 * d.pack_grace and last[p.stream] ~= name then packs[name] = nil end
+        if p.done and d.now() - p.t > 4 * d.pack_grace and last[p.stream] ~= name and inAnother(name, p) then packs[name] = nil end
     end
     self.status.packs = next(packs) and packs or nil
     run.packed = #(result.packed or {})
