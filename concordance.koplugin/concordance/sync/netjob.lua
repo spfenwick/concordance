@@ -849,7 +849,89 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         -- will never grow, so it's left as it is too, and the search goes
         -- on past it; only the last run waits for more.
         local used_top = math.max(floorOf(stream), stream.uploaded_seq or 0)
-        local small = function(n) return segs[n] and (segs[n].size or 0) <= Pack.SMALL end
+        -- This device's packs in this stream (P.packs, from status.packs):
+        -- never small, so never taken into the next pack of the same tier
+        -- (see the tiers below).
+        local known, is_pack = {}, {}
+        for _, kp in ipairs((P.packs and P.packs[stream.id]) or {}) do
+            local kseq = def.seq(kp.name)
+            if kseq then
+                known[#known + 1] = { seq = kseq, name = kp.name, first = kp.first, last = kp.last, tier = kp.tier or 1 }
+                is_pack[kseq] = true
+            end
+        end
+        local small = function(n) return segs[n] and not is_pack[n] and (segs[n].size or 0) <= Pack.SMALL end
+        local cap = (P.caps and P.caps[stream.id]) or 5000
+        -- Downloads segment n of this device's into builder: "taken" (or a
+        -- bad one, holding nothing), "full" (it would go over the cap: not
+        -- taken) or "failed".
+        local function take(builder, n, any)
+            local name = def.name(n)
+            local part = params.tmp_dir .. "/pack__" .. name
+            local plain = part .. ".jsonl"
+            local ok, gerr = transport:get(own .. "/" .. name, part)
+            local seg, rerr
+            if ok then
+                local dok, derr = zstd.decompressFile(part, plain)
+                if dok then seg, rerr = builder:read(plain) else rerr = derr end
+            end
+            os.remove(part)
+            os.remove(plain)
+            if not ok then
+                result.segment_errors[#result.segment_errors + 1] = "packing " .. name .. ": " .. tostring(gerr)
+                return "failed"
+            end
+            if seg then
+                if any and builder:count() + builder:size(seg) > cap then return "full" end
+                builder:add(seg)
+            else
+                -- A bad segment: nothing in it can be imported, so the
+                -- pack holds nothing of it.
+                result.segment_errors[#result.segment_errors + 1] = "packing: skipping bad " .. name .. ": " .. tostring(rerr)
+            end
+            return "taken"
+        end
+        -- Writes and uploads a pack holding first..last, numbered after
+        -- everything this device has (and `above`). True when it's there.
+        local function upload(builder, first, last, tier, above)
+            -- The pack is this device's next segment, and never in its
+            -- own range (whose numbers are deleted a week on), even when
+            -- this device's record of its own numbers is behind.
+            local floor = math.max(floorOf(stream), stream.uploaded_seq or 0, (P.after and P.after[stream.id]) or 0, last, above or 0)
+            local seq = floor + 1
+            while segs[seq] or listed[def.name(seq)] do seq = seq + 1 end
+            local pname = def.name(seq)
+            local plain = params.tmp_dir .. "/" .. pname .. ".jsonl"
+            local packed = params.tmp_dir .. "/" .. pname
+            local wok, werr = builder:write(plain, params.device_id, os.time())
+            local size = wok and zstd.compressFile(plain, packed)
+            os.remove(plain)
+            local up_ok, up_err = false, werr
+            if size then up_ok, up_err = transport:put_new(own .. "/" .. pname, packed) end
+            if up_ok then
+                local st = transport:stat(own .. "/" .. pname)
+                if st and (st.size == nil or st.size == size) then
+                    table.insert(result.packed, { stream = stream.id, name = pname, first = first, last = last,
+                                                  size = size, etag = st.etag, tier = tier })
+                    listed[pname] = true
+                    segs[seq] = { name = pname, size = size }
+                    is_pack[seq] = true
+                    known[#known + 1] = { seq = seq, name = pname, first = first, last = last, tier = tier }
+                    putMarker(pname, first, last)
+                else
+                    up_err = "pack not found with the right size"
+                    up_ok = false
+                end
+            elseif up_ok == false then
+                up_err = "name taken"
+            end
+            if not up_ok then
+                result.segment_errors[#result.segment_errors + 1] = "packing " .. pname .. ": " .. tostring(up_err)
+            end
+            os.remove(packed)
+            update("packed")
+            return up_ok
+        end
         local first = ((P.after and P.after[stream.id]) or 0) + 1
         local run
         while true do
@@ -865,38 +947,14 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         end
         if #run >= Pack.MIN then
             local builder = Pack.builder(stream.id)
-            local cap = (P.caps and P.caps[stream.id]) or 5000
             local last, full
             local held = 0 -- segments the pack takes in (its range may have gaps)
             for _, seq in ipairs(run) do
                 if P.deadline and os.time() > P.deadline then break end
-                local name = def.name(seq)
-                local part = params.tmp_dir .. "/pack__" .. name
-                local plain = part .. ".jsonl"
-                local ok, gerr = transport:get(own .. "/" .. name, part)
-                local seg, rerr
-                if ok then
-                    local dok, derr = zstd.decompressFile(part, plain)
-                    if dok then seg, rerr = builder:read(plain) else rerr = derr end
-                end
-                os.remove(part)
-                os.remove(plain)
-                if not ok then
-                    -- Couldn't download it: stop here, pack what came before.
-                    result.segment_errors[#result.segment_errors + 1] = "packing " .. name .. ": " .. tostring(gerr)
-                    break
-                end
-                if seg then
-                    if last and builder:count() + builder:size(seg) > cap then
-                        full = true
-                        break
-                    end
-                    builder:add(seg)
-                else
-                    -- A bad segment: nothing in it can be imported, so the
-                    -- pack holds nothing of it.
-                    result.segment_errors[#result.segment_errors + 1] = "packing: skipping bad " .. name .. ": " .. tostring(rerr)
-                end
+                local got = take(builder, seq, last ~= nil)
+                -- Couldn't download it: stop here, pack what came before.
+                if got == "failed" then break end
+                if got == "full" then full = true; break end
                 last = seq
                 held = held + 1
             end
@@ -904,39 +962,73 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             -- one starts where it ends, so a run of busy segments is packed
             -- in parts rather than never.
             if last and (full or held >= Pack.MIN) then
-                -- The pack is this device's next segment, and never in its
-                -- own range (whose numbers are deleted a week on), even when
-                -- this device's record of its own numbers is behind.
-                local floor = math.max(floorOf(stream), stream.uploaded_seq or 0, (P.after and P.after[stream.id]) or 0, last)
-                local seq = floor + 1
-                while segs[seq] or listed[def.name(seq)] do seq = seq + 1 end
-                local pname = def.name(seq)
-                local plain = params.tmp_dir .. "/" .. pname .. ".jsonl"
-                local packed = params.tmp_dir .. "/" .. pname
-                local wok, werr = builder:write(plain, params.device_id, os.time())
-                local size = wok and zstd.compressFile(plain, packed)
-                os.remove(plain)
-                local up_ok, up_err = false, werr
-                if size then up_ok, up_err = transport:put_new(own .. "/" .. pname, packed) end
-                if up_ok then
-                    local st = transport:stat(own .. "/" .. pname)
-                    if st and (st.size == nil or st.size == size) then
-                        table.insert(result.packed, { stream = stream.id, name = pname, first = first, last = last,
-                                                      size = size, etag = st.etag })
-                        putMarker(pname, first, last)
-                    else
-                        up_err = "pack not found with the right size"
-                        up_ok = false
-                    end
-                elseif up_ok == false then
-                    up_err = "name taken"
-                end
-                if not up_ok then
-                    result.segment_errors[#result.segment_errors + 1] = "packing " .. pname .. ": " .. tostring(up_err)
-                end
-                os.remove(packed)
-                update("packed")
+                upload(builder, first, last, 1)
             end
+        end
+
+        -- Tiers: 20 or more packs of a tier, none of them in another pack,
+        -- make one of the next tier (or several, if one would go over the
+        -- cap), so a record is packed again only a few times in its life
+        -- rather than with every pack. Only when no segment sits between
+        -- the newest of them and the new pack's number: it would be left
+        -- out of every run (runs start after the last range, and end at a
+        -- pack).
+        -- The new pack holds its span, from the oldest one's first number to
+        -- the newest one's own: those packs, and anything else there that
+        -- isn't in one of them (segments a full pack left behind).
+        for tier = 1, 8 do
+            if P.deadline and os.time() > P.deadline then break end
+            local children = {}
+            for _, k in ipairs(known) do
+                if k.tier == tier and listed[k.name] then
+                    local inside = false
+                    for _, q in ipairs(known) do
+                        if q ~= k and q.first <= k.seq and k.seq <= q.last then inside = true break end
+                    end
+                    if not inside then children[#children + 1] = k end
+                end
+            end
+            if #children < Pack.MIN then break end
+            table.sort(children, function(a, b) return a.seq < b.seq end)
+            local top_child = children[#children].seq
+            -- Nothing between the newest of them and the number the new
+            -- pack takes (a stray file far above doesn't count).
+            local floor = math.max(floorOf(stream), stream.uploaded_seq or 0, (P.after and P.after[stream.id]) or 0, top_child)
+            local would = floor + 1
+            while segs[would] or listed[def.name(would)] do would = would + 1 end
+            local between = (stream.uploaded_seq or 0) > top_child
+            for n = top_child + 1, would - 1 do
+                if segs[n] then between = true break end
+            end
+            if between then break end
+            local function inChild(n)
+                for _, c in ipairs(children) do
+                    if c.first <= n and n <= c.last then return true end
+                end
+                return false
+            end
+            -- What the span holds, in order: files not in a child's range.
+            local units = {}
+            for n = children[1].first, top_child do
+                if segs[n] and not inChild(n) then units[#units + 1] = n end
+            end
+            local from, i, made = children[1].first, 1, false
+            while i <= #units do
+                local builder = Pack.builder(stream.id)
+                local last, stop
+                while i <= #units do
+                    local got = take(builder, units[i], last ~= nil)
+                    if got == "failed" then stop = true; break end
+                    if got == "full" then break end
+                    last = units[i]
+                    i = i + 1
+                end
+                if not last or not upload(builder, from, last, tier + 1, top_child) then stop = true end
+                if stop then break end
+                made = true
+                from = last + 1
+            end
+            if not made then break end
         end
     end
     os.remove(empty)

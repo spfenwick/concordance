@@ -1542,6 +1542,106 @@ do
         "then the next 40 (got " .. tostring(r.packed[1] and r.packed[1].first) .. "-"
         .. tostring(r.packed[1] and r.packed[1].last) .. ")")
 end
+-- Tiers: packs aren't taken into the next pack; enough of a tier make one
+-- of the next. With MIN 3: packs of 3 segments, 3 of those make one of
+-- tier 2, 3 of those one of tier 3. Every reading stays somewhere, and
+-- no file is in a range that doesn't hold it.
+local function tiers(label, rounds, perRound)
+    Pack.MIN = 3
+    local tmp = TMP .. "/tiers"
+    S.mkdirp(tmp)
+    local t = memTransport()
+    t.files["devices"] = true
+    t.files["devices/dev1"] = true
+    local status = {} -- name -> { stream, first, last, tier }, as the engine keeps it
+    local next_seq, events = 1, {}
+    local function upload()
+        local i = next_seq
+        while t.files["devices/dev1/" .. Codec.segmentName(i)] do i = i + 1 end
+        local key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|" .. i .. "|" .. (5000 + i)
+        events[key] = true
+        t.files["devices/dev1/" .. Codec.segmentName(i)] = assert(Zstd.compress(table.concat({
+            Codec.headerLine("dev1", 1700000000 + i),
+            Codec.bookLine{ md5 = string.rep("a", 32), title = "T", authors = "A", pages = 900, last_open = i },
+            Codec.eventLine(string.rep("a", 32), i, 5000 + i, 30, 900), Codec.trailerLine(1, 1) }, "\n") .. "\n"))
+        next_seq = i + 1
+        return i
+    end
+    local top = 0
+    local function packRound()
+        local after, known = 0, {}
+        for name, p in pairs(status) do
+            if p.last > after then after = p.last end
+            known[#known + 1] = { name = name, first = p.first, last = p.last, tier = p.tier }
+        end
+        local result = { packed = {}, deleted = {}, left = {}, segment_errors = {} }
+        NetJob.pack({ device_id = "dev1", tmp_dir = tmp, pack = { after = { stats = after }, packs = { stats = known },
+                caps = { stats = 100000 }, zstd = Zstd } }, t, result,
+            { { id = "stats", def = NetJob.STREAMS.stats } }, t:list("devices/dev1"), function() end,
+            function()
+                for p in pairs(t.files) do
+                    local n = Codec.segmentSeq(p:match("[^/]+$"))
+                    if n and n > top then top = n end
+                end
+                return top
+            end)
+        for _, p in ipairs(result.packed) do
+            status[p.name] = { stream = "stats", first = p.first, last = p.last, tier = p.tier }
+        end
+        return result
+    end
+    local tiers_seen, errors = {}, 0
+    for round = 1, rounds do
+        for _ = 1, perRound(round) do upload() end
+        local r = packRound()
+        errors = errors + #r.segment_errors
+        for _, p in ipairs(r.packed) do tiers_seen[p.tier] = (tiers_seen[p.tier] or 0) + 1 end
+    end
+    check(errors == 0, label .. ": packing in tiers without errors")
+
+    -- A pack never takes in one of its own tier or higher.
+    local seq_of = {}
+    for name, p in pairs(status) do seq_of[name] = Codec.segmentSeq(name) end
+    local by_seq = {}
+    for name, p in pairs(status) do by_seq[seq_of[name]] = p end
+    local mixed = 0
+    for name, p in pairs(status) do
+        for n = p.first, p.last do
+            local inner = by_seq[n]
+            if inner and inner.tier >= p.tier then mixed = mixed + 1 end
+        end
+    end
+    check(mixed == 0, label .. ": no pack holds one of its own tier or higher: " .. mixed)
+
+    -- Every reading is in a file that no other file's range holds: the
+    -- tops, and what isn't packed yet.
+    local held = {}
+    for name, p in pairs(status) do
+        for n = p.first, p.last do held[n] = true end
+    end
+    local found = {}
+    for path, data in pairs(t.files) do
+        local name = path:match("^devices/dev1/(.+)$")
+        local n = name and Codec.segmentSeq(name)
+        if n and not held[n] then
+            local plain = tmp .. "/check.jsonl"
+            S.writeFile(plain, assert(Zstd.decompress(data)))
+            assert(Codec.readSegment(plain, { event = function(e) found[e.md5 .. "|" .. e.page .. "|" .. e.start] = true end }))
+        end
+    end
+    local missing = 0
+    for k in pairs(events) do if not found[k] then missing = missing + 1 end end
+    check(missing == 0, label .. ": every reading in a file at the top: " .. missing .. " missing of " .. (function() local c = 0 for _ in pairs(events) do c = c + 1 end return c end)())
+
+    S.rmrf(tmp)
+    return tiers_seen
+end
+local seen = tiers("3 a round", 30, function() return 3 end)
+check((seen[1] or 0) >= 27 and (seen[2] or 0) >= 9 and (seen[3] or 0) >= 3,
+    string.format("3 a round: packs of tiers 1, 2 and 3: %d, %d, %d", seen[1] or 0, seen[2] or 0, seen[3] or 0))
+math.randomseed(11)
+seen = tiers("1 to 5 a round", 60, function() return math.random(1, 5) end)
+check((seen[2] or 0) >= 3, string.format("1 to 5 a round: packs of tiers 1, 2 and 3: %d, %d, %d", seen[1] or 0, seen[2] or 0, seen[3] or 0))
 Pack.MIN = PACK_MIN
 
 -- A full listing skips segments a listed pack holds, by the markers beside

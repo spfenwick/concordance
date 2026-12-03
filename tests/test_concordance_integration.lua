@@ -738,6 +738,41 @@ sync({ A })
 sync({ E })
 check(E:dump() == A:dump() and not E.last_run.full_listed, "an ordinary sync on E gets A's new readings past the gap")
 
+-- Packing in tiers over many rounds (3 make a pack, 3 packs one of the
+-- next tier), deleting as it goes: B keeps up with ordinary syncs, and a
+-- device that joins after it all, and B, have what A has.
+do
+    local tiers = {}
+    for round = 1, 14 do
+        for _ = 1, 3 do
+            readSome(A, BOOKS[1 + round % 6], 2)
+            sync({ A })
+        end
+        fullListingNext({ A })
+        sync({ A })
+        for _, p in pairs(A.engine.status.packs or {}) do
+            if p.stream == "stats" then tiers[p.tier or 1] = true end
+        end
+        sync({ B })
+    end
+    check(tiers[2], "A packed in tiers: a pack of tier 2")
+    local H = newSim("H")
+    sync({ H })
+    sync({ H })
+    sync({ B })
+    check(H:dump() == A:dump(), "a device joining after packing in tiers has everything")
+    check(B:dump() == A:dump(), "and one that kept up with ordinary syncs too")
+    local ok, why = H:totalsMatch()
+    check(ok, "with the right totals: " .. tostring(why))
+end
+-- C was away for all of it: what it hadn't seen is packed and deleted.
+-- Back after that long (more than the grace period), its daily full
+-- listing is due, and it finds the packs.
+fullListingNext({ C })
+sync({ C })
+sync({ C })
+check(C:dump() == A:dump(), "a device away through packing and deleting catches up at its full listing")
+
 -- A device whose import steps always overrun their budget: every segment
 -- of more than a few dozen events is merged in parts, one per step, and
 -- it ends up the same as the others.
