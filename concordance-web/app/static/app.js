@@ -34,18 +34,57 @@
     if (w.querySelector(".calendar") || w.hasAttribute("data-scroll-end")) w.scrollLeft = w.scrollWidth;
   });
 
-  // Check for new data: asked for in the background, then the page reloaded
-  // a second later (the form still works without this).
+  // Check for new data: asked for in the background, then the page waits
+  // for that import to finish and reloads a second later if the data (or
+  // the error) changed. An import already running when the page loaded is
+  // waited for the same way. The form still works without this.
   const check = document.querySelector("[data-check]");
-  if (check) check.addEventListener("submit", (e) => {
-    e.preventDefault();
+  if (check) {
     const button = check.querySelector("button");
-    button.disabled = true;
-    button.textContent = "Checking…";
-    fetch(check.action, { method: "POST", body: new URLSearchParams(new FormData(check)), redirect: "manual" })
-      .catch(() => {})
-      .finally(() => setTimeout(() => location.reload(), 1000));
-  });
+    const label = "Check for new data";
+    const state = () => fetch("/sync/state", { cache: "no-store" }).then((r) => {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    });
+    // What this page shows.
+    const shown = { loaded: check.dataset.loaded || "", error: check.dataset.error || "" };
+    // Polls until `done(state)`, then reloads if the data or the error
+    // isn't what this page shows.
+    const wait = (done) => {
+      const started = Date.now();
+      const poll = () => state().then((s) => {
+        if (!done(s)) {
+          if (Date.now() - started > 25 * 60 * 1000) throw new Error("timed out");
+          setTimeout(poll, 1000);
+          return;
+        }
+        if (s.loaded !== shown.loaded || s.error !== shown.error) {
+          button.textContent = "New data: reloading…";
+          setTimeout(() => location.reload(), 1000);
+        } else {
+          button.textContent = "Nothing new";
+          setTimeout(() => { button.textContent = label; button.disabled = false; }, 2000);
+        }
+      }).catch(() => { button.textContent = label; button.disabled = false; });
+      poll();
+    };
+    check.addEventListener("submit", (e) => {
+      e.preventDefault();
+      button.disabled = true;
+      button.textContent = "Checking…";
+      fetch(check.action, {
+        method: "POST", body: new URLSearchParams(new FormData(check)),
+        headers: { Accept: "application/json" }, cache: "no-store",
+      }).then((r) => {
+        if (!r.ok) throw new Error(r.status);
+        return r.json();
+      }).then((before) => {
+        button.textContent = "Importing…";
+        wait((s) => s.runs >= before.until);
+      }).catch(() => { button.textContent = label; button.disabled = false; });
+    });
+    if (check.hasAttribute("data-running")) wait((s) => !s.running);
+  }
 
   const toggle = document.querySelector("[data-theme-toggle]");
   if (toggle) toggle.addEventListener("click", () => {

@@ -1521,6 +1521,16 @@ do
     got = names(r)
     check(#got == 1 and got[1] == Codec.segmentName(27) and r.covered_seen and #r.covered_seen == 1
         and r.covered_seen[1].name == Codec.segmentName(26), "a pack holding nothing new: counted seen, not downloaded")
+    -- A pack in a later pack, both there, and everything the first holds
+    -- imported one by one: neither pack downloaded.
+    t = server()
+    t.files[seg(30)] = file(30)
+    t.files[marker(30, 26, 29)] = ""
+    for i = 28, 29 do t.files[seg(i)] = file(i) end
+    r = firstSync(t, { seen = seenAll(1, 25, seenAll(27, 29).dev1) })
+    got = names(r)
+    check(#got == 0 and r.covered_seen and #r.covered_seen == 2,
+        "nested packs holding nothing new: neither downloaded (" .. table.concat(got, ", ") .. ")")
     -- All but one: the pack, for that one.
     local partly = seenAll(1, 25)
     partly.dev1[Codec.segmentName(7)] = nil
