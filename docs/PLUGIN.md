@@ -65,7 +65,11 @@ Tools → Concordance, in both the file browser and the reader:
   reading positions into closed books, BOOKDATA.md, Reading position; needs
   book status). Each applies to every sync, automatic or asked for. The row
   says what's on. When KOReader's Reading statistics plugin is off, its item
-  says so: statistics aren't synced until it's on.
+  says so: statistics aren't synced until it's on. With highlights synced
+  and KOReader's "Export annotations on book closing" on, Concordance warns
+  once per session when a book opens, and Status says so too: the import
+  that goes with that export deletes highlights that aren't in the
+  exported file.
 - **Status: synced *when*** (or what's wrong): opens the Status page, an
   overview (last syncs and errors, problems since KOReader started, see
   below), then the server and folders, devices seen and this device's ID,
@@ -75,8 +79,10 @@ Tools → Concordance, in both the file browser and the reader:
 - **Removed highlights waiting for you** (only while there are some):
   highlights and bookmarks removed in bulk on this device, waiting for you
   to say whether to remove them everywhere.
-- **Settings sync** → **Sync now**, **Preview changes** (what would change),
-  **Log**, and **Discard pulled settings waiting for a restart** (only while
+- **Settings sync** → **Start a list of what to sync…** (only while this
+  device has no `sync.txt`, or one that names nothing: gestures, style
+  tweaks, and ZenOS's and Athenæum's settings when they're there), **Sync
+  now**, **Preview changes** (what would change), **Log**, and **Discard pulled settings waiting for a restart** (only while
   there are some; see [SETTINGS.md](SETTINGS.md#moving-to-another-server)).
 - **More** → **Turn on Wi-Fi for automatic syncs** (off by default),
   **Troubleshooting** → **Rebuild from server** (imports every device's

@@ -135,6 +135,17 @@ function Plugin.syncReading() return Plugin.syncHighlights() or Plugin.syncBooks
 -- Older names.
 Plugin.autoStats, Plugin.autoAnnotations = Plugin.syncStats, Plugin.syncReading
 
+--- With highlights synced, KOReader's "Export annotations on book closing"
+-- on is a risk: the import that goes with it deletes highlights that aren't
+-- in the exported file, such as ones just synced from another device.
+-- Returns the warning, or nil.
+function Plugin.exportOnClosingWarning()
+    if not Plugin.syncHighlights() then return nil end
+    if not (G_reader_settings and G_reader_settings:isTrue("annotations_export_on_closing")) then return nil end
+    local _ = require("concordance/util").gettext
+    return _([[KOReader's "Export annotations on book closing" is on (reader menu → Bookmarks → Bookmark settings). The import that goes with it deletes highlights that aren't in the exported file, which can include highlights Concordance synced from your other devices. Turn it off to keep them.]])
+end
+
 --- Whether KOReader's Reading statistics plugin is off (then statistics
 -- aren't synced, whatever "What to sync" says).
 function Plugin.statsPluginOff()

@@ -291,9 +291,18 @@ function Concordance:onReadSettings(config)
     if self.ui and self.ui.document then Plugin.bookSync():onReadSettings(self.ui, config) end
 end
 
+local warned_export -- once per KOReader session
+
 function Concordance:onReaderReady()
     local ui = self.ui
     pcall(Plugin.checkReader, ui)
+    if not warned_export then
+        local wok, warning = pcall(Plugin.exportOnClosingWarning)
+        if wok and warning then
+            warned_export = true
+            UIManager:scheduleIn(2, function() notify(warning) end)
+        end
+    end
     local function ready()
         Plugin.bookSync():onReaderReady(ui)
         local md5 = ui.doc_settings and ui.doc_settings:readSetting("partial_md5_checksum")
@@ -717,6 +726,8 @@ function Concordance:showStatus()
         T(_("Highlights: %1. Book status, collections and history: %2. Last synced %3"),
             onOff(Plugin.syncHighlights()), onOff(Plugin.syncBooks()), when(st.ann_last_success)),
     }
+    local wok, warning = pcall(Plugin.exportOnClosingWarning)
+    if wok and warning then table.insert(overview, warning) end
     if #problems == 0 then
         table.insert(overview, _("Problems since KOReader started: none"))
     end
@@ -1023,6 +1034,31 @@ function Concordance:menuItems()
             callback = function() self:showSettingsLog(p) end,
         },
     }
+    if SettingsEngine.listEmpty(p) then
+        table.insert(settings_sync, 1, {
+            text = _("Start a list of what to sync…"),
+            help_text = _([[settings/concordance/sync.txt lists what settings sync keeps the same. This device has none yet: start one with KOReader's gestures and style tweaks, and ZenOS's and Athenæum's settings if they're here. Edit it later to add more (see Concordance's SETTINGS.md).
+
+If your other devices already sync settings, use Sync now instead: it fetches their list.]]),
+            keep_menu_open = true,
+            callback = function(touchmenu_instance)
+                UIManager:show(ConfirmBox:new{
+                    text = T(_("Start settings/concordance/sync.txt with this?\n\n%1\nIf your other devices already sync settings, cancel and use Sync now: it fetches their list."),
+                        (SettingsEngine.starterList(p):gsub("#[^\n]*\n", ""))),
+                    ok_text = _("Start it"),
+                    ok_callback = function()
+                        local ok, err = SettingsEngine.writeStarterList(p)
+                        if ok then
+                            notify(_("Started. Settings sync → Preview changes shows what a sync would do."))
+                        else
+                            notify(T(_("Couldn't write sync.txt: %1"), tostring(err)))
+                        end
+                        if touchmenu_instance then touchmenu_instance:updateItems() end
+                    end,
+                })
+            end,
+        })
+    end
     if SettingsEngine.isPending(p) then
         table.insert(settings_sync, {
             text = _("Discard pulled settings waiting for a restart"),

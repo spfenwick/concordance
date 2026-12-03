@@ -421,6 +421,43 @@ function Engine.paths(kodir)
     }
 end
 
+--- Whether this device's list (sync.txt) is missing or names nothing (only
+-- comments and blank lines).
+function Engine.listEmpty(paths)
+    for _, line in ipairs(readLines(paths.list) or {}) do
+        if not line:match("^%s*$") and not line:match("^%s*#") then return false end
+    end
+    return true
+end
+
+--- A first list for a device that has none: KOReader's gestures and style
+-- tweaks, and ZenOS's and Athenæum's settings when they're there. Returns
+-- its text.
+function Engine.starterList(paths)
+    local L = lfs()
+    local lines = {
+        "# What Concordance's settings sync keeps the same on your devices.",
+        "# One pattern per line, from KOReader's folder: see Concordance's SETTINGS.md.",
+        "/settings/gestures.lua",
+        "/styletweaks/**",
+    }
+    if L.attributes(paths.kodir .. "/settings/ZenOS", "mode") == "directory" then
+        table.insert(lines, "/settings/ZenOS/**")
+    end
+    if L.attributes(paths.kodir .. "/settings/athenaeum/shared.lua", "mode") == "file" then
+        table.insert(lines, "/settings/athenaeum/shared.lua")
+    end
+    return table.concat(lines, "\n") .. "\n"
+end
+
+--- Writes the starter list (Engine.starterList) as this device's sync.txt.
+-- Returns true, or nil and an error.
+function Engine.writeStarterList(paths)
+    local dir = paths.list:match("^(.*)/[^/]+$")
+    if dir and lfs().attributes(dir, "mode") ~= "directory" then lfs().mkdir(dir) end
+    return require("concordance/util").writeFile(paths.list, Engine.starterList(paths))
+end
+
 function Engine.isPending(paths)
     return lfs().attributes(paths.pending) ~= nil
 end
