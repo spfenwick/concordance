@@ -1000,6 +1000,130 @@ cs_servers = {}
 plugin:onConcordanceSettings()
 check(notified[#notified]:find("Cloud storage"), "no server: points to Cloud storage")
 
+-- The setup wizard's Concordance steps (concordance/quickstart.lua).
+do
+    local Quickstart = require("concordance/quickstart")
+    local Plugin = require("concordance/plugin")
+    local WebDav = require("concordance/sync/webdav")
+    package.loaded["socket.http"] = package.loaded["socket.http"] or {}
+    local real_new, real_connected = WebDav.new, package.loaded["ui/network/manager"].isConnected
+    local answer = { entries = { { name = "Reading" } } }
+    WebDav.new = function(o)
+        answer.asked = o
+        return { list = function() return answer.entries, answer.err, answer.code end }
+    end
+    package.loaded["ui/network/manager"].isConnected = function() return true end
+    local function dialog() -- the wizard's screen now up
+        for i = #shown, 1, -1 do if shown[i].button_dialog then return shown[i] end end
+    end
+    local function tap(label)
+        local d = dialog()
+        for _, row in ipairs(d.buttons) do
+            for _, b in ipairs(row) do
+                if b.text:find(label, 1, true) then b.callback() return true end
+            end
+        end
+        error("no button " .. label .. " on: " .. tostring(d.title))
+    end
+    local saved_server, saved_dev = Plugin.settings().server, Plugin.deviceState().quickstart_done
+    local saved_cs = cs_servers
+    cs_servers = { { name = "Box", type = "dropbox", password = "x", address = "k:s" } }
+    Plugin.settings().server = nil
+    Plugin.deviceState().quickstart_done = nil
+    check(Quickstart.needed(), "no server chosen: the wizard is needed")
+    check(not Quickstart.athenaeumHosts(), "without Athenæum, Concordance runs it")
+
+    -- No WebDAV server (only Dropbox and the test's folder server): where to add one.
+    local synced = 0
+    Quickstart.afterSync = function() synced = synced + 1 end
+    Quickstart.run()
+    check(dialog().title:find("Set up Concordance", 1, true), "welcome screen")
+    tap("Set up now")
+    check(dialog().title:find("Add your WebDAV server in Cloud storage first", 1, true)
+        and dialog().title:find("Dropbox works for settings sync only", 1, true), "no WebDAV server: where to add one")
+    tap("Open Cloud storage")
+    check(broadcast[#broadcast] == "ShowCloudStorageList", "opens Cloud storage")
+    -- One added: offered with one tap.
+    cs_servers = { cs_servers[1],
+        { name = "Home", type = "webdav", address = "https://dav.example.com/dav/", username = "me", password = "pw" } }
+    tap("Look again")
+    check(dialog().title:find("Use Home?", 1, true) and not dialog().title:find("pw", 1, true),
+        "one WebDAV server: offered, password not shown")
+    tap("Use it")
+    check(answer.asked and answer.asked.username == "me" and answer.asked.root == "KOReader", "the server checked, in the folder")
+    check(dialog().title:find("Folder on the server", 1, true), "then the folder")
+    tap("Use this folder")
+    check(dialog().title:find("What to sync", 1, true), "then what to sync")
+    tap("Highlights, notes and bookmarks") -- off
+    tap("Book status, collections and history") -- off: reading position can't be on
+    local position_enabled
+    for _, row in ipairs(dialog().buttons) do
+        for _, b in ipairs(row) do if b.text:find("Reading position", 1, true) then position_enabled = b.enabled end end
+    end
+    check(position_enabled == false, "reading position needs book status")
+    tap("Book status, collections and history") -- on again
+    tap("Next")
+    check(dialog().title:find("Sync server: Home (other devices have synced there)", 1, true)
+        and dialog().title:find("Sync: Reading statistics, Book status, collections and history", 1, true),
+        "summary before Finish: " .. dialog().title)
+    check(Plugin.settings().server == nil, "nothing saved before Finish")
+    tap("Back")
+    check(dialog().title:find("What to sync", 1, true), "Back goes to the previous step")
+    tap("Next")
+    tap("Finish")
+    local kept = Plugin.settings().server
+    check(kept and kept.type == "webdav" and kept.address == "https://dav.example.com/dav" and kept.username == "me"
+        and kept.password == nil, "Finish: the server saved by address and username, no password")
+    check(Plugin.settings().auto_annotations == false and Plugin.settings().sync_books == true
+        and Plugin.settings().auto_stats == nil and not Plugin.syncHighlights() and Plugin.syncBooks(),
+        "Finish: what to sync saved")
+    check(Plugin.deviceState().quickstart_done == true and not Quickstart.needed(), "done: not asked again")
+    check(synced == 1, "the first sync started")
+
+    -- A failed check: what to do; Skip leaves the server unset and passes over its folder.
+    Plugin.settings().server = nil
+    answer.entries, answer.err, answer.code = nil, "HTTP 401", 401
+    Quickstart.run({ from_menu = true })
+    tap("Use it")
+    check(dialog().title:find("refused the username or password", 1, true), "a refused login is said")
+    tap("Use it anyway")
+    tap("Back") -- the folder step, back to the server
+    check(dialog().title:find("Use Home?", 1, true), "back to the server")
+    tap("Skip")
+    check(dialog().title:find("Ready", 1, true), "no server: its folder and what to sync passed over")
+    tap("Finish")
+    check(Plugin.settings().server == nil and synced == 1, "skipped: nothing saved, no sync")
+    -- 404: the folder isn't there yet, fine.
+    answer.entries, answer.err, answer.code = nil, "HTTP 404", 404
+    Quickstart.run({ from_menu = true })
+    tap("Use it")
+    check(dialog().title:find("Folder on the server", 1, true), "no folder yet: fine, on to the folder")
+    tap("Cancel")
+    -- Offline: connect, or use it without checking.
+    package.loaded["ui/network/manager"].isConnected = function() return false end
+    Quickstart.run({ from_menu = true })
+    tap("Use it")
+    check(dialog().title:find("Not connected", 1, true), "offline: asked")
+    tap("Use it without checking")
+    tap("Use this folder")
+    tap("Next")
+    check(dialog().title:find("(not checked)", 1, true), "summary says it wasn't checked")
+    tap("Cancel")
+    check(Plugin.settings().server == nil, "cancelled: nothing saved")
+
+    -- Don't ask again.
+    Plugin.deviceState().quickstart_done = nil
+    Quickstart.run()
+    tap("Don't ask again")
+    check(Plugin.deviceState().quickstart_done == true, "don't ask again: remembered on this device")
+
+    WebDav.new, package.loaded["ui/network/manager"].isConnected = real_new, real_connected
+    cs_servers = saved_cs
+    Plugin.settings().server, Plugin.deviceState().quickstart_done = saved_server, saved_dev
+    Plugin.saveSettings()
+    Plugin.saveDeviceState()
+end
+
 -- A starter list for a device without one.
 do
     local kodir = base .. "/starter"

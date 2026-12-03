@@ -33,7 +33,14 @@ It was called OmniSync.
 2. Add your server in Cloud storage (file browser → Cloud storage), if it
    isn't there already. Statistics and highlights need a WebDAV server;
    settings work with Dropbox too.
-3. Tools → Concordance → Server: choose it (with none chosen, the first
+3. Open the file browser: the setup wizard (`concordance/quickstart.lua`,
+   with `quickstartcore.lua`, the same file as Athenæum's) asks for the
+   WebDAV server, checking that it answers, the folder on it and what to
+   sync. It runs at the first start while no server is chosen, unless
+   Athenæum is installed: then Athenæum's wizard runs these steps after
+   its own. Nothing is saved until Finish, which starts the first sync.
+   Tools → Concordance → Server → **Set up…** runs it again. Or by hand:
+   Tools → Concordance → Server: choose it (with none chosen, the first
    Dropbox or WebDAV server in Cloud storage is used). A WebDAV server is
    remembered by its address and username (never the password), so use
    the same address and username on every device; a device that reaches
@@ -55,8 +62,8 @@ It was called OmniSync.
 
 Tools → Concordance, in both the file browser and the reader:
 
-- **Server: *name*** → the Dropbox and WebDAV servers in Cloud storage to
-  choose from, then **Folder on server**.
+- **Server: *name*** → **Set up…** (the setup wizard), the Dropbox and
+  WebDAV servers in Cloud storage to choose from, then **Folder on server**.
 - **What to sync: *all*** → **Reading statistics**, **Highlights, notes
   and bookmarks**, **Book status, collections and history** (status,
   rating, review, metadata, the handmade table of contents, hidden flows,

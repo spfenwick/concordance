@@ -221,8 +221,8 @@ check(item("Server: Box (Dropbox)"), "first server used when none chosen")
 plugin:onConcordanceStatistics()
 check(wasShown("need a WebDAV server"), "statistics on Dropbox: told why")
 local sub = item("Server:").sub_item_table_func()
-check(#sub == 3 and sub[1].checked_func() and not sub[2].checked_func(), "Dropbox and WebDAV servers offered, then the folder")
-sub[2].callback()
+check(#sub == 4 and sub[1].text == "Set up…" and sub[2].checked_func() and not sub[3].checked_func(), "Set up…, the Dropbox and WebDAV servers, then the folder")
+sub[3].callback()
 do
     local kept = fileData("concordance/settings.lua").server
     check(kept.type == "webdav" and kept.address == P.normalAddress(server.url) and kept.username == "u"
