@@ -296,8 +296,10 @@ pack's SVG of that name (or the custom icons folder's, with no pack picked)
 in place of the source's icon (`IconPacks.custom(name)`: the pack's icons
 only, never ZenOS's or KOReader's bundled ones). The source id in the name
 keeps a source from replacing another's icons or ZenOS's own. Still drawn
-as a mask in the badge colours, so a colour pack's colours are lost, and a
-PNG is ignored (the mask is drawn from SVG). Documented in
+as a mask in the badge colours, so a colour pack's colours are lost. SVG
+or PNG (cb8289c "Draw PNG book source badges", 2026-12-04): a PNG is decoded
+once for its size and drawn at its own proportions, since KOReader
+stretches an image to the size asked for. Documented in
 `docs/icon-packs.md`. Athenæum gives its kinds as names:
 `athenaeum.badge.cloud`, `.local` and `.noncloud`. An older ZenOS ignores
 `name`, and an older Athenæum just doesn't give it.
