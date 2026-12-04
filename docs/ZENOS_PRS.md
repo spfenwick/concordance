@@ -288,19 +288,18 @@ show none (the `BookList`/`Menu:paintTo` hooks, the row indent and their
 startup check are gone). Not yet checked in the emulator with cloud books
 (colour screens, night mode, small list rows).
 
-Icon packs (2026-12-03, asked for by the maintainer; on `custom` as 3c94a42
+Icon packs (2026-12-03, asked for by the maintainer; on `custom` as 2f52667
 "Let icon packs replace book source badge icons"): a source's `badge()`
 can also give `name` (letters, digits, `_`, `-`). ZenOS makes it
 `<source id>.badge.<name>`, and `SourceBadge.get` draws the active icon
-pack's SVG of that name (or the custom icons folder's, with no pack picked)
-in place of the source's icon (`IconPacks.custom(name)`: the pack's icons
-only, never ZenOS's or KOReader's bundled ones). The source id in the name
-keeps a source from replacing another's icons or ZenOS's own. Still drawn
-as a mask in the badge colours, so a colour pack's colours are lost. SVG
-or PNG (cb8289c "Draw PNG book source badges", 2026-12-04): a PNG is decoded
-once for its size and drawn at its own proportions, since KOReader
-stretches an image to the size asked for. Documented in
-`docs/icon-packs.md`. Athenæum gives its kinds as names:
+pack's SVG or PNG of that name (or the custom icons folder's, with no
+pack picked) in place of the source's icon (`IconPacks.custom(name)`: the
+pack's icons only, never ZenOS's or KOReader's bundled ones). The source
+id in the name keeps a source from replacing another's icons or ZenOS's
+own. Still drawn as a mask in the badge colours, so a colour pack's
+colours are lost. A PNG is decoded once for its size and drawn at its own
+proportions, since KOReader stretches an image to the size asked for.
+Documented in `docs/icon-packs.md`. Athenæum gives its kinds as names:
 `athenaeum.badge.cloud`, `.local` and `.noncloud`. An older ZenOS ignores
 `name`, and an older Athenæum just doesn't give it.
 
