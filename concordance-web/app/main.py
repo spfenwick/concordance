@@ -498,21 +498,28 @@ def _device_versions(d: dict) -> dict[str, str]:
     return {k: v for k, v in (d.get("versions") or {}).items() if isinstance(v, str)}
 
 _KOREADER_VERSION = re.compile(r"v?(\d{4})\.(\d{2})(?:\.(\d+))?(?:-(\d+))?")
+_VERSION = re.compile(r"\d+(?:\.\d+)*")
 
 
 def _version_key(v: str, plugin: str = "") -> tuple:
-    """"0.10.2" sorts after "0.9.1"; anything after the numbers is ignored.
+    """"0.10.2" sorts after "0.9.1". Anything after the numbers is a pre-release
+    tag: "4.4.0-custom70" sorts after "4.4.0-custom1" (by the tag's first
+    number) and before "4.4.0" itself.
     KOReader's "2025.10-58" sorts after "2025.10" and before "2025.10.1"."""
     if plugin == "koreader":
         m = _KOREADER_VERSION.match(v)
         return tuple(int(g or 0) for g in m.groups()) if m else ()
-    parts = []
-    for p in v.split("."):
-        digits = "".join(c for c in p if c.isdigit()) if p[:1].isdigit() else ""
-        if not digits:
-            break
-        parts.append(int(digits))
-    return tuple(parts)
+    # (numbers, 1 for a release or 0 for a pre-release, the tag's number):
+    # "4.4.0-custom70" is ((4, 4, 0), 0, 70) and "4.4.0" is ((4, 4, 0), 1, 0).
+    m = _VERSION.match(v)
+    if not m:
+        return ()
+    numbers = tuple(int(p) for p in m.group().split("."))
+    tag = v[m.end():]
+    if not tag:
+        return numbers, 1, 0
+    n = re.search(r"\d+", tag)
+    return numbers, 0, int(n.group()) if n else 0
 
 
 def plugin_versions(devices: list[dict]) -> dict[str, list[dict]]:
