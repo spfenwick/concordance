@@ -8,8 +8,8 @@ upstream as #892 on 2026-11-17). Base each PR on upstream's `dev`.
 Each entry: what's wrong in ZenOS, the fix, and what goes away in the
 plugins. When one merges, remove the plugin code and update this file.
 
-Still open: 5 (badges, probably in review), 11 and 12 (small, any time), then 8 after
-talking to the maintainer. 2 is no longer needed by the plugins; 4's
+Still open: 5 (badges, PR #928, with #958 beside it), 11 and 12 (small, no
+PR yet, any time), then 8 after talking to the maintainer. 2 is no longer needed by the plugins; 4's
 remaining part is a low priority since #6 and #9.
 
 Merged upstream into `dev`:
@@ -28,14 +28,39 @@ Merged upstream into `dev`:
   commits (e7c67c2b, 1c9423ac). With the `library` flag and
   `isLibraryBook`, as Athenæum's Guard requires.
 
-Probably in review: #5 (badges), branch `book-source-badge`. Its CodeRabbit
-fix commits (up to 2026-12-06) suggest an open PR; its number and state
-weren't checked.
+Open upstream (checked 2026-12-08 from the pull request refs: each has a
+`merge` ref, so it's open and merges cleanly into `dev` on its own; titles
+and review state weren't read):
+- [#928](https://github.com/xZenLabs/zen-os/pull/928), branch
+  `book-source-badge` (head ccf3d2cb): #5, nine commits (fcf0cfb1 "Book
+  source badges", a98b412d "Lift badges above progress bar", ddc70878 "Let
+  icon packs replace book source badge icons", six CodeRabbit fixes).
+- [#958](https://github.com/xZenLabs/zen-os/pull/958), branch `theme-badge`
+  (head d9035eef): "Let icon packs theme the favorite and read status
+  badges" plus a CodeRabbit fix. ZenOS's own badges; no plugin depends on it.
+  #928 and #958 conflict with each other (`zen_renderer.lua`,
+  `docs/icon-packs.md` and four specs), so whichever merges second needs a
+  rebase.
+
+No PR yet for #11 or #12. Upstream `dev` since the fork's `dev` (52540fe9 →
+bae7387d, 2026-12-08: eight commits, Kindle and Kobo Bluetooth fixes, a
+translation, the reader status bar, the Tailscale plugin, and a Search tab
+in the default tab bar) changes nothing the plugins use: no book sources,
+Home data, history, covers, search, metadata service or incognito setting.
+Other open PRs that touch files the plugins read: #918 (Bookshelf layout,
+`cover_common.lua`, `featured_common.lua`, `home_page.lua`,
+`browser_item_table_cache.lua`) doesn't change the functions Athenæum's
+details sheet uses (`decorate_cover_frame`), and merges without conflict
+with `dev`, #928 and #12. The rest (#920, #969–#973: translations, the
+page browser's slider) don't touch them.
 
 `origin/custom` (48ee48f1, checked 2026-12-08) is the fork's `dev`
 (52540fe9, which has #911, #912 and #919) plus five commits: ca7949df
-"Custom release", 6ec4403e (#12), 44603124 "Let icon packs theme the
-favorite and read status badges", 33f6a88c and 48ee48f1 (#5). The older
+"Custom release", 6ec4403e (#12), 44603124 (#958's change, without its
+CodeRabbit fix), 33f6a88c and 48ee48f1 (#5, behind #928: it lacks
+ddc70878 and the later CodeRabbit fixes; `source_badge.lua` differs by
+about 115 lines, `book_sources.lua` and the `badge()` contract not at
+all). The older
 `custom` hashes below (986a2ec9, 3b30448d, fd2c9805, bfe21415, 171fa38c,
 60720a2c, c7604527, 1368cdca…) are from before that rebase.
 
@@ -271,11 +296,16 @@ Known gaps, not fixed:
 **Status (2026-12-08):** on ZenOS `custom` as 33f6a88c "Book
 source badges" and 48ee48f1 "Lift badges above progress bar" (rebased more
 than once, so find them by name; `common/source_badge.lua`, spec
-`spec/lua/unit/source_badge_spec.lua`). Probably in review upstream from
-branch `book-source-badge` (from `dev`; CodeRabbit fix commits up to 2026-12-06,
-and ddc70878 "Let icon packs replace book source badge icons"). `custom`
-also has 44603124 "Let icon packs theme the favorite and read status
-badges", a separate change to ZenOS's own badges.
+`spec/lua/unit/source_badge_spec.lua`). Open upstream as
+[#928](https://github.com/xZenLabs/zen-os/pull/928) (branch
+`book-source-badge`, from `dev`), which is ahead of `custom`: CodeRabbit
+fixes up to 2026-12-06 and ddc70878 "Let icon packs replace book source
+badge icons" (a badge's `name` picks an icon pack's icon; Athenæum already
+gives `name`). The `badge()` contract is the same in both. `custom` also has
+44603124 "Let icon packs theme the favorite and read status badges", a
+separate change to ZenOS's own badges, open as
+[#958](https://github.com/xZenLabs/zen-os/pull/958); #928 and #958
+conflict, so the second to merge needs a rebase.
 Its specs pass, and luacheck finds nothing in its files (the zen-os
 checkout's two `book_sources.lua` warnings, `reader_settings` shadowing,
 are from 6b81afc2, before it).
@@ -884,7 +914,8 @@ sidecar and this device's statistics, so a cloud book shows neither.
 source in featured widget" (first committed 2026-12-02 as 1368cdca "Show a
 book source's progress on Home's featured book"); checked on a device. Not
 in upstream `dev` (checked 2026-12-08); the lines it changes are, so it
-applies there as is. Not opened upstream yet. Needs a spec (Home's provider with a source that knows a
+applies there as is (merges cleanly into `dev` bae7387d). Not opened
+upstream yet. Needs a spec (Home's provider with a source that knows a
 book without a sidecar).
 
 **Plugins lose:** nothing; it's what lets Concordance's synced reading
