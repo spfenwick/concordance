@@ -8,40 +8,36 @@ upstream as #892 on 2026-11-17). Base each PR on upstream's `dev`.
 Each entry: what's wrong in ZenOS, the fix, and what goes away in the
 plugins. When one merges, remove the plugin code and update this file.
 
-Suggested order: 1, 3, 5, 6, 7, then 8 after talking to the maintainer (2 is no longer
-needed by the plugins; 4's remaining part is a low priority since #6 and #9). 9 and 10 are speed fixes that stand alone: any time.
-11 is small and needs only #1 (merged). 12 is a few lines, on `custom` already: any time.
+Still open: 5 (badges, probably in review), 11 and 12 (small, any time), then 8 after
+talking to the maintainer. 2 is no longer needed by the plugins; 4's
+remaining part is a low priority since #6 and #9.
 
-Merged upstream into `dev` (2026-11-26):
+Merged upstream into `dev`:
 - [#911](https://github.com/xZenLabs/zen-os/pull/911) "Ask book sources when
   opening or long-pressing a book anywhere" (branch `book-source-long-press`,
-  merge 0321053f): #1.
+  merge 0321053f, 2026-11-26): #1.
 - [#912](https://github.com/xZenLabs/zen-os/pull/912) "Refresh open views
   when book sources report changes" (branch `refresh-views`, merge
-  6d866c5c): #3 and the views part of #4.
+  6d866c5c, 2026-11-26): #3 and the views part of #4.
+- [#919](https://github.com/xZenLabs/zen-os/pull/919) (branch
+  `book-source-library`, merge 001fd9fb, 2026-11-29; PR description in
+  Athenæum's PR_BOOK_SOURCE_LIBRARY.md): #6 (12817403 "Library book source
+  contract", 1af5eb08 "List library sources' books in folders and the flat
+  view", 887f8ec7 "Keep source books without a file out of selections"), #7
+  (3d60fb97), #10 (390eaa14) and #9 (0566dda5), plus two CodeRabbit fix
+  commits (e7c67c2b, 1c9423ac). With the `library` flag and
+  `isLibraryBook`, as Athenæum's Guard requires.
 
-Ready for a PR (2026-11-28), not opened yet:
-- branch `book-source-library` (pushed; from upstream `dev` after #911 and
-  #912; called `file-less` until 2026-11-28; PR description in
-  PR_BOOK_SOURCE_LIBRARY.md), six
-  commits: #6 (12817403 "Library book source contract", 1af5eb08 "List
-  library sources' books in folders and the flat view", 887f8ec7 "Keep
-  source books without a file out of selections"), #7 (3d60fb97), #10
-  (390eaa14) and #9 (0566dda5). Rebuilt 2026-11-28 to rename the source
-  flag `fileless` to `library`, list only library sources' books in the
-  flat view, and leave out scanned files in every count (see #6).
-  The same commits are on `custom` with other hashes, still with the old
-  `fileless` flag. Athenæum now sets `library = true` and its Guard
-  requires `BookSources.isLibraryBook`, so a `custom` build reports the
-  library as unavailable until it gets the rename too.
+Probably in review: #5 (badges), branch `book-source-badge`. Its CodeRabbit
+fix commits (up to 2026-12-06) suggest an open PR; its number and state
+weren't checked.
 
-Next: #5 (badges), now that #911 and #912 are merged; it has no branch from
-`dev` yet.
-
-Local `custom` (171fa38c) is ahead of `origin/custom` (0539f07d): its last
-three commits were amended (search's wildcards with no "Use patterns"
-option, KOReader v2026.07 and earlier) and need a force-push. `book-source-library`
-has the amended versions.
+`origin/custom` (48ee48f1, checked 2026-12-08) is the fork's `dev`
+(52540fe9, which has #911, #912 and #919) plus five commits: ca7949df
+"Custom release", 6ec4403e (#12), 44603124 "Let icon packs theme the
+favorite and read status badges", 33f6a88c and 48ee48f1 (#5). The older
+`custom` hashes below (986a2ec9, 3b30448d, fd2c9805, bfe21415, 171fa38c,
+60720a2c, c7604527, 1368cdca…) are from before that rebase.
 
 ## 1. Opens and long-presses ask the book sources everywhere
 
@@ -96,8 +92,8 @@ the memo exists to avoid.
 
 **Status (2026-11-25): not needed by the plugins.** #3's
 `BookSources.historyChanged` drops the memo (as merged upstream in
-#912, even with no file browser open, e.g. in the reader; `custom` drops it
-only when the file browser exists). Both plugins now call it instead of
+#912, even with no file browser open, e.g. in the reader; `custom` has
+done the same since it was rebased on `dev`). Both plugins now call it instead of
 `rh:reload(true)`: Concordance's `refreshAfterHistory` tells ZenOS first and
 leaves the file browser's redraw to it; Athenaeum's `History.reconcile` and
 `History.moved` pass the paths they changed. Checked in the emulator
@@ -272,11 +268,14 @@ Known gaps, not fixed:
   badge change only needs a repaint. A lighter `badgesChanged()` could
   repaint, call `SourceBadge.clear()` and reset the failed sources.
 
-**Status (2026-11-27):** committed on ZenOS `custom` as c7604527 "Book
-source badges" and 6fd72626 "Lift badges above progress bar" (rebased since
-77f2e7c8, so find them by name; `common/source_badge.lua`, spec
-`spec/lua/unit/source_badge_spec.lua`). No PR branch from `dev` yet; it can
-be opened now that #911 and #912 are merged.
+**Status (2026-12-08):** on ZenOS `custom` as 33f6a88c "Book
+source badges" and 48ee48f1 "Lift badges above progress bar" (rebased more
+than once, so find them by name; `common/source_badge.lua`, spec
+`spec/lua/unit/source_badge_spec.lua`). Probably in review upstream from
+branch `book-source-badge` (from `dev`; CodeRabbit fix commits up to 2026-12-06,
+and ddc70878 "Let icon packs replace book source badge icons"). `custom`
+also has 44603124 "Let icon packs theme the favorite and read status
+badges", a separate change to ZenOS's own badges.
 Its specs pass, and luacheck finds nothing in its files (the zen-os
 checkout's two `book_sources.lua` warnings, `reader_settings` shadowing,
 are from 6b81afc2, before it).
@@ -315,13 +314,12 @@ the date and size sorts. Books with a file (the Kindle library's) are listed
 where they are, as before. `listingKey()` stays: it keys the saved listing
 cache, which outlives a run.
 
-**Status (2026-11-28, renamed):** committed on `custom` (fd2c9805 "File-less
-book source contract", c6d65fe3 "List file-less books in folders and the
-flat view", 565e9a1d "Keep file-less books out of selections"; still
-`fileless`) and on the `book-source-library` branch (12817403 "Library book source
-contract", 1af5eb08 "List library sources' books in folders and the flat
-view", 887f8ec7 "Keep source books without a file out of selections");
-no upstream PR yet.
+**Status (2026-11-29):** merged upstream into `dev` as
+[#919](https://github.com/xZenLabs/zen-os/pull/919) (branch
+`book-source-library`: 12817403 "Library book source contract", 1af5eb08
+"List library sources' books in folders and the flat view", 887f8ec7 "Keep
+source books without a file out of selections"), with the `library` flag;
+`custom` has it through `dev`.
 About 255 net lines of ZenOS code (+296 −39)
 plus specs, against about 275 for the discarded one. Simpler in kind more
 than size: no item marking, no new contract for covers, one lookup function.
@@ -557,11 +555,11 @@ option or go, as `zenos_groups` did in #6), including the copy of getList's
 search text preparation. Every source's books become searchable, not just
 Athenæum's.
 
-**Status (2026-11-28):** committed on `custom` (bfe21415 "Include file-less
-books in search results") and on `book-source-library` (3d60fb97 "Include library
-sources' books in search results"), on top of #6; no upstream PR yet. It
+**Status (2026-11-29):** merged upstream into `dev` in
+[#919](https://github.com/xZenLabs/zen-os/pull/919) (3d60fb97 "Include library
+sources' books in search results"), on top of #6. It
 needs #6 (`library`, `booksWithoutFile`)
-and should land after #911, like #6. No new hooks: the books are added
+and #911, both in `dev`. No new hooks: the books are added
 where ZenOS's search patch (`modules/filebrowser/patches/search.lua`)
 already calls or overrides KOReader's search, so it only works with ZenOS's
 Search feature on. With it off, KOReader's own search finds files only
@@ -729,9 +727,9 @@ paths get a `stat` before `realpath()` (a deleted book's history entry: no
 `realpath()`, and the `stat` is fast once cached); listed folders, known to
 be there, get neither, as before.
 
-**Status (2026-11-28):** committed on `custom` (171fa38c "Optimise
-file-less library rebuild") and on `book-source-library` (0566dda5 "Don't look up
-library sources' books when sorting by last read"); no upstream PR yet
+**Status (2026-11-29):** merged upstream into `dev` in
+[#919](https://github.com/xZenLabs/zen-os/pull/919) (0566dda5 "Don't look up
+library sources' books when sorting by last read")
 (both files plus specs: `isLibraryBook` in `book_sources_spec.lua`; "resolves only paths that are
 there for last-read sorting" in `filebrowser_item_table_cache_spec.lua`).
 `./spec/run lua` passes apart from the two updater specs that always fail.
@@ -785,9 +783,9 @@ Athenæum → CoverBrowser; nothing in ZenOS wraps
   `isExtractingInBackground()`: the poll needs the source's busy state, or
   CoverBrowser asks for the source's covers again and again.
 
-**Status (2026-11-28):** committed on `custom` (60720a2c "File-less cover
-downloads") and on `book-source-library` (390eaa14 "Don't hold up cover extraction
-for a source's cover downloads"); no upstream PR yet
+**Status (2026-11-29):** merged upstream into `dev` in
+[#919](https://github.com/xZenLabs/zen-os/pull/919) (390eaa14 "Don't hold up cover extraction
+for a source's cover downloads")
 (`cover_preload.lua`,
 four specs under "books whose covers a source fetches" in
 `filebrowser_cover_preload_spec.lua`). `./spec/run lua`: 3,210 pass; the
@@ -835,7 +833,8 @@ an open History list: its listeners are the item table cache and Home.
   also covers other `historyChanged` callers; Athenæum's `historyOpts`
   calls `historyChanged` already, so it needs no change then.
 
-**Status (2026-11-27):** not started. Small: a few lines in
+**Status (2026-12-08):** not started (upstream `dev`'s and `custom`'s
+`patches/history.lua` don't set `_zen_is_history`). Small: a few lines in
 `patches/history.lua` plus a spec. Base it on upstream `dev` (#911 is in).
 
 **Plugins lose:** Athenæum's `FileManagerHistory:onShowHist` hook and
@@ -881,10 +880,11 @@ pct)` then gives "reading" or "on hold". Books with a sidecar, and books no
 source knows, are unchanged. Page numbers and time left still need the
 sidecar and this device's statistics, so a cloud book shows neither.
 
-**Status (2026-12-02):** on `custom` as 1368cdca "Show a book source's
-progress on Home's featured book" (fast-forward from f7e85e7c); checked on a
-device. The same lines are in upstream `dev`, so it applies there as is. Not
-opened upstream yet. Needs a spec (Home's provider with a source that knows a
+**Status (2026-12-08):** on `custom` as 6ec4403e "Use progress from book
+source in featured widget" (first committed 2026-12-02 as 1368cdca "Show a
+book source's progress on Home's featured book"); checked on a device. Not
+in upstream `dev` (checked 2026-12-08); the lines it changes are, so it
+applies there as is. Not opened upstream yet. Needs a spec (Home's provider with a source that knows a
 book without a sidecar).
 
 **Plugins lose:** nothing; it's what lets Concordance's synced reading
