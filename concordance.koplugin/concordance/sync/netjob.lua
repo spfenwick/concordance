@@ -793,6 +793,16 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                 if s > top then top = s end
             end
         end
+        -- What this sync uploaded (step 3), which the listing (step 2)
+        -- doesn't have. Left out, it would sit between the pack's range and
+        -- the pack's own number, so every later run would start at it and
+        -- stop at the pack after one segment: never packed.
+        local up_seq = stream.uploaded_name and stream.uploaded_seq
+        if up_seq and not segs[up_seq] then
+            segs[up_seq] = { name = stream.uploaded_name, size = stream.pending and stream.pending.size }
+            listed[stream.uploaded_name] = true
+            if up_seq > top then top = up_seq end
+        end
 
         -- Segments of packs made long enough ago.
         for _, p in ipairs(P.delete or {}) do

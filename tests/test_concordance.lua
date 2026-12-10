@@ -1541,6 +1541,28 @@ do
     check(#r.packed == 1 and r.packed[1].first == 41 and r.packed[1].last == 80,
         "then the next 40 (got " .. tostring(r.packed[1] and r.packed[1].first) .. "-"
         .. tostring(r.packed[1] and r.packed[1].last) .. ")")
+
+    -- A segment uploaded in the same sync as a pack is made (after the
+    -- listing) goes into it. Left out, it sat between the pack's range and
+    -- the pack, and every later run stopped at the pack after it: never packed.
+    local y = memTransport()
+    y.files["devices"] = true
+    y.files["devices/dev1"] = true
+    for i = 1, 120 do y.files["devices/dev1/" .. Codec.segmentName(i)] = seg(i) end
+    local up = TMP .. "/pack-upload.zst"
+    local up_data = seg(121)
+    S.writeFile(up, up_data)
+    r = NetJob.run({ device_id = "dev1", meta_path = meta, seen = {}, tmp_dir = tmp, full_list = true,
+                     pending = { path = up, size = #up_data }, pack = { caps = { stats = 20000 } } }, y)
+    check(r.uploaded and r.uploaded.name == Codec.segmentName(121), "uploaded as 121")
+    check(#r.packed == 1 and r.packed[1].first == 1 and r.packed[1].last == 121 and r.packed[1].name == Codec.segmentName(122),
+        "the pack made in the same sync holds it (got " .. tostring(r.packed[1] and r.packed[1].first) .. "-"
+        .. tostring(r.packed[1] and r.packed[1].last) .. ")")
+    S.writeFile(tmp .. "/same.zst", y.files["devices/dev1/" .. Codec.segmentName(122)])
+    assert(Zstd.decompressFile(tmp .. "/same.zst", tmp .. "/same.jsonl"))
+    local sh = Codec.readSegment(tmp .. "/same.jsonl")
+    check(sh and sh.events == 121, "with its reading (got " .. tostring(sh and sh.events) .. ")")
+    os.remove(up)
 end
 -- Tiers: packs aren't taken into the next pack; enough of a tier make one
 -- of the next. With MIN 3: packs of 3 segments, 3 of those make one of
