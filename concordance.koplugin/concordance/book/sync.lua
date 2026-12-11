@@ -21,7 +21,9 @@ data side is concordance/book/store.lua.
   opened (so opening a book where another device's progress was written
   doesn't send this device's older place). Written into closed books with a
   status, never into the open one. ZenOS's "mark unread" (status, progress
-  and place all removed) sends a clear.
+  and place all removed) sends a clear. The place in the book itself
+  (last_xpointer, last_page) is never sent or written: that's KOReader's
+  progress sync's.
 --]]
 
 local BookFormat = require("concordance/book/format")
@@ -42,8 +44,7 @@ BookSync.READ_VERSION = 2
 -- ui_manager, and optionally readerUI(), docsettings, readhistory,
 -- lfs, booklist, event, global_settings (G_reader_settings), incognito()
 -- (ZenOS's incognito mode is on: the open book isn't read or written, nor
--- closed books written), sync_position() ("Sync reading position" is on:
--- the merged position is written into closed books)
+-- closed books written)
 function BookSync.new(deps)
     local self = setmetatable({ deps = deps }, BookSync)
     self.log = deps.logger
@@ -146,17 +147,6 @@ function BookSync:_metaValues(values, times, path)
     end
 end
 
---- The position property and value for a sidecar's last_xpointer or
--- last_page (XPointer first: reflowable books keep it), or nil.
-local function positionOf(xpointer, page)
-    if type(xpointer) == "string" and xpointer ~= "" then
-        return BookFormat.positionProp("rolling"), xpointer
-    end
-    if type(page) == "number" and page >= 1 and page % 1 == 0 then
-        return BookFormat.positionProp("paging"), page
-    end
-end
-
 local function handmadeValue(items, enabled, kind)
     if type(items) ~= "table" or #items == 0 then return false end
     return { enabled = enabled and true or false, items = copyItems(items, kind) }
@@ -233,12 +223,6 @@ function BookSync:readClosed(path, ds)
     local sidecar = DocSettings.findSidecarFile and DocSettings:findSidecarFile(path)
     local t = sidecar and self:_lfs().attributes(sidecar, "modification")
     if t then times[BookFormat.PROGRESS] = t end
-    -- The position, when there is one (a missing one is never a clear).
-    local pos_prop, pos = positionOf(ds:readSetting("last_xpointer"), ds:readSetting("last_page"))
-    if pos_prop then
-        values[pos_prop] = pos
-        if t then times[pos_prop] = t end
-    end
     -- No status: a new or reset sidecar.
     local reset_marker = ds:readSetting("docsettings_reset_done") == true
     local fresh = values.status == false or reset_marker
@@ -308,19 +292,6 @@ function BookSync:_openProgress(ui)
     return nil, live
 end
 
---- The open book's position now (as KOReader will save it): the property
--- and value, or nil.
-function BookSync:_livePosition(ui)
-    local ok, prop, v = pcall(function()
-        if type(ui.paging) == "table" and type(ui.paging.getLastProgress) == "function" then
-            return positionOf(nil, ui.paging:getLastProgress())
-        elseif type(ui.rolling) == "table" and type(ui.rolling.getLastProgress) == "function" then
-            return positionOf(ui.rolling:getLastProgress(), nil)
-        end
-    end)
-    if ok then return prop, v end
-end
-
 --- Records the open book's changes. Returns the summary (see
 -- BookStore:observe) and the book, or nil and why.
 function BookSync:observe(ui)
@@ -328,16 +299,9 @@ function BookSync:observe(ui)
     if not book then return nil, why end
     local values, times = self:readOpen(ui, book)
     local progress, unchanged = self:_openProgress(ui)
-    -- The position goes with the progress: recorded when it is, at the same time.
-    local pos_prop, pos = self:_livePosition(ui)
     if progress then
-        local t = self.deps.now() -- changed while open: now, even on a first look
         values[BookFormat.PROGRESS] = progress
-        times[BookFormat.PROGRESS] = t
-        if pos_prop then
-            values[pos_prop] = pos
-            times[pos_prop] = t
-        end
+        times[BookFormat.PROGRESS] = self.deps.now() -- changed while open: now, even on a first look
     end
     local fresh = self.loaded and self.loaded.ui == ui and self.loaded.fresh
     if fresh and not (values.status == "reading" and self.deps.store:statusCleared(book.md5)) then
@@ -353,8 +317,6 @@ function BookSync:observe(ui)
     if unchanged then
         -- Not moved: what's in the sidecar now is this device's own place,
         -- not a change; the merged progress goes back in once it's closed.
-        -- (The position needs no such note: the book opened at the one in
-        -- its sidecar, which is what was last seen.)
         self.deps.store:applied(book.md5, { [BookFormat.PROGRESS] = unchanged })
     end
     if res.skipped > 0 then self.log.warn("Concordance:", res.skipped, "book properties of", book.path, "can't be synced") end
@@ -572,17 +534,13 @@ function BookSync:writeClosed(path)
     local book, values, ds = self:_observeClosed(path, self:signature(path))
     if not book then return 0 end
     local closed = {}
-    local sync_position = self:_syncPosition()
     for prop, v in pairs(values) do
-        if BookFormat.CLOSED_PROPS[prop] or (sync_position and BookFormat.positionKind(prop)) then
-            closed[prop] = v
-        end
+        if BookFormat.CLOSED_PROPS[prop] then closed[prop] = v end
     end
     local ops = store:plan(book.md5, closed)
-    local summary_ops, meta_ops, progress_op, position_op = {}, {}, nil, nil
+    local summary_ops, meta_ops, progress_op = {}, {}, nil
     for _, op in ipairs(ops) do
         if op.prop == BookFormat.PROGRESS then progress_op = op
-        elseif BookFormat.positionKind(op.prop) then position_op = op
         else table.insert(BookFormat.metaKey(op.prop) and meta_ops or summary_ops, op) end
     end
     local n = 0
@@ -606,15 +564,6 @@ function BookSync:writeClosed(path)
             n = n + 1
         end
     end
-    -- The position: never cleared (the book keeps its own place), and only
-    -- when it's as new as the progress (see _positionCurrent).
-    if position_op and position_op.value ~= nil and BookFormat.STATUSES[summary.status]
-            and self:_positionCurrent(book.md5, position_op.prop) then
-        local kind = BookFormat.positionKind(position_op.prop)
-        ds:saveSetting(kind == "rolling" and "last_xpointer" or "last_page", position_op.value)
-        dirty = true
-        n = n + 1
-    end
     if dirty then ds:flush() end
     if #meta_ops > 0 and self:_writeMeta(path, ds, meta_ops) then n = n + #meta_ops end
     if n > 0 then
@@ -626,24 +575,6 @@ function BookSync:writeClosed(path)
     local book2, values2 = self:readClosed(path)
     if book2 then store:applied(book2.md5, values2, path, self:signature(path)) end
     return n
-end
-
---- Whether "Sync reading position" is on (deps.sync_position).
-function BookSync:_syncPosition()
-    if not self.deps.sync_position then return false end
-    local ok, on = pcall(self.deps.sync_position)
-    return ok and on == true
-end
-
---- Whether the merged position is the place the merged progress is from:
--- recorded together (same device), or later. A device before 0.4.5 sends
--- progress without a position, so the position from an earlier reading
--- would be behind it; the book then keeps its own place.
-function BookSync:_positionCurrent(md5, pos_prop)
-    local recs = self.deps.store:records(md5, { pos_prop, BookFormat.PROGRESS })
-    local p, g = recs[pos_prop], recs[BookFormat.PROGRESS]
-    if not p or p.deleted then return false end
-    return g == nil or p.device == g.device or p.updated >= g.updated
 end
 
 --- Runs fn(path, known) for each book file, a chunk per UI tick, then done().

@@ -1057,13 +1057,11 @@ do
     tap("Use this folder")
     check(dialog().title:find("What to sync", 1, true), "then what to sync")
     tap("Highlights, notes and bookmarks") -- off
-    tap("Book status, collections and history") -- off: reading position can't be on
-    local position_enabled
+    local position_offered = false
     for _, row in ipairs(dialog().buttons) do
-        for _, b in ipairs(row) do if b.text:find("Reading position", 1, true) then position_enabled = b.enabled end end
+        for _, b in ipairs(row) do if b.text:find("Reading position", 1, true) then position_offered = true end end
     end
-    check(position_enabled == false, "reading position needs book status")
-    tap("Book status, collections and history") -- on again
+    check(not position_offered, "reading position isn't offered (KOReader's progress sync's)")
     tap("Next")
     check(dialog().title:find("Sync server: Home (other devices have synced there)", 1, true)
         and dialog().title:find("Sync: Reading statistics, Book status, collections and history", 1, true),

@@ -958,7 +958,7 @@ Turn off KOReader's "Export annotations on book closing" (in the reader's Bookma
         {
             text = _("Book status, collections and history"),
             help_text_func = function()
-                local text = _([[Book status (reading, on hold, finished), rating, review, custom metadata (title, authors, series…), the handmade table of contents and hidden flows, collections and favorites, and the reading history (a book read on another device goes into this device's history at the time it was read; books removed from the history aren't removed elsewhere).]])
+                local text = _([[Book status (reading, on hold, finished), rating, review, custom metadata (title, authors, series…), the handmade table of contents and hidden flows, collections and favorites, the reading history (a book read on another device goes into this device's history at the time it was read; books removed from the history aren't removed elsewhere), and how far through each book you are (the percentage the file browser shows). The place in the book itself is left to KOReader's Progress sync.]])
                 if package.loaded["athenaeum/library"] then
                     text = text .. "\n\n" .. _([[Athenæum uses it to show what you've read on cloud books.]])
                 end
@@ -966,17 +966,6 @@ Turn off KOReader's "Export annotations on book closing" (in the reader's Bookma
             end,
             checked_func = Plugin.syncBooks,
             callback = function() set("sync_books", not Plugin.syncBooks()) end,
-        },
-        {
-            text = _("Reading position"),
-            help_text = _([[A book that isn't open gets the place you reached on another device, so it opens there even offline. On by default. KOReader's Progress sync still keeps your place while you read, and decides where a book goes once it's open: if its server has a different place, it moves there (or asks) as it does today.
-Only for books with a status, and between versions with the same text. Needs Book status, collections and history.]]),
-            enabled_func = Plugin.syncBooks,
-            checked_func = Plugin.syncPosition,
-            callback = function()
-                -- On unless false: nothing saved for on.
-                if Plugin.syncPosition() then set("sync_position", false) else set("sync_position", nil) end
-            end,
         },
     }
 end
@@ -987,10 +976,9 @@ function Concordance:whatToSyncText()
     if Plugin.syncStats() then table.insert(on, _("statistics")) end
     if Plugin.syncHighlights() then table.insert(on, _("highlights")) end
     if Plugin.syncBooks() then table.insert(on, _("books")) end
-    if Plugin.syncPosition() and Plugin.syncBooks() then table.insert(on, _("position")) end
     if #on == 0 then return _("What to sync: nothing") end
-    if #on >= 3 and Plugin.syncStats() and Plugin.syncHighlights() and Plugin.syncBooks() then
-        return Plugin.syncPosition() and _("What to sync: all") or _("What to sync: all but position")
+    if #on == 3 then
+        return _("What to sync: all")
     end
     return T(_("What to sync: %1"), table.concat(on, ", "))
 end

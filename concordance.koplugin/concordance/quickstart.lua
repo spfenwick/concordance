@@ -230,7 +230,6 @@ local WHAT = {
     { key = "stats", text = _("Reading statistics") },
     { key = "highlights", text = _("Highlights, notes and bookmarks") },
     { key = "books", text = _("Book status, collections and history") },
-    { key = "position", text = _("Reading position") },
 }
 
 local function whatStep()
@@ -240,7 +239,6 @@ local function whatStep()
         if not state.what then
             state.what = {
                 stats = Plugin.syncStats(), highlights = Plugin.syncHighlights(), books = Plugin.syncBooks(),
-                position = Plugin.syncPosition(),
             }
         end
         return state.what
@@ -250,10 +248,8 @@ local function whatStep()
         local choices = {}
         for _i, w in ipairs(WHAT) do
             local on = what[w.key]
-            local enabled = w.key ~= "position" or what.books
             table.insert(choices, {
-                text = ((on and enabled) and "☑ " or "☐ ") .. w.text,
-                enabled = enabled,
+                text = (on and "☑ " or "☐ ") .. w.text,
                 callback = function()
                     what[w.key] = not what[w.key]
                     step.show(W, state)
@@ -261,7 +257,7 @@ local function whatStep()
             })
         end
         table.insert(choices, { text = _("Next"), callback = function() W:next() end })
-        local text = _("What Concordance keeps the same on your devices. Each can be changed later in Tools → Concordance → What to sync. Reading position needs book status.")
+        local text = _("What Concordance keeps the same on your devices. Each can be changed later in Tools → Concordance → What to sync.")
         if Plugin.statsPluginOff() then
             text = text .. "\n\n" .. _("Reading statistics is turned off in KOReader, so statistics won't be synced until it's on.")
         end
@@ -271,7 +267,7 @@ local function whatStep()
         local what = current(state)
         local on = {}
         for _i, w in ipairs(WHAT) do
-            if what[w.key] and (w.key ~= "position" or what.books) then table.insert(on, w.text) end
+            if what[w.key] then table.insert(on, w.text) end
         end
         return T(_("Sync: %1"), #on > 0 and table.concat(on, ", ") or _("nothing"))
     end
@@ -282,7 +278,6 @@ local function whatStep()
         if what.stats then s.auto_stats = nil else s.auto_stats = false end
         if what.highlights then s.auto_annotations = nil else s.auto_annotations = false end
         s.sync_books = what.books == true
-        if what.position then s.sync_position = nil else s.sync_position = false end
         Plugin.saveSettings()
     end
     return step

@@ -67,10 +67,9 @@ Tools → Concordance, in both the file browser and the reader:
 - **What to sync: *all*** → **Reading statistics**, **Highlights, notes
   and bookmarks**, **Book status, collections and history** (status,
   rating, review, metadata, the handmade table of contents, hidden flows,
-  collections and favorites, the reading history), each on unless you turn
-  it off, and **Reading position** (on by default: writes other devices'
-  reading positions into closed books, BOOKDATA.md, Reading position; needs
-  book status). Each applies to every sync, automatic or asked for. The row
+  collections and favorites, the reading history, the progress
+  percentage), each on unless you turn it off. The place in a book is left
+  to KOReader's progress sync (BOOKDATA.md, Reading position). Each applies to every sync, automatic or asked for. The row
   says what's on. When KOReader's Reading statistics plugin is off, its item
   says so: statistics aren't synced until it's on. With highlights synced
   and KOReader's "Export annotations on book closing" on, Concordance warns
@@ -147,7 +146,7 @@ In KOReader's `settings/concordance/` folder:
   server's name; no password: that stays in Cloud storage's
   `cloudstorage.lua`), folder, what to sync (`auto_stats`,
   `auto_annotations`: highlights, `sync_books`: book data, which follows
-  `auto_annotations` until set; `sync_position`), "Turn on Wi-Fi for
+  `auto_annotations` until set), "Turn on Wi-Fi for
   automatic syncs",
   and `time_limit` (seconds before the network step of a statistics sync is
   stopped, default 180; not in the menu). **Fine to sync**: add

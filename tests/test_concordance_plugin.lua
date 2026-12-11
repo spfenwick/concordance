@@ -205,14 +205,8 @@ do
     local what = {}
     for _, it in ipairs(item("What to sync").sub_item_table_func()) do what[#what + 1] = it.text or it.text_func() end
     check(table.concat(what, " | ") == "Reading statistics | Highlights, notes and bookmarks"
-        .. " | Book status, collections and history | Reading position", "What to sync: " .. table.concat(what, " | "))
-    check(item("What to sync: all") and not item("What to sync: all but position"), "everything on by default, reading position too")
-    item("What to sync", "Reading position").callback()
-    local CP = require("concordance/plugin")
-    check(CP.settings().sync_position == false and not CP.syncPosition() and item("What to sync: all but position"),
-        "reading position turned off: saved as false, and said")
-    item("What to sync", "Reading position").callback()
-    check(CP.settings().sync_position == nil and CP.syncPosition(), "and on again: nothing saved")
+        .. " | Book status, collections and history", "What to sync: " .. table.concat(what, " | "))
+    check(item("What to sync: all"), "everything on by default")
 end
 
 local P = require("concordance/plugin")

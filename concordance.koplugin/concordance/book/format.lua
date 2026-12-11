@@ -15,8 +15,9 @@ device. Each is a property of a book, identified by (md5, prop):
     progress            how far through the book (0 to 1), KOReader's
                         percent_finished: for display
     pos.<kind>          the reading position: an XPointer (rolling) or a
-                        page number (paging); written into closed books
-                        only with "Sync reading position" on
+                        page number (paging); sent by versions before
+                        0.90.9, now neither sent nor written (the place is
+                        KOReader's progress sync's)
 
 Collections themselves are properties of a record that isn't a book, its
 MD5 "collections" (BookFormat.COLLECTIONS): coll.<id> -> { name }. The ID
@@ -86,11 +87,11 @@ BookFormat.PROGRESS = "progress"
 BookFormat.PROGRESS_SCALE = 10000 -- 0.01 %: the value survives KOReader saving it (14 digits)
 BookFormat.CLOSED_PROPS[BookFormat.PROGRESS] = true
 
---- The reading position (KOReader's last_xpointer or last_page), recorded
--- with the progress: same moments, same times. Not a closed-book property
--- like the rest: written into closed books (with the progress) only when the
--- device's "Sync reading position" setting is on, never into the open one,
--- and never cleared (see docs/BOOKDATA.md, Reading position).
+--- The reading position (KOReader's last_xpointer or last_page). Versions
+-- before 0.90.9 sent it with the progress; it's still known, so their
+-- records merge quietly, but it's no longer sent or written into books:
+-- the place is left to KOReader's progress sync (see docs/BOOKDATA.md,
+-- Reading position).
 BookFormat.POSITION = "pos"
 
 --- The position property for a kind ("rolling" or "paging").

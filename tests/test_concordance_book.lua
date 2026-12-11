@@ -128,9 +128,7 @@ local function newDev(name, opts)
         event = { new = function(_, n, a) return { name = n, args = a } end },
         ui_manager = { broadcastEvent = function(_, ev) table.insert(d.events, ev) end, setDirty = function() end },
         global_settings = { readSetting = function() return nil end },
-        sync_position = function() return d.sync_position == true end,
     }
-    d.sync_position = opts and opts.sync_position or false
     return d
 end
 function Dev:run()
@@ -649,7 +647,7 @@ do
     lfs.touch(sdrDir(pa) .. "/metadata.epub.lua", clock, clock)
     a.sync:refresh(); a:run()
     check(a:merged(MD, "progress") == BookFormat.progressValue(0.42), "progress from a closed book recorded")
-    check(a:send(b) == 2, "progress and position sent")
+    check(a:send(b) == 1, "progress sent, not the position")
     b.sync:afterSync(nil); b:run()
     local db = readSidecar(pb)
     check(db.percent_finished == BookFormat.progressValue(0.42), "written into B's closed book: " .. tostring(db.percent_finished))
@@ -758,16 +756,15 @@ do
         "the clear removes B's progress, not its place or status")
 end
 
--- Reading position ("Sync reading position", off by default) -----------------------------
+-- Reading position: left to KOReader's progress sync -----------------------------------
 do
     check(BookFormat.known("pos.rolling") and BookFormat.known("pos.paging") and not BookFormat.known("pos.other")
-        and BookFormat.isPositionProp("pos.rolling") and not BookFormat.isGroupProp("pos.rolling")
-        and not BookFormat.CLOSED_PROPS["pos.rolling"], "position: known, shared by matching versions only")
+        and not BookFormat.CLOSED_PROPS["pos.rolling"], "position: still known (older versions send it), not written")
     check(BookFormat.validValue("pos.rolling", "/body/x") and not BookFormat.validValue("pos.rolling", "")
         and BookFormat.validValue("pos.paging", 3) and not BookFormat.validValue("pos.paging", 0)
         and not BookFormat.validValue("pos.paging", 2.5), "position: an XPointer or a page number")
 
-    local a, b, c = newDev("pos-a"), newDev("pos-b"), newDev("pos-c", { sync_position = true })
+    local a, b, old = newDev("pos-a"), newDev("pos-b"), newDev("pos-old")
     local MD = string.rep("6", 32)
     local X1, X2, X3 = "/body/DocFragment[2]/body/p/text().0", "/body/DocFragment[9]/body/p/text().0",
         "/body/DocFragment[15]/body/p/text().0"
@@ -777,143 +774,81 @@ do
         dev.sync:refresh(); dev:run()
         return p
     end
-    local pa, pb, pc = start(a), start(b), start(c)
-    a:send(b, c); b:send(a, c); c:send(a, b)
+    local pa, pb = start(a), start(b)
+    a:send(b); b:send(a)
+    check(a:merged(MD, "pos.rolling") == nil, "closed book: no position recorded")
 
-    -- A reads on; B (setting off) gets the progress only, C (on) the place too.
+    -- A reads on in a closed book: only the progress goes to B.
     tick(100)
     local da = readSidecar(pa)
     da.percent_finished, da.last_xpointer = 0.4, X2
     writeSidecar(pa, da)
     lfs.touch(sdrDir(pa) .. "/metadata.epub.lua", clock, clock)
     a.sync:refresh(); a:run()
-    check(a:merged(MD, "pos.rolling") == X2, "position recorded with the progress")
-    local _, pupd = a:merged(MD, "progress")
-    local _, xupd = a:merged(MD, "pos.rolling")
-    check(pupd == xupd, "position and progress recorded at the same time")
-    a:send(b, c)
+    check(a:merged(MD, "pos.rolling") == nil, "closed book read on: still no position recorded")
+    check(a:send(b) == 1, "only the progress sent")
     b.sync:afterSync(nil); b:run()
-    c.sync:afterSync(nil); c:run()
-    local db, dc = readSidecar(pb), readSidecar(pc)
-    check(db.percent_finished == 0.4 and db.last_xpointer == X1, "setting off: progress written, place kept")
-    check(dc.percent_finished == 0.4 and dc.last_xpointer == X2, "setting on: place written too")
-    check(c.store:counts().write == 0 and c.store:counts().outbox == 0, "nothing left to write, nothing echoed back")
-    c.sync:refresh(); c:run()
-    check(c.store:counts().outbox == 0, "C's refresh after writing finds no changes")
+    local db = readSidecar(pb)
+    check(db.percent_finished == 0.4 and db.last_xpointer == X1, "progress written, B's place kept")
 
-    -- C opens the book (at X2) and reads to X3: recorded from the open book.
-    local function reader(dev, path, live, xp)
-        local doc = readSidecar(path)
-        local ui = {
-            document = { file = path }, doc_props = { title = "Pos" },
-            doc_settings = { readSetting = function(_, k) return doc[k] end, saveSetting = function(_, k, v) doc[k] = v end,
-                             getCustomMetadataFile = function() end },
-            view = { footer = { percent_finished = live } },
-            rolling = { xpointer = xp, getLastProgress = function(r) return r.xpointer end },
-        }
-        ui.dialog = ui
-        ui._doc = doc
-        dev.ui = ui
-        return ui
-    end
-    local function close(dev, ui)
-        ui._doc.percent_finished, ui._doc.last_xpointer = ui.view.footer.percent_finished, ui.rolling.xpointer
-        writeSidecar(ui.document.file, ui._doc)
-        dev.sync:onClose(ui)
-        dev.ui = nil
-    end
+    -- A reads on in the open book: the progress is recorded, the place isn't.
     tick(100)
-    local uc = reader(c, pc, 0.4, X2)
-    c.sync:onReaderReady(uc)
-    tick(5)
-    uc.view.footer.percent_finished, uc.rolling.xpointer = 0.7, X3
-    close(c, uc)
-    check(c:merged(MD, "pos.rolling") == X3 and c:merged(MD, "progress") == 0.7, "open book: place recorded with the progress")
-    c:send(a, b)
-
-    -- A opens it at its own older place and closes without moving: nothing
-    -- sent, and (with the setting on) C's place goes back in.
-    a.sync_position = true
-    tick(100)
-    local ua = reader(a, pa, 0.4, X2)
+    local doc = readSidecar(pa)
+    local ua = {
+        document = { file = pa }, doc_props = { title = "Pos" },
+        doc_settings = { readSetting = function(_, k) return doc[k] end, saveSetting = function(_, k, v) doc[k] = v end,
+                         getCustomMetadataFile = function() end },
+        view = { footer = { percent_finished = 0.4 } },
+        rolling = { xpointer = X2, getLastProgress = function(r) return r.xpointer end },
+    }
+    ua.dialog = ua
+    a.ui = ua
     a.sync:onReaderReady(ua)
     tick(5)
-    close(a, ua)
-    check(a.store:counts().outbox == 0, "opened, not moved: A's older place isn't sent")
-    a.sync:afterSync(nil); a:run()
-    da = readSidecar(pa)
-    check(da.last_xpointer == X3 and da.percent_finished == 0.7, "C's place and progress put back after closing")
-
-    -- A device before 0.4.5 (progress, no position) reads further: the older
-    -- position isn't written over the newer progress.
-    local old = newDev("pos-old")
-    local po = start(old)
-    tick(100)
-    local dold = readSidecar(po)
-    dold.percent_finished, dold.last_xpointer = 0.9, "/body/DocFragment[30]/body/p/text().0"
-    writeSidecar(po, dold)
-    lfs.touch(sdrDir(po) .. "/metadata.epub.lua", clock, clock)
-    old.sync:refresh(); old:run()
-    local conn = old.store:open()
-    conn:exec("DELETE FROM book_outbox WHERE prop LIKE 'pos.%';")
-    conn:close()
-    b.sync_position = true
-    old:send(b, c)
+    ua.view.footer.percent_finished, ua.rolling.xpointer = 0.7, X3
+    doc.percent_finished, doc.last_xpointer = 0.7, X3
+    writeSidecar(pa, doc)
+    a.sync:onClose(ua)
+    a.ui = nil
+    check(a:merged(MD, "progress") == 0.7 and a:merged(MD, "pos.rolling") == nil,
+        "open book: progress recorded, no position")
+    a:send(b)
     b.sync:afterSync(nil); b:run()
-    c.sync:afterSync(nil); c:run()
-    db, dc = readSidecar(pb), readSidecar(pc)
-    check(dc.percent_finished == 0.9 and dc.last_xpointer == X3, "progress without a position: the place stays")
-    check(db.percent_finished == 0.9 and db.last_xpointer == X1,
-        "progress without a position: an older place from another device isn't written (" .. tostring(db.last_xpointer) .. ")")
+    db = readSidecar(pb)
+    check(db.percent_finished == 0.7 and db.last_xpointer == X1, "B gets the progress, keeps its place")
 
-    -- Never cleared: ZenOS's "mark unread" on A leaves C's place.
+    -- A device before 0.90.9 still sends positions: merged quietly, never written.
     tick(100)
-    da = readSidecar(pa)
-    da.summary.status, da.percent_finished, da.last_xpointer = nil, nil, nil
-    writeSidecar(pa, da)
-    lfs.touch(sdrDir(pa) .. "/metadata.epub.lua", clock, clock)
-    a.sync:refresh(); a:run()
-    a:send(c)
-    c.sync:afterSync(nil); c:run()
-    dc = readSidecar(pc)
-    check(dc.percent_finished == nil and dc.last_xpointer == X3, "mark unread: progress cleared, place kept")
+    local po = start(old)
+    old.store:observe{ md5 = MD, values = { ["pos.rolling"] = X3, progress = 0.8 },
+                       times = { ["pos.rolling"] = clock, progress = clock }, now = clock, device = "pos-old" }
+    old:send(b)
+    check(b:merged(MD, "pos.rolling") == X3, "an older version's position merges")
+    b.sync:afterSync(nil); b:run()
+    db = readSidecar(pb)
+    check(db.percent_finished == 0.8 and db.last_xpointer == X1, "its progress written, its position not")
+    check(b.store:counts().write == 0, "nothing left to write")
+    check(po, "book")
 
-    -- Not into a book without a status, even when something else is written.
-    local MN = string.rep("4", 32)
-    local na = a:book("nostatus", { partial_md5_checksum = MN, summary = { status = "reading", modified = "2026-01-01" },
-                                    percent_finished = 0.3, last_xpointer = X2 })
-    local nc = c:book("nostatus", { partial_md5_checksum = MN, last_xpointer = X1 })
-    lfs.touch(sdrDir(nc) .. "/metadata.epub.lua", 1000, 1000) -- C's place is older than A's
-    a.sync:refresh(); a:run()
-    c.sync:refresh(); c:run()
-    tick(5)
-    a.store:setBook(MN, { status = false, rating = 4 }, { now = clock, device = "pos-a" })
-    a:send(c)
-    c.sync:afterSync(nil); c:run()
-    check(c:merged(MN, "pos.rolling") == X2, "A's place is the merged one")
-    local dn = readSidecar(nc)
-    check(dn.summary and dn.summary.rating == 4, "a book without a status: the rating written")
-    check(dn.last_xpointer == X1 and dn.percent_finished == nil, "a book without a status: no place or progress written")
-    check(na, "book")
-
-    -- Paging books: the page number.
+    -- Paging books: the page isn't written either.
     local MP = string.rep("5", 32)
     local qa = a:book("scan", { partial_md5_checksum = MP, summary = { status = "reading", modified = "2026-01-01" },
                                 percent_finished = 0.2, last_page = 4 })
-    local qc = c:book("scan", { partial_md5_checksum = MP, summary = { status = "reading", modified = "2026-01-01" },
+    local qb = b:book("scan", { partial_md5_checksum = MP, summary = { status = "reading", modified = "2026-01-01" },
                                 percent_finished = 0.2, last_page = 4 })
     a.sync:refresh(); a:run()
-    c.sync:refresh(); c:run()
-    a:send(c); c:send(a)
+    b.sync:refresh(); b:run()
+    a:send(b); b:send(a)
     tick(100)
     local dq = readSidecar(qa)
     dq.percent_finished, dq.last_page = 0.5, 40
     writeSidecar(qa, dq)
     lfs.touch(sdrDir(qa) .. "/metadata.epub.lua", clock, clock)
     a.sync:refresh(); a:run()
-    a:send(c)
-    c.sync:afterSync(nil); c:run()
-    check(readSidecar(qc).last_page == 40, "paging: the page written")
+    a:send(b)
+    b.sync:afterSync(nil); b:run()
+    local dqb = readSidecar(qb)
+    check(dqb.percent_finished == 0.5 and dqb.last_page == 4, "paging: progress written, the page kept")
 end
 
 -- Upgrading from 0.4.1: books already read before progress was synced --------------------
