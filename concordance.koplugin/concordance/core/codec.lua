@@ -296,6 +296,14 @@ function Codec.bookLine(b)
     return table.concat(parts)
 end
 
+local function str(v) return v == nil and "" or tostring(v) end
+
+--- Tie-break between book records with the same last_open, so that rows
+-- only other devices use converge whatever the order.
+function Codec.bookMetaKey(b)
+    return table.concat({ str(b.title), str(b.authors), str(b.series), str(b.language), str(b.pages) }, "\0")
+end
+
 function Codec.headerLine(device_id, created)
     return Codec.encode{
         t = "h", format = Codec.FORMAT, v = Codec.VERSION, minor = Codec.MINOR,

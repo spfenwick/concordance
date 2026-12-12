@@ -1271,6 +1271,57 @@ do
     check(X:dump() == Y:dump() and books(X) == books(Y) and X:totalsMatch() and Y:totalsMatch(),
         "statistics: the pack gives the same readings, books and totals as its segments")
 
+    -- Book records: the newest of each book, not one per session; and with
+    -- series and languages missing from some, still what the segments in
+    -- turn leave: in a row only other devices use, and in a reader's own,
+    -- last opened before, between or after them.
+    local function bookCase(recs)
+        local bpaths = {}
+        for i, b in ipairs(recs) do
+            bpaths[i] = TMP .. "/pk-book-" .. i .. ".jsonl"
+            b.md5, b.authors, b.pages = md5s[1], "A", 100 + i
+            writeLines(bpaths[i], { Codec.headerLine("dev1", 1700000000 + i), Codec.bookLine(b),
+                Codec.eventLine(md5s[1], i, 3000 + i, 30, 100), Codec.trailerLine(1, 1) })
+        end
+        local bpack = TMP .. "/pk-books.jsonl"
+        buildPack("stats", bpaths, bpack)
+        local differ = 0
+        for _, own_last in ipairs{ 0, 1000, 1015, 1035, 2000 } do -- 0: no row of its own
+            local one, seq = device("BookOne"), device("BookSeq")
+            if own_last > 0 then
+                for _, d in ipairs{ one, seq } do
+                    local conn = S.SQ3.open(d.db)
+                    conn:exec("INSERT INTO book (title, authors, series, language, pages, last_open, md5) VALUES ('Own', 'Me', 'OwnS', 'ownl', 90, "
+                        .. own_last .. ", '" .. md5s[1] .. "');")
+                    conn:close()
+                end
+            end
+            for i, path in ipairs(bpaths) do assert(seq.store:importSegment(path, "dev1", Codec.segmentName(i), nil, nil, 1)) end
+            assert(one.store:importSegment(bpack, "dev1", Codec.segmentName(#recs + 1), nil, nil, 1))
+            if books(one) ~= books(seq) or one:dump() ~= seq:dump() then differ = differ + 1 end
+        end
+        return Codec.readSegment(bpack).books, differ
+    end
+    local recs = {}
+    for i = 1, 40 do recs[i] = { title = "T" .. i, series = "S" .. i, language = "en", last_open = 1000 + i } end
+    local kept, differ = bookCase(recs)
+    check(kept == 1 and differ == 0, "40 sessions with a book: one book record in the pack (got " .. kept .. ", " .. differ .. " differ)")
+    recs = { { title = "T1", series = "S1", language = "de", last_open = 1010 }, { title = "T2", language = "en", last_open = 1020 },
+             { title = "T3", series = "S3", last_open = 1030 }, { title = "T4", last_open = 1040 } }
+    kept, differ = bookCase(recs)
+    check(kept == 3 and differ == 0, "a series and a language only older ones have are kept (got " .. kept .. ", " .. differ .. " differ)")
+    local most, differs = 0, 0
+    for _ = 1, 25 do
+        recs = {}
+        for i = 1, 6 do
+            recs[i] = { title = "T" .. math.random(2), series = math.random(2) == 1 and "S" .. math.random(3) or nil,
+                        language = math.random(2) == 1 and "l" .. math.random(3) or nil, last_open = 1000 + i * 8 }
+        end
+        kept, differ = bookCase(recs)
+        most, differs = math.max(most, kept), differs + differ
+    end
+    check(most <= 3 and differs == 0, "any mix: at most 3 a book, the same rows (most " .. most .. ", " .. differs .. " differ)")
+
     -- Annotations and book data: edits, deletions, ties.
     local function lwwCase(stream, fmt, Store, record, table_sql)
         local lpaths = {}

@@ -464,13 +464,6 @@ end
 
 -- Import ---------------------------------------------------------------------
 
-local function str(v) return v == nil and "" or tostring(v) end
-
--- Tie-break for equal last_open, so foreign rows converge whatever the order.
-local function metaKey(b)
-    return table.concat({ str(b.title), str(b.authors), str(b.series), str(b.language), str(b.pages) }, "\0")
-end
-
 --- Moves book row `from`'s events into row `to`. A key on both sides
 -- follows the merge rule. Returns the events that were in `from`
 -- ({ { page, start, dur }, … }), empty if none.
@@ -835,7 +828,7 @@ local function mergeSegment(stats, state, path, opts)
         local in_last, t_last = rec.last_open or 0, target.last_open or 0
         if isUntouchedForeign(target, md5) or now_foreign[target.id] then
             -- Only known from other devices: newest record wins entirely.
-            if in_last > t_last or (in_last == t_last and metaKey(rec) > metaKey(target)) then
+            if in_last > t_last or (in_last == t_last and Codec.bookMetaKey(rec) > Codec.bookMetaKey(target)) then
                 local title, authors = rec.title or "N/A", rec.authors or "N/A"
                 if q_exists:reset():bind(title, authors, md5, target.id):step() then
                     title, authors = target.title, target.authors -- would clash with another row

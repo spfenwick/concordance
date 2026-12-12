@@ -383,7 +383,7 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
 - **When:** on a full listing (daily), for each stream, once there are at
   least 20 small segments (64 KB or less compressed) after the last one
   packed. A pack takes up to 500 of them, and no more records than one
-  upload holds (20,000 readings, 5,000 annotation or book data records), so
+  upload holds (20,000 readings, 5,000 annotation, book data or identity records), so
   importing it blocks the screen no longer than any segment. A pack that
   reaches that record limit is made however few segments it holds, so busy
   segments are packed in parts. A run carries on past a gap (a segment
@@ -401,10 +401,14 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   12,000 readings (5 to 10 bytes each compressed; a 60-page session is
   about 600 bytes), so nearly every everyday segment counts as small.
 - **What:** an ordinary segment, the device's next number, holding exactly
-  what importing its segments would leave: statistics keep every book
-  record and the longest of each reading; annotations and book data keep,
-  per key, the records with the highest (updated, device) (the importer
-  breaks ties by content hash). A bad segment adds nothing. Every device,
+  what importing its segments would leave: statistics keep each
+  book's newest record (by last opened), with the newest that has a series
+  or a language if that one lacks it, and the longest of each reading;
+  annotations and book data keep, per key, the records with the highest (updated, device) (the importer
+  breaks ties by content hash). (Statistics packs kept every book record
+  before 0.91.1: one per session, and the record limit doesn't count them.
+  An import merges a segment's book records in one go, so a pack holding
+  thousands would have frozen the screen.) A bad segment adds nothing. Every device,
   any version, imports it like any segment: once each, and what it already
   had changes nothing. That's the cost of plain numbering (rather than a
   name saying which segments it holds): every device downloads and imports

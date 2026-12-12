@@ -14,8 +14,10 @@ devices that join later download the pack instead of all of them.
 A pack holds exactly what importing its segments would leave in the
 database, as merging is order independent and idempotent:
 
-- statistics: every book record (they merge by last opened), and per
-  reading (md5, page, start) the longest one;
+- statistics: per book the newest record (last opened), as importing lets
+  it win, and the newest ones with a series and with a language if it has
+  none (see StatsBuilder:write); and per reading (md5, page, start) the
+  longest one;
 - annotations and book data: per key the records with the highest
   (updated, device) (the importer breaks ties by content hash, so all
   tied ones are kept), and each book's first title record.
@@ -60,7 +62,7 @@ local StatsBuilder = {}
 StatsBuilder.__index = StatsBuilder
 
 function StatsBuilder.new()
-    return setmetatable({ books = {}, book_lines = {}, events = {}, n = 0 }, StatsBuilder)
+    return setmetatable({ books = {}, book_order = {}, events = {}, n = 0 }, StatsBuilder)
 end
 
 function StatsBuilder:read(path)
@@ -75,13 +77,26 @@ end
 
 function StatsBuilder:size(seg) return #seg.events end
 
+-- Whether book record a is newer than b (nil: none yet), ties broken as
+-- the importer does.
+local function newerBook(a, b)
+    if not b then return true end
+    local la, lb = a.last_open or 0, b.last_open or 0
+    if la ~= lb then return la > lb end
+    return Codec.bookMetaKey(a) > Codec.bookMetaKey(b)
+end
+
 function StatsBuilder:add(seg)
     for _, b in ipairs(seg.books) do
-        local line = Codec.bookLine(b)
-        if not self.books[line] then
-            self.books[line] = true
-            table.insert(self.book_lines, line)
+        local kept = self.books[b.md5]
+        if not kept then
+            kept = {}
+            self.books[b.md5] = kept
+            table.insert(self.book_order, b.md5)
         end
+        if newerBook(b, kept.newest) then kept.newest = b end
+        if b.series and newerBook(b, kept.series) then kept.series = b end
+        if b.language and newerBook(b, kept.language) then kept.language = b end
     end
     for _, e in ipairs(seg.events) do
         local k = e.md5 .. "\0" .. e.page .. "\0" .. e.start
@@ -97,7 +112,31 @@ end
 
 function StatsBuilder:count() return self.n end
 
+-- The lines for the book records kept. A session's segment has a record of
+-- each book read, with a new last_open, so keeping them all (as before
+-- 0.91.1) left a pack with thousands, and an import merges a segment's book
+-- records in one go. A newest record without a series (or language) leaves
+-- a reader's own as it is, which an older record may have set: that one is
+-- kept too, before it. So at most 3 a book, oldest first.
+function StatsBuilder:bookLines()
+    local lines = {}
+    for _, md5 in ipairs(self.book_order) do
+        local kept = self.books[md5]
+        local recs, have = {}, {}
+        for _, b in ipairs{ kept.newest, kept.series or kept.newest, kept.language or kept.newest } do
+            if not have[b] then
+                have[b] = true
+                recs[#recs + 1] = b
+            end
+        end
+        table.sort(recs, function(a, b) return newerBook(b, a) end)
+        for _, b in ipairs(recs) do lines[#lines + 1] = Codec.bookLine(b) end
+    end
+    return lines
+end
+
 function StatsBuilder:write(path, device_id, now)
+    local book_lines = self:bookLines()
     local events = {}
     for _, e in pairs(self.events) do table.insert(events, e) end
     table.sort(events, function(a, b)
@@ -106,9 +145,9 @@ function StatsBuilder:write(path, device_id, now)
         return a.page < b.page
     end)
     local lines = { Codec.headerLine(device_id, now) }
-    for _, line in ipairs(self.book_lines) do table.insert(lines, line) end
+    for _, line in ipairs(book_lines) do table.insert(lines, line) end
     for _, e in ipairs(events) do table.insert(lines, Codec.eventLine(e.md5, e.page, e.start, e.dur, e.tp)) end
-    table.insert(lines, Codec.trailerLine(#self.book_lines, #events))
+    table.insert(lines, Codec.trailerLine(#book_lines, #events))
     return writeLines(path, lines)
 end
 
