@@ -83,7 +83,7 @@ Result: { ok, error, stage, full_listed, uploaded = { name, size, etag,
           book_upload_error, id_uploaded, id_upload_error, missing_own,
           devices = { id, … }, downloads = { {stream, device, name, size,
           etag, path}, … }, remote_more, segment_errors,
-          packed = { {stream, name, first, last, size, etag}, … },
+          packed = { {stream, name, first, last, size, etag, tier, n (records)}, … },
           deleted = { [pack name] = segments deleted }, left = { [pack name]
           = its segments still there },
           folders = { [id] = { modified, reliable, complete = { [stream] = true } } },
@@ -224,7 +224,8 @@ end
 --  last segment number packed }, delete = { { stream, name, first, last,
 --  holders = { name, … } }, … }, deadline (os.time() after which no more
 --  segments are gathered for a pack), caps = { stats, ann, book, id } (records
---  at most), zstd (optional) }; packed = { [device id] = { [stream] =
+--  at most), packs = { [stream] = { { name, first, last, tier, n (records,
+--  if known) }, … } }, zstd (optional) }; packed = { [device id] = { [stream] =
 --  highest pack number } } of other devices, from their meta.json.
 function NetJob.run(params, transport, report)
     report = report or function() end
@@ -761,8 +762,8 @@ end
 
 --- Step 5 (on a full listing): for each stream, delete the segments of
 -- packs made long enough ago (as long as the pack, or a later pack holding
--- it, is there), then pack the next run of small segments if there are
--- enough.
+-- it, is there), then pack the runs of small segments after the last packed
+-- one, if there are enough.
 function NetJob.pack(params, transport, result, streams, own_listing, update, floorOf)
     local P = params.pack
     local own = NetJob.DEVICES .. "/" .. params.device_id
@@ -846,7 +847,7 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             if not any and transport:delete(own .. "/" .. m.name) then listed[m.name] = nil end
         end
 
-        -- The next run of small segments after the last packed one. A run
+        -- The runs of small segments after the last packed one. A run
         -- carries on past a gap (a number with no segment: lost, or deleted
         -- by hand) at or below the highest number this device has used, as
         -- it never writes there again; a pack's range may hold numbers that
@@ -855,9 +856,13 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         -- segments uploaded after it, and the pack would be numbered past
         -- the gap, where readers probing for the next number don't look.
         -- Big segments (a first sync's) are left as they are and end a
-        -- run; a run too short to pack that a big segment or a gap ends
-        -- will never grow, so it's left as it is too, and the search goes
-        -- on past it; only the last run waits for more.
+        -- run, as a pack does. A run either ends will never grow, so it's
+        -- packed however short (from 2 segments: a pack of one saves
+        -- nothing); only the last run waits for Pack.MIN. Unless this step
+        -- has made a pack: that takes the next number, so it ends the last
+        -- run too, which is then packed in the same step. (Left for the next
+        -- day, its pack would end that day's run, and so on: a tiny pack
+        -- every day.)
         local used_top = math.max(floorOf(stream), stream.uploaded_seq or 0)
         -- This device's packs in this stream (P.packs, from status.packs):
         -- never small, so never taken into the next pack of the same tier
@@ -866,7 +871,7 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         for _, kp in ipairs((P.packs and P.packs[stream.id]) or {}) do
             local kseq = def.seq(kp.name)
             if kseq then
-                known[#known + 1] = { seq = kseq, name = kp.name, first = kp.first, last = kp.last, tier = kp.tier or 1 }
+                known[#known + 1] = { seq = kseq, name = kp.name, first = kp.first, last = kp.last, tier = kp.tier or 1, n = kp.n }
                 is_pack[kseq] = true
             end
         end
@@ -922,11 +927,11 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                 local st = transport:stat(own .. "/" .. pname)
                 if st and (st.size == nil or st.size == size) then
                     table.insert(result.packed, { stream = stream.id, name = pname, first = first, last = last,
-                                                  size = size, etag = st.etag, tier = tier })
+                                                  size = size, etag = st.etag, tier = tier, n = builder:count() })
                     listed[pname] = true
                     segs[seq] = { name = pname, size = size }
                     is_pack[seq] = true
-                    known[#known + 1] = { seq = seq, name = pname, first = first, last = last, tier = tier }
+                    known[#known + 1] = { seq = seq, name = pname, first = first, last = last, tier = tier, n = builder:count() }
                     putMarker(pname, first, last)
                 else
                     up_err = "pack not found with the right size"
@@ -943,36 +948,47 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             return up_ok
         end
         local first = ((P.after and P.after[stream.id]) or 0) + 1
-        local run
+        local made_any = false
         while true do
+            -- `top` stays what it was before any pack made here.
             while first <= top and not small(first) do first = first + 1 end
-            run = {}
+            if first > top then break end
+            local run = {}
             local n = first
             while n <= top and #run < Pack.MAX and (small(n) or (not segs[n] and n <= used_top)) do
                 if segs[n] then table.insert(run, n) end
                 n = n + 1
             end
-            if #run >= Pack.MIN or n > top then break end
-            first = n
-        end
-        if #run >= Pack.MIN then
-            local builder = Pack.builder(stream.id)
-            local last, full
-            local held = 0 -- segments the pack takes in (its range may have gaps)
-            for _, seq in ipairs(run) do
-                if P.deadline and os.time() > P.deadline then break end
-                local got = take(builder, seq, last ~= nil)
-                -- Couldn't download it: stop here, pack what came before.
-                if got == "failed" then break end
-                if got == "full" then full = true; break end
-                last = seq
-                held = held + 1
-            end
-            -- A full pack is made however few segments it holds: the next
-            -- one starts where it ends, so a run of busy segments is packed
-            -- in parts rather than never.
-            if last and (full or held >= Pack.MIN) then
-                upload(builder, first, last, 1)
+            -- Won't grow: ended by a big segment or a pack, or by the pack
+            -- just made. Never past the numbers this device has used (a
+            -- stray file far above): what's below such a file is still to
+            -- be filled.
+            local ended = (made_any or (n <= top and segs[n] and not small(n))) and run[#run] <= used_top
+            local min = ended and math.min(2, Pack.MIN) or Pack.MIN
+            if #run >= min then
+                local builder = Pack.builder(stream.id)
+                local last, full, stop
+                local held = 0 -- segments the pack takes in (its range may have gaps)
+                for _, seq in ipairs(run) do
+                    if P.deadline and os.time() > P.deadline then stop = true; break end
+                    local got = take(builder, seq, last ~= nil)
+                    -- Couldn't download it: stop here, pack what came before.
+                    if got == "failed" then stop = true; break end
+                    if got == "full" then full = true; break end
+                    last = seq
+                    held = held + 1
+                end
+                -- A full pack is made however few segments it holds: the next
+                -- one starts where it ends, so a run of busy segments is packed
+                -- in parts rather than never. One cut short needs Pack.MIN:
+                -- the next full listing tries again.
+                if not last or not (full or held >= (stop and Pack.MIN or min)) then break end
+                if not upload(builder, first, last, 1) then break end
+                made_any = true
+                if stop then break end
+                first = last + 1
+            else
+                first = n
             end
         end
 
@@ -1022,6 +1038,23 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             for n = children[1].first, top_child do
                 if segs[n] and not inChild(n) then units[#units + 1] = n end
             end
+            -- Only if it at least halves the files: packs near the cap don't
+            -- fit together, so each would just be copied into one of the next
+            -- tier, and those into the tier after, up to the last. They stay
+            -- as they are. Records known from making the pack; for anything
+            -- else, a file too big to be small counts as full, others as
+            -- nothing.
+            local records = {}
+            for _, c in ipairs(children) do records[c.seq] = c.n end
+            local would_make, sum = 0, nil
+            for _, n in ipairs(units) do
+                local r = records[n] or ((segs[n].size or 0) > Pack.SMALL and cap or 0)
+                if not sum or sum + r > cap then
+                    would_make, sum = would_make + 1, 0
+                end
+                sum = sum + r
+            end
+            if would_make * 2 > #units then break end
             local from, i, made = children[1].first, 1, false
             while i <= #units do
                 local builder = Pack.builder(stream.id)

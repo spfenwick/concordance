@@ -390,9 +390,14 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   lost, or deleted by hand) at a number the device has already used, as it
   never writes there again: the pack's range just holds a number that isn't
   there. A gap above the numbers it has used is still to be filled, so it
-  ends the run. Big segments (a first sync's) are left as they are; a run
-  too short to pack that a big segment or such a gap ends will never grow,
-  so it's left too and packing goes on past it. 64 KB is about
+  ends the run. Big segments (a first sync's) are left as they are, and end
+  a run, as a pack does. A run either ends will never grow, so it's packed
+  however short, from 2 segments. A pack takes the next number, so making
+  one ends the newest run too: the same listing goes on to pack every run
+  left, the newest included (till half the sync's time limit). Left for the
+  next day, the newest run's pack would end that day's run, and so on: a
+  tiny pack every day. When no pack is made, the newest run waits for 20.
+  64 KB is about
   12,000 readings (5 to 10 bytes each compressed; a 60-page session is
   about 600 bytes), so nearly every everyday segment counts as small.
 - **What:** an ordinary segment, the device's next number, holding exactly
@@ -414,14 +419,18 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   next number, they make one pack of the next tier (several, if one would
   go over the record limit), holding its span: from the oldest one's first
   number to the newest one's own, those packs and anything else there not
-  in one of them. A pack never takes in one of its own tier or higher, so a
+  in one of them. Only when that at least halves the number of files,
+  going by the records in each (`n` in `status.packs`): packs near the
+  record limit don't fit together, and each would only be copied into the
+  next tier, then the one after, up to the last. They stay as they are.
+  A pack never takes in one of its own tier or higher, so a
   reading is packed again once per tier: 2 or 3 times in years. On a year
   replayed from real segments (the busiest device's statistics), every
   other device merges about 55,000 records again instead of about 2
   million. The owner keeps a pack in `status.packs` till it's in a pack
   of a higher tier, so it knows its packs and their tiers.
 - **Deleting:** at a full listing a week after making it
-  (`status.packs`: name -> stream, first, last, tier, time, done), the owner
+  (`status.packs`: name -> stream, first, last, tier, records, time, done), the owner
   deletes the segments a pack holds, as long as the pack (or a later pack
   holding it) is on the server.
 - **Markers:** beside each pack whose segments are still there, the owner

@@ -30,9 +30,10 @@ local Codec = require("concordance/core/codec")
 
 local Pack = {}
 
---- Packs are made of at least MIN segments, at most MAX, each no bigger
--- than SMALL bytes (compressed): bigger ones, such as a first sync's, are
--- left as they are. A pack holds no more records than one upload (the
+--- Packs are made once there are MIN segments, of at most MAX, each no
+-- bigger than SMALL bytes (compressed): bigger ones, such as a first sync's,
+-- are left as they are. A run that can't grow any more (a bigger segment or
+-- a pack comes after it) is packed from 2 (see NetJob.pack). A pack holds no more records than one upload (the
 -- per-stream caps), so importing it blocks no longer than any segment.
 -- MIN is low so a device's folder stays short (a new device downloads one
 -- file per segment, a few tenths of a second each on an e-reader); a

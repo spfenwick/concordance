@@ -678,6 +678,8 @@ check(a_pack and A.last_run.packed >= 1 and onServer(A.id, a_pack), "A packed it
 check(a_info and Codec.segmentSeq(a_pack) > a_info.last and onServer(A.id, Codec.segmentName(a_info.last)),
     "the pack is A's next segment; the packed segments are still there")
 
+check(a_info and (a_info.n or 0) > 0, "and how many records it holds is kept: " .. tostring(a_info and a_info.n))
+
 local function marker() return a_info and NetJob.markerName(a_pack, a_info.first, a_info.last) end
 check(a_info and onServer(A.id, marker()), "a marker beside the pack says what it holds: " .. tostring(marker()))
 -- A device joining now (the packed segments still there) skips them: it

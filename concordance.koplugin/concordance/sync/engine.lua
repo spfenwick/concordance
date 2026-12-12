@@ -806,7 +806,7 @@ function Engine:_recordScans(run, result)
 end
 
 --- This device's packs (status.packs: name -> { stream, first, last, t, tier,
--- done }) as the network step wants them: where the next pack starts, and
+-- n (records; not in ones made before 0.91.0), done }) as the network step wants them: where the next pack starts, and
 -- which packs' segments may go. A pack is "held" while its own file, or a
 -- later pack it went into, is on the server.
 function Engine:_packParams()
@@ -818,7 +818,7 @@ function Engine:_packParams()
         -- All of them, with their tiers: packs aren't packed again till
         -- there are enough of a tier (see NetJob.pack).
         known[p.stream] = known[p.stream] or {}
-        table.insert(known[p.stream], { name = name, first = p.first, last = p.last, tier = p.tier or 1 })
+        table.insert(known[p.stream], { name = name, first = p.first, last = p.last, tier = p.tier or 1, n = p.n })
         -- Its segments may still be there: it wants a marker.
         if not p.done then open[#open + 1] = { stream = p.stream, name = name, first = p.first, last = p.last } end
     end
@@ -847,7 +847,7 @@ function Engine:_packs(run, result)
     local d = self.deps
     local packs = self.status.packs or {}
     for _, p in ipairs(result.packed or {}) do
-        packs[p.name] = { stream = p.stream, first = p.first, last = p.last, t = d.now(), tier = p.tier or 1 }
+        packs[p.name] = { stream = p.stream, first = p.first, last = p.last, t = d.now(), tier = p.tier or 1, n = p.n }
         -- Its records are this device's own: nothing to import.
         local ok, err = pcall(d.store.markSeen, d.store, run.device_id,
             { { name = p.name, size = p.size, etag = p.etag, exact = true } }, d.now())

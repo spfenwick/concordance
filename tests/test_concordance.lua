@@ -1427,7 +1427,9 @@ do
     check(#r.packed == 1 and r.packed[1].last == 110 and r.packed[1].name == Codec.segmentName(151),
         "packs stop at the cap: " .. tostring(r.packed[1] and r.packed[1].last))
 
-    -- A short run ended by a big segment never grows: packing goes on past it.
+    -- Above the numbers this device is known to have used (seen is empty
+    -- here), a short run ended by a big segment is left, and packing goes on
+    -- past it. (Known ones are packed: see "Short runs" below.)
     local w = memTransport()
     w.files["devices"] = true
     w.files["devices/dev1"] = true
@@ -1564,6 +1566,118 @@ do
     check(sh and sh.events == 121, "with its reading (got " .. tostring(sh and sh.events) .. ")")
     os.remove(up)
 end
+-- Short runs: one that a big segment or a pack ends never grows, so it's
+-- packed however short; the newest waits for Pack.MIN, unless a pack made in
+-- the same step ends it. kinds: a letter a segment, "s" small, "B" big.
+do
+    Pack.MIN = 20
+    local tmp = TMP .. "/shortruns"
+    S.mkdirp(tmp)
+    local function case(kinds)
+        local c = { t = memTransport(), top = 0, status = {}, cap = 20000 }
+        c.t.files["devices"] = true
+        c.t.files["devices/dev1"] = true
+        function c:add(more)
+            for kind in more:gmatch(".") do
+                self.top = self.top + 1
+                local i = self.top
+                self.t.files["devices/dev1/" .. Codec.segmentName(i)] = assert(Zstd.compress(table.concat({
+                    Codec.headerLine("dev1", 1700000000 + i),
+                    Codec.bookLine{ md5 = string.rep("a", 32), title = "T", authors = "A", pages = 900, last_open = i },
+                    Codec.eventLine(string.rep("a", 32), i, 5000 + i, 30, 900), Codec.trailerLine(1, 1) }, "\n") .. "\n"))
+                    .. (kind == "B" and string.rep("x", Pack.SMALL) or "")
+            end
+        end
+        -- A full listing's packing: "first-last>number ..." of the packs made.
+        function c:pack(used)
+            local after, known = 0, {}
+            for name, p in pairs(self.status) do
+                after = math.max(after, p.last)
+                known[#known + 1] = { name = name, first = p.first, last = p.last, tier = p.tier, n = p.n }
+            end
+            local result = { packed = {}, deleted = {}, left = {}, segment_errors = {} }
+            NetJob.pack({ device_id = "dev1", tmp_dir = tmp, pack = { after = { stats = after }, packs = { stats = known },
+                    caps = { stats = self.cap }, zstd = Zstd } }, self.t, result,
+                { { id = "stats", def = NetJob.STREAMS.stats } }, self.t:list("devices/dev1"), function() end,
+                function() return used or self.top end)
+            local out = {}
+            for _, p in ipairs(result.packed) do
+                self.status[p.name] = { first = p.first, last = p.last, tier = p.tier, n = p.n }
+                local seq = Codec.segmentSeq(p.name)
+                self.top = math.max(self.top, seq)
+                out[#out + 1] = p.first .. "-" .. p.last .. ">" .. seq
+            end
+            return table.concat(out, " ")
+        end
+        c:add(kinds)
+        return c
+    end
+    local function is(got, want, msg) check(got == want, msg .. " (got '" .. got .. "')") end
+    local s = string.rep
+
+    is(case(s("s", 19)):pack(), "", "19 small segments wait for more")
+    is(case(s("s", 19) .. "B"):pack(), "1-19>21", "19 small, then a big one: packed")
+    is(case("sB"):pack(), "", "one small segment before a big one: nothing to gain")
+    is(case("ssBsBss"):pack(), "1-2>8 6-7>9", "short runs between big ones, and the newest, in one step; a lone one left")
+    is(case(s("s", 30) .. "B" .. s("s", 10)):pack(), "1-30>42 32-41>43",
+        "a pack ends the newest run: packed with it, not stranded")
+    is(case(s("s", 19) .. "B"):pack(5), "", "above the numbers this device has used: left")
+
+    -- Packing the newest run mustn't start a tiny pack every day.
+    local c = case(s("s", 19) .. "B" .. s("s", 10))
+    is(c:pack(), "1-19>31 21-30>32", "19 small, a big one, 10 small: both runs packed")
+    local days = {}
+    for _ = 1, 7 do
+        c:add("sss")
+        days[#days + 1] = c:pack()
+    end
+    is(table.concat(days, "|"), "||||||33-53>54", "then 3 a day: no pack till 20 have built up")
+
+    -- What a full pack leaves is packed too, though fewer than 20.
+    c = case(s("s", 25))
+    c.cap = 20
+    is(c:pack(), "1-20>26 21-25>27", "the 5 a full pack leaves go into another")
+
+    -- A download fails part way: what's left behind the pack is packed at
+    -- the next listing, with what was uploaded since.
+    c = case(s("s", 30))
+    local get, fail = c.t.get, true
+    c.t.get = function(self, path, ...)
+        if fail and path:find(Codec.segmentName(25), 1, true) then return nil, "timeout" end
+        return get(self, path, ...)
+    end
+    is(c:pack(), "1-24>31", "a failed download: what came before is packed")
+    fail = false
+    c:add("sss")
+    is(c:pack(), "25-30>35 32-34>36", "the rest the next time")
+    c:add("sss")
+    is(c:pack(), "", "and then the newest run waits again")
+
+    -- Tiers stop at packs too full to fit together. With MIN 3 and a cap
+    -- of 5, two packs of 3 don't fit in one; with 6 they do.
+    Pack.MIN = 3
+    local function tiersMade(cap, forget)
+        local d = case("")
+        d.cap = cap
+        local made = {}
+        for _ = 1, 12 do
+            d:add("sss")
+            d:pack()
+            if forget then for _, p in pairs(d.status) do if p.tier == 1 then p.n = nil end end end
+        end
+        for _, p in pairs(d.status) do made[p.tier] = (made[p.tier] or 0) + 1 end
+        local out = {}
+        for tier = 1, 9 do out[tier] = made[tier] or 0 end
+        return table.concat(out, " ")
+    end
+    is(tiersMade(5), "12 0 0 0 0 0 0 0 0", "full packs aren't copied from tier to tier")
+    is(tiersMade(1000), "12 4 1 0 0 0 0 0 0", "ones that fit still go into the next tiers")
+    -- Packs made before the record count was kept are copied once: the
+    -- copies' counts are known.
+    is(tiersMade(5, true), "12 12 0 0 0 0 0 0 0", "packs of unknown size go up one tier at most")
+    S.rmrf(tmp)
+end
+
 -- Tiers: packs aren't taken into the next pack; enough of a tier make one
 -- of the next. With MIN 3: packs of 3 segments, 3 of those make one of
 -- tier 2, 3 of those one of tier 3. Every reading stays somewhere, and

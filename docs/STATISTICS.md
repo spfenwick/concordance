@@ -49,8 +49,8 @@ tags spelled out (`"t":"e"` as `"type":"event"`, `dur` as `duration`, …);
 `--pretty` puts a field on each line, `--dates` shows times as dates.
 
 **Packs:** most syncs upload a small file, so once a day each device packs
-its own small files into one, once it has at least 20 of a kind: up to
-500 in a pack. The pack is an ordinary file, the device's next one, and
+its own small files into one, once it has at least 20 of a kind (fewer
+when a big file or a pack comes after them): up to 500 in a pack. The pack is an ordinary file, the device's next one, and
 every device imports it like any other (what it already has changes
 nothing). A week later the device deletes the small files the pack holds,
 so a device that joins later downloads one file instead of hundreds. A
