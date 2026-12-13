@@ -11,12 +11,18 @@ after a metadata or cover edit has the same signature, and positions
 (XPointers) made in one point at the same text in the other.
 
 IdScan.scan(path, deps) -> info or nil, why
-    deps.md5(s)            hex digest of a string
+    deps.md5(s)            hex digest of a string; with no argument, a function
+                           to call with each piece, then with none for the digest
     deps.partialMD5(path)  KOReader's file fingerprint
-    deps.openArchive(path) optional (default: KOReader's ffi/archiver):
-                           -> archive | nil; archive:read(name) -> data,
-                           archive:each(set, fn(name, data)) reads the
-                           named entries in storage order, archive:close()
+    deps.tmp_path          optional: where to unpack a big spine file, to
+                           read it in pieces (removed again)
+    deps.openArchive(path, tmp_path) optional (default: KOReader's
+                           ffi/archiver): -> archive | nil;
+                           archive:read(name) -> data,
+                           archive:each(set, fn(name, data, file)) reads the
+                           named entries in storage order (a big one isn't
+                           read: data is nil, and file is open on it),
+                           archive:close()
 info = { md5 (the file's own partial MD5), uuids, ids, title, authors, sig }
 --]]
 
@@ -25,6 +31,12 @@ local IdFormat = require("concordance/id/format")
 local IdScan = {}
 
 IdScan.EXTENSIONS = { epub = true }
+
+--- Spine files bigger than this (unpacked) are read in pieces: hashing one
+-- whole takes about five times its size in memory, and a book with all its
+-- text in one 65 MB file had the subprocess killed for it on an e-reader.
+IdScan.BIG = 1024 * 1024
+IdScan.PIECE = 256 * 1024
 
 --- Is this a file the scanner reads?
 function IdScan.handles(path)
@@ -131,6 +143,74 @@ function IdScan.bodyHash(data, md5)
     return md5(table.concat(tags, " ") .. "\0" .. text)
 end
 
+--- The pieces of an open file from an offset on. Each (but the last) ends
+-- with a ">": no tag, as bodyHash matches them, goes on past one, so the
+-- pieces can be matched on their own.
+local function pieces(file, offset)
+    file:seek("set", offset)
+    local held = {} -- read, with no ">" yet
+    local done = false
+    return function()
+        while not done do
+            local data = file:read(IdScan.PIECE)
+            if not data then
+                done = true
+                local rest = table.concat(held)
+                return rest ~= "" and rest or nil
+            end
+            local cut = data:match(".*()>")
+            if cut then
+                held[#held + 1] = data:sub(1, cut)
+                local piece = table.concat(held)
+                held = { data:sub(cut + 1) }
+                return piece
+            end
+            held[#held + 1] = data
+        end
+    end
+end
+
+--- Where the body starts in an open file (0 if it has none).
+local function bodyOffset(file)
+    file:seek("set", 0)
+    local before, tail = 0, "" -- bytes before `tail`, the end of the last read
+    while true do
+        local data = file:read(IdScan.PIECE)
+        if not data then return 0 end
+        data = tail .. data
+        local at = data:find("<body", 1, true)
+        if at then return before + at - 1 end
+        tail = data:sub(-4)
+        before = before + #data - #tail
+    end
+end
+
+--- Same as bodyHash, for an open file, without holding it in memory.
+function IdScan.bodyHashFile(file, md5)
+    local offset = bodyOffset(file)
+    local update = md5()
+    local first = true
+    for piece in pieces(file, offset) do
+        local tags = {}
+        for t in piece:gmatch("<(/?[%w:]+)") do tags[#tags + 1] = t end
+        if #tags > 0 then
+            update((first and "" or " ") .. table.concat(tags, " "))
+            first = false
+        end
+    end
+    update("\0")
+    local spaced = false -- the text so far ends with a space
+    for piece in pieces(file, offset) do
+        local text = piece:gsub("<[^>]+>", " "):gsub("%s+", " ")
+        if spaced and text:sub(1, 1) == " " then text = text:sub(2) end
+        if text ~= "" then
+            update(text)
+            spaced = text:sub(-1) == " "
+        end
+    end
+    return update()
+end
+
 --- The signature from the spine's files and their per-item hashes.
 function IdScan.combine(files, hashes, md5)
     local parts = {}
@@ -139,7 +219,7 @@ function IdScan.combine(files, hashes, md5)
 end
 
 --- KOReader's archive reader, wrapped.
-function IdScan.ffiArchive(path)
+function IdScan.ffiArchive(path, tmp_path)
     local Archiver = require("ffi/archiver")
     local arc = Archiver.Reader:new()
     if not arc:open(path) then return nil end
@@ -148,7 +228,17 @@ function IdScan.ffiArchive(path)
         read = function(_, name) return arc:extractToMemory(name) end,
         each = function(_, set, fn)
             for entry in arc:iterate() do
-                if set[entry.path] then
+                if set[entry.path] and tmp_path and entry.size > IdScan.BIG then
+                    os.remove(tmp_path)
+                    local file = arc:extractToPath(entry.path, tmp_path) and io.open(tmp_path, "rb")
+                    -- Gone once closed, even if this process is killed.
+                    os.remove(tmp_path)
+                    if file then
+                        fn(entry.path, nil, file)
+                        file:close()
+                        os.remove(tmp_path) -- where an open file can't be removed
+                    end
+                elseif set[entry.path] then
                     local data = arc:extractToMemory(entry.path)
                     if data then fn(entry.path, data) end
                 end
@@ -162,7 +252,7 @@ function IdScan.scan(path, deps)
     local md5 = deps.md5
     local fingerprint = deps.partialMD5(path)
     if not fingerprint then return nil, "can't read the file" end
-    local arc = (deps.openArchive or IdScan.ffiArchive)(path)
+    local arc = (deps.openArchive or IdScan.ffiArchive)(path, deps.tmp_path)
     if not arc then return nil, "not an archive" end
     local ok, res, why = pcall(function()
         local container = arc:read("META-INF/container.xml")
@@ -175,7 +265,9 @@ function IdScan.scan(path, deps)
         if #files > 0 then
             local wanted, hashes = {}, {}
             for _, f in ipairs(files) do wanted[f] = true end
-            arc:each(wanted, function(name, data) hashes[name] = IdScan.bodyHash(data, md5) end)
+            arc:each(wanted, function(name, data, file)
+                hashes[name] = data and IdScan.bodyHash(data, md5) or IdScan.bodyHashFile(file, md5)
+            end)
             -- No signature unless every spine file was read: with one
             -- left out, two different books could get the same one, and
             -- their highlights and positions cross.

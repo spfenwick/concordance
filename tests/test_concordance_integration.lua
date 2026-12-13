@@ -7,6 +7,8 @@
 
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
+local ffi = require("ffi")
+pcall(ffi.cdef, "int getpid(void);")
 
 local AnnFormat = require("concordance/ann/format")
 local AnnStore = require("concordance/ann/store")
@@ -98,6 +100,11 @@ function Sim:makeEngine()
             -- Runs in the subprocess, as in KOReader.
             scan = function(item)
                 local info = (sim.id_infos or {})[item.path]
+                -- As the kernel does when memory runs out.
+                if info == "killed" then
+                    ffi.C.kill(ffi.C.getpid(), 9)
+                    S.sleep(10)
+                end
                 if info then return info end
                 return nil, "not an EPUB"
             end,
@@ -604,6 +611,51 @@ for _, d in ipairs({ A, B, C }) do
     check(d.last_run and not d.last_run.error and not d.last_run.id_upload_error,
         "book identity: " .. d.name .. " synced without error")
     check(#d.id_store:toScan(d.id_files or {}) == 0, "book identity: " .. d.name .. " has nothing left to read")
+end
+-- A file that gets the subprocess killed, listed before one that can be
+-- read: the sync itself is fine, the other file is read by the next one, and
+-- after three tries it's left alone, until it changes.
+do
+    local files, infos = B.id_files, B.id_infos
+    local fatal = { path = "/books/a-huge.epub", md5 = string.rep("4", 32), size = 65000000, mtime = 3000 }
+    B.id_files = { fatal, { path = "/books/b-late.epub", md5 = string.rep("5", 32), size = 20, mtime = 3000 },
+                   files[1], files[2] }
+    B.id_infos = { [fatal.path] = "killed", ["/books/nowhere.epub"] = infos["/books/nowhere.epub"] }
+    local function tries() return ((B.engine.status.scan_tries or {})[fatal.path] or {}).n end
+    local function unread()
+        local out = {}
+        for _, f in ipairs(B.id_store:toScan(B.id_files)) do out[#out + 1] = f.path end
+        return table.concat(out, " ")
+    end
+    sync({ B })
+    check(not B.last_run.error, "killed reading a file: the sync is still fine")
+    check(tries() == 1 and B.last_run.id_scanned == 0 and B.last_run.id_scan_left == 2,
+        "killed reading a file: one try counted, nothing read")
+    sync({ B })
+    check(tries() == 2 and B.last_run.id_scanned == 1 and unread() == fatal.path,
+        "the file that failed goes last: the other one is read")
+    B.engine.status.scan_tries[fatal.path].size = 1 -- as if it had been another size then
+    sync({ B })
+    check(tries() == 1, "a file that changed starts over")
+    sync({ B }); sync({ B })
+    check(tries() == nil and B.engine.status.scan_tries == nil and unread() == "" and B.last_run.id_scan_left == 0,
+        "three tries: left alone")
+    sync({ B })
+    check(not B.last_run.error and B.last_run.id_scanned == 0 and B.engine.status.scan_tries == nil,
+        "not read again")
+    fatal.mtime = 4000
+    B.id_infos[fatal.path] = nil
+    sync({ B })
+    check(B.last_run.id_scanned == 1 and unread() == "", "read again once it has changed")
+    -- A failure is forgotten when a later try works, or the file goes.
+    fatal.mtime = 5000
+    B.id_infos[fatal.path] = "killed"
+    sync({ B })
+    check(tries() == 1, "a try counted again")
+    B.id_infos[fatal.path] = nil
+    sync({ B })
+    check(B.engine.status.scan_tries == nil and unread() == "", "read at the second try: failure forgotten")
+    B.id_files, B.id_infos = files, infos
 end
 -- A corrupt identity segment: recorded as bad, the sync carries on
 check(dav:put("devices/" .. B.id .. "/" .. IdFormat.segmentName(#idRemote(B.id) + 1), TMP .. "/junk.jsonl"),

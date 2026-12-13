@@ -117,6 +117,9 @@ for _, s in ipairs(STREAMS) do STREAM[s.id] = s end
 local UPLOADS = { NetJob.STREAMS.stats.result }
 for _, s in ipairs(STREAMS) do UPLOADS[#UPLOADS + 1] = NetJob.STREAMS[s.id].result end
 
+-- Times the subprocess may die reading a book file before it's left alone.
+local MAX_SCAN_TRIES = 3
+
 local DEFAULTS = {
     time_limit = 180,          -- seconds for the whole network step
     poll_interval = 1,         -- seconds between subprocess checks
@@ -467,7 +470,7 @@ function Engine:_export(run)
             end
             local tok, todo = pcall(d.id.store.toScan, d.id.store, files)
             if tok and #todo > 0 then
-                scan_items = todo
+                scan_items = self:_scanOrder(todo, complete ~= false)
                 scan_seconds = run.interactive and d.id_scan_seconds_interactive or d.id_scan_seconds
             elseif not tok then
                 self:_problem("engine:id-choose", "Book identity: choosing files to read failed", "Concordance: book identity: choosing files to read failed:", todo)
@@ -611,13 +614,19 @@ function Engine:_export(run)
             local r = last or Codec.decode(readFile(result_path) or "") or { ok = false, downloads = {} }
             r.scans = {}
             local deadline = math.min(os.time() + scan_seconds, started + scan_limit)
+            -- Which file is being read is saved before reading it (with
+            -- what the ones before gave): if that kills this process (out
+            -- of memory), the main one knows.
             for i, item in ipairs(scan_items) do
                 if os.time() >= deadline then break end
+                r.scanning = i
+                save(r)
                 local ok, info, why = pcall(scan, item)
                 if not ok then info, why = nil, tostring(info) end
                 table.insert(r.scans, { i = i, info = info or nil, why = why })
-                save(r)
             end
+            r.scanning = nil
+            save(r)
         end
     end)
     self:_lap(run, "export", "network parameters and start", tl)
@@ -786,9 +795,60 @@ function Engine:_collect(run)
     d.schedule(0, function() self:_step(run, "import") end)
 end
 
+--- Book files to read, with those the subprocess died reading last, so
+-- they don't keep the others from being read. Forgets the failures of files
+-- that changed, or (with the full list) no longer need reading.
+function Engine:_scanOrder(todo, complete)
+    local tries = self.status.scan_tries
+    if not tries then return todo end
+    local first, last, listed = {}, {}, {}
+    for _, item in ipairs(todo) do
+        local t = tries[item.path]
+        listed[item.path] = true
+        if t and (t.size ~= item.size or t.mtime ~= item.mtime) then
+            tries[item.path] = nil
+            t = nil
+        end
+        table.insert(t and last or first, item)
+    end
+    if complete then
+        for path in pairs(tries) do
+            if not listed[path] then tries[path] = nil end
+        end
+    end
+    if not next(tries) then self.status.scan_tries = nil end
+    for _, item in ipairs(last) do first[#first + 1] = item end
+    return first
+end
+
+--- The subprocess ended while reading this file: killed for the memory it
+-- took, or by the time limit. Tried again by the next syncs, but not for
+-- ever: each try slows the device down, and may have it kill KOReader.
+function Engine:_scanDied(run, item)
+    local d = self.deps
+    local tries = self.status.scan_tries or {}
+    local t = tries[item.path] or { n = 0 }
+    t.n, t.size, t.mtime = t.n + 1, item.size, item.mtime
+    self.log.warn(string.format("Concordance: book identity: reading %s didn't finish (%d of %d tries)",
+        tostring(item.path), t.n, MAX_SCAN_TRIES))
+    tries[item.path] = t
+    if t.n >= MAX_SCAN_TRIES then
+        -- As a file that can't be read: not read again until it changes.
+        local ok, err = pcall(d.id.store.recordScan, d.id.store, item, nil, run.device_id)
+        if ok then
+            run.id_given_up = (run.id_given_up or 0) + 1
+            tries[item.path] = nil
+        else
+            self:_problem("engine:id-record", "Book identity: recording a book failed", "Concordance: book identity of " .. tostring(item.path) .. " not recorded:", err)
+        end
+    end
+    self.status.scan_tries = next(tries) and tries or nil
+end
+
 --- What reading book files found (sent with the next sync).
 function Engine:_recordScans(run, result)
     local d = self.deps
+    local tries = self.status.scan_tries
     for _, sc in ipairs(type(result.scans) == "table" and result.scans or {}) do
         local item = run.scan_items and run.scan_items[sc.i]
         if item then
@@ -796,13 +856,17 @@ function Engine:_recordScans(run, result)
             if ok then
                 run.id_scanned = run.id_scanned + 1
                 run.id_new_facts = run.id_new_facts + n
+                if tries then tries[item.path] = nil end
             else
                 self:_problem("engine:id-record", "Book identity: recording a book failed", "Concordance: book identity of " .. tostring(item.path) .. " not recorded:", n)
             end
             if sc.why then self.log.dbg("Concordance: book identity of", item.path, "not read:", sc.why) end
         end
     end
-    run.id_scan_left = run.scan_items and (#run.scan_items - run.id_scanned) or 0
+    if tries and not next(tries) then self.status.scan_tries = nil end
+    local died = run.scan_items and result.scanning and run.scan_items[result.scanning]
+    if died then self:_scanDied(run, died) end
+    run.id_scan_left = run.scan_items and (#run.scan_items - run.id_scanned - (run.id_given_up or 0)) or 0
 end
 
 --- This device's packs (status.packs: name -> { stream, first, last, t, tier,

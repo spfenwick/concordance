@@ -1050,6 +1050,7 @@ function Plugin.engine()
                 return IdScan.scan(item.path, {
                     md5 = require("ffi/sha2").md5,
                     partialMD5 = require("util").partialMD5,
+                    tmp_path = p.work .. "/scan.tmp",
                 })
             end,
         },
@@ -1080,7 +1081,8 @@ function Plugin.setupIdentity()
         files = function() return Plugin.bookStore():files() end,
         handles = IdScan.handles,
         scan = function(path)
-            return IdScan.scan(path, { md5 = require("ffi/sha2").md5, partialMD5 = require("util").partialMD5 })
+            return IdScan.scan(path, { md5 = require("ffi/sha2").md5, partialMD5 = require("util").partialMD5,
+                tmp_path = paths().work .. "/scan-new.tmp" }) -- may run during a sync's
         end,
         refresh = function()
             Plugin.engine():refreshIdentity()

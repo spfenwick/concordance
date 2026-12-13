@@ -167,6 +167,14 @@ major version rejected):
   with the next one. A 132-book device takes about 45 s in all, so the
   first automatic sync or two finish the job. Files that can't be read or
   have no UUID give no facts and aren't read again until they change.
+- A spine file over 1 MB is unpacked to a temporary file and hashed in
+  pieces, for the same signature (2026-12-13). Read whole it took about
+  five times its size in memory: an EPUB with its text in one 65 MB file
+  peaked at 309 MB (12.5 MB in pieces), so a reMarkable killed the
+  subprocess at every sync. The subprocess also notes which file it's
+  about to read: one it dies on goes last in the next syncs, and after
+  three tries counts as a file that can't be read (`scan_tries` in the
+  engine's status).
 
 ### Which MD5 a record names
 

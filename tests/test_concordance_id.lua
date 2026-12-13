@@ -15,15 +15,21 @@ local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set") .. "
 S.rmrf(TMP)
 S.mkdirp(TMP)
 
--- Any stable digest will do for the tests.
+-- Any stable digest will do for the tests. As ffi/sha2's: without a string,
+-- a function taking it in pieces.
 local function digest(s)
     local h1, h2 = 5381, 52711
-    for i = 1, #s do
-        local c = s:byte(i)
-        h1 = (h1 * 33 + c) % 4294967296
-        h2 = (h2 * 31 + c * 7) % 4294967296
+    local function update(piece)
+        if not piece then return string.format("%08x%08x", h1, h2) end
+        for i = 1, #piece do
+            local c = piece:byte(i)
+            h1 = (h1 * 33 + c) % 4294967296
+            h2 = (h2 * 31 + c * 7) % 4294967296
+        end
     end
-    return string.format("%08x%08x", h1, h2)
+    if not s then return update end
+    update(s)
+    return update()
 end
 
 local U_LIB = "333d496c-3946-448d-bb64-de3905aaaf83" -- Calibre library UUID (the OPDS ID)
@@ -218,6 +224,75 @@ do
     check(none == nil and why == "no package file", "no package file: nothing")
     check(IdScan.handles("/a/B.EPUB") and not IdScan.handles("/a/b.pdf") and not IdScan.handles("/a/epub"),
         "only EPUBs are read")
+end
+
+-- Big spine files are read in pieces, for the same signature: devices on
+-- older versions, and ones that read the file whole, must agree.
+do
+    local BIG, PIECE = IdScan.BIG, IdScan.PIECE
+    local path = TMP .. "/piece.html"
+    local function inPieces(data)
+        S.writeFile(path, data)
+        local f = assert(io.open(path, "rb"))
+        local h = IdScan.bodyHashFile(f, digest)
+        f:close()
+        return h
+    end
+    local samples = {
+        CH1, CH2, "", "no markup at all", "<body", "<body>", "x<body>y", "<html><p>no  body</p> </html>",
+        "<head><body-less/></head> <body class='a'>\n\n <p> a </p>\t<p>\nb</p> \n</body>",
+        "<body>a < b, c > d <> <<i>e</i>> >> 5 <3 <!-- <b>x</b> --> &lt; </body>",
+        "<body><p\nclass='x'\n>one</p  ><svg:g/><1/>  \r\n end without a tag   ",
+        "<body>never closed <p and on", "<body>\0 a\0<b\0c>\0</body>", "<body>   </body><body> again </body>",
+    }
+    local wrong = {}
+    for i, data in ipairs(samples) do
+        for size = 1, 24 do
+            IdScan.PIECE = size
+            if inPieces(data) ~= IdScan.bodyHash(data, digest) then wrong[#wrong + 1] = i .. "/" .. size end
+        end
+    end
+    check(#wrong == 0, "read in pieces of any size: the same hash (" .. table.concat(wrong, " ") .. ")")
+
+    -- Markup at random, from parts likely to go wrong at a cut.
+    local parts = { "<", ">", "<p>", "</p>", "<body>", "<body", " ", "  ", "\n", "\t", "a", "bc", "/", "<i x='1'>", "<>", ":", "\0" }
+    local seed, bad = 42, 0
+    local function random(n)
+        seed = (seed * 16807) % 2147483647
+        return seed % n + 1
+    end
+    for _ = 1, 3000 do
+        local t = {}
+        for k = 1, random(40) do t[k] = parts[random(#parts)] end
+        local data = table.concat(t)
+        IdScan.PIECE = random(12)
+        if inPieces(data) ~= IdScan.bodyHash(data, digest) then bad = bad + 1 end
+    end
+    check(bad == 0, "random markup in pieces: the same hash (" .. bad .. " of 3000 differ)")
+
+    -- Through scan(), with an archive that hands a big file over open.
+    IdScan.BIG, IdScan.PIECE = 64, 16
+    local tmp_asked
+    local deps = { md5 = digest, partialMD5 = scan_deps.partialMD5, tmp_path = TMP .. "/scan.tmp",
+        openArchive = function(p, tmp_path)
+            tmp_asked = tmp_path
+            local a = fakeArchive(p)
+            local each = a.each
+            a.each = function(self, set, fn)
+                each(self, set, function(name, data)
+                    if #data <= IdScan.BIG then return fn(name, data) end
+                    S.writeFile(tmp_path, data)
+                    local f = assert(io.open(tmp_path, "rb"))
+                    fn(name, nil, f)
+                    f:close()
+                end)
+            end
+            return a
+        end }
+    local got, whole = IdScan.scan("/b/old.epub", deps), IdScan.scan("/b/old.epub", scan_deps)
+    check(tmp_asked == deps.tmp_path, "the archive is told where to unpack big files")
+    check(got and got.sig and got.sig == whole.sig, "a book with a big file: the same signature as read whole")
+    IdScan.BIG, IdScan.PIECE = BIG, PIECE
 end
 
 -- Store ----------------------------------------------------------------------------------------
