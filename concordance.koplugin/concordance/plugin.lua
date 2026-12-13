@@ -956,6 +956,12 @@ function Plugin.engine()
         spawn = function(fn)
             local pid, err = ffiutil.runInSubProcess(function(...)
                 Problems.disable() -- no UI in the subprocess
+                -- Lowest priority: at the one KOReader gives its subprocesses, a sync
+                -- still takes a quarter of the CPU from a book being opened.
+                pcall(function()
+                    local C = require("ffi").C
+                    C.setpriority(C.PRIO_PROCESS, 0, 19)
+                end)
                 return fn(...)
             end)
             if not pid then return nil, err end
