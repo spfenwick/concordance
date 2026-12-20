@@ -17,6 +17,9 @@ KOReader doesn't load), checked (checksum, complete, advertised version),
 and swapped in by renaming, so a failed download or unpack leaves the
 installed plugin as it was. It takes effect after a restart.
 
+The requests run in a subprocess (subprocess.lua), so the UI isn't blocked;
+settings, dialogs and the install itself stay in the UI process.
+
     local Updater = require("<plugin>/updatecore").new{
         name = "concordance",                  -- folder <name>.koplugin, rolling release <name>
         title = _("Concordance"),              -- shown to the user
@@ -259,6 +262,41 @@ local function closeWidget(widget)
     end
 end
 
+-- Runs fn (returns a small table) in a subprocess, then on_done(result) in
+-- the UI process; result is { error = message } if it failed. Small: the
+-- result goes through a pipe that is only read once the subprocess has
+-- ended, so more than the pipe holds (64 KB) would never finish.
+local function inBackground(fn, on_done)
+    local Problems = require("concordance/problems")
+    local Subprocess = require("concordance/subprocess")
+    local UIManager = require("ui/uimanager")
+    local pid, fd = Subprocess.start(function()
+        Problems.disable() -- no UI in the subprocess
+        local ok, result = pcall(fn)
+        return ok and result or { error = tostring(result) }
+    end)
+    if not pid then
+        on_done({ error = tostring(fd) })
+        return
+    end
+    local job = { pid = pid, fd = fd }
+    local poll
+    poll = function()
+        local done, result = Subprocess.collect(job, "update result")
+        if not done then
+            UIManager:scheduleIn(0.5, poll)
+            return
+        end
+        -- An error in a scheduled function would stop KOReader.
+        local ok, err = pcall(on_done, result or { error = _("it stopped unexpectedly") })
+        if not ok then
+            logger.warn("Concordance: after an update request:", err)
+            Problems.report("updater", _("Updating the plugin failed"), err)
+        end
+    end
+    UIManager:scheduleIn(0.5, poll)
+end
+
 -- One plugin's updater ------------------------------------------------------
 
 --- cfg: name, title, repo, settings_key, log_prefix, and optionally
@@ -282,6 +320,7 @@ function UpdateCore.new(cfg)
         isNewer = UpdateCore.isNewer,
         scheduled = nil, -- an automatic check is scheduled for this session
         installed = nil, -- version installed this session, waiting for a restart
+        busy = false, -- a check or download is running in the background
     }
     local user_agent = "KOReader " .. U.folder
 
@@ -322,6 +361,7 @@ function UpdateCore.new(cfg)
 
     function U.entryPath(path) return UpdateCore.entryPath(path, U.folder) end
 
+    --- Blocking, as is fetchManifest: call them from a subprocess.
     function U.fetch(url, max_size) return UpdateCore.fetch(url, max_size, user_agent) end
 
     --- The newest release's plugin.json, or nil and an error message.
@@ -339,28 +379,64 @@ function UpdateCore.new(cfg)
         return UpdateCore.install(plugin_path, U.folder, manifest, zip_data)
     end
 
-    --- Download and install manifest's version over plugin (needs plugin.path).
+    -- inBackground, with U.busy set until it's done.
+    local function request(fn, on_done)
+        U.busy = true
+        inBackground(fn, function(result)
+            U.busy = false
+            on_done(result)
+        end)
+    end
+
+    local function showBusy()
+        showInfo(T(_("%1: an update check or download is already running."), U.title))
+    end
+
+    --- Download manifest's version in the background, then install it over
+    -- plugin (needs plugin.path).
     function U.downloadAndInstall(plugin, manifest, quiet)
-        local UIManager = require("ui/uimanager")
+        if U.busy then
+            if not quiet then showBusy() end
+            return
+        end
         local progress = not quiet and showInfo(T(_("Downloading %1 %2…"), U.title, manifest.version))
-        local data, err = U.fetch(manifest.url, U.max_zip_size)
-        local ok
-        if data then
-            ok, err = U.install(plugin.path, manifest, data)
-        end
-        closeWidget(progress)
-        if not ok then
-            logger.warn(U.log_prefix, "update failed:", err)
-            if not quiet then
-                showInfo(T(_("Could not update %1:\n%2"), U.title, err))
+        -- Through a file: too large for the subprocess's result.
+        local zip_path = plugin.path .. ".new.zip"
+        request(function()
+            local data, err = U.fetch(manifest.url, U.max_zip_size)
+            if not data then return { error = err } end
+            local ok, werr = writeFile(zip_path, data)
+            return ok and {} or { error = tostring(werr) }
+        end, function(result)
+            local ok, err = nil, result.error
+            if not err then
+                local data
+                local f, ferr = io.open(zip_path, "rb")
+                if f then
+                    data = f:read("*a")
+                    f:close()
+                end
+                if data then
+                    ok, err = U.install(plugin.path, manifest, data)
+                else
+                    err = ferr or "cannot read the download"
+                end
             end
-            return false
-        end
-        logger.info(U.log_prefix, "updated to", manifest.version)
-        -- For the rest of this session (any plugin instance).
-        U.installed = manifest.version
-        UIManager:askForRestart(T(_("%1 has been updated to %2. It will be used after KOReader restarts."), U.title, manifest.version))
-        return true
+            os.remove(zip_path)
+            os.remove(zip_path .. ".tmp") -- if the subprocess died while writing
+            closeWidget(progress)
+            if not ok then
+                logger.warn(U.log_prefix, "update failed:", err)
+                if not quiet then
+                    showInfo(T(_("Could not update %1:\n%2"), U.title, err))
+                end
+                return
+            end
+            logger.info(U.log_prefix, "updated to", manifest.version)
+            -- For the rest of this session (any plugin instance).
+            U.installed = manifest.version
+            require("ui/uimanager"):askForRestart(T(_("%1 has been updated to %2. It will be used after KOReader restarts."), U.title, manifest.version))
+        end)
     end
 
     local function offerUpdate(plugin, manifest, interactive)
@@ -390,14 +466,15 @@ function UpdateCore.new(cfg)
     end
 
     --- Check for an update. Interactive checks (from the menu) connect if
-    -- needed and always report; automatic ones only run when already online
+    -- needed and always report; automatic ones only run when connected
     -- and at most once per check_interval, and stay quiet unless there is an
     -- update to offer.
     --
     -- When the plugin is up to date, cfg.after_check(plugin, interactive,
     -- mode, fetch, report) runs, for anything else to check (Knuth–Plass:
     -- its engine). It may add lines to `report` and returns true if it
-    -- showed something itself.
+    -- showed something itself. It runs in the UI process, where `fetch`
+    -- blocks.
     function U.check(plugin, interactive)
         if not plugin.path or not plugin.version then return end
         -- An update is already waiting for a restart.
@@ -405,6 +482,10 @@ function UpdateCore.new(cfg)
             if interactive then
                 showInfo(T(_("%1 %2 is installed and will be used after KOReader restarts."), U.title, U.installed))
             end
+            return
+        end
+        if U.busy then
+            if interactive then showBusy() end
             return
         end
         local mode = U.getMode()
@@ -417,9 +498,7 @@ function UpdateCore.new(cfg)
             end
         end
 
-        local function run()
-            local progress = interactive and showInfo(_("Checking for updates…"))
-            local manifest, err = U.fetchManifest()
+        local function finish(progress, manifest, err)
             local report = {}
             if not manifest then
                 logger.warn(U.log_prefix, "update check failed:", err)
@@ -448,17 +527,35 @@ function UpdateCore.new(cfg)
             end
         end
 
+        local function run()
+            -- Again: connecting can take a while.
+            if U.busy then
+                if interactive then showBusy() end
+                return
+            end
+            local progress = interactive and showInfo(_("Checking for updates…"))
+            request(function()
+                local manifest, err = U.fetchManifest()
+                if not manifest then return { error = tostring(err) } end
+                return { manifest = { version = manifest.version, url = manifest.url, sha256 = manifest.sha256 } }
+            end, function(result)
+                finish(progress, result.manifest, result.error)
+            end)
+        end
+
         local NetworkMgr = require("ui/network/manager")
         if interactive then
             NetworkMgr:runWhenOnline(run)
-        elseif NetworkMgr:isWifiOn() and NetworkMgr:isConnected() and NetworkMgr:isOnline() then
+        -- Not isOnline: it blocks on a DNS lookup. Offline, the request fails
+        -- in the background.
+        elseif NetworkMgr:isWifiOn() and NetworkMgr:isConnected() then
             run()
         end
     end
 
     --- Once per session, a little after the plugin starts. The check returns
     -- at once unless automatic updates are on, a day has passed and the
-    -- device is online. Nothing to do for a plugin not loaded by KOReader
+    -- device is connected. Nothing to do for a plugin not loaded by KOReader
     -- (no path).
     function U.scheduleCheck(plugin, delay)
         if U.scheduled or not plugin.path then return end
