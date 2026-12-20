@@ -2,7 +2,7 @@
 
 Syncs KOReader's reading statistics (the page-by-page reading times behind
 Reading statistics), and highlights, notes and page bookmarks, between any
-number of devices, through a WebDAV server. (This was OmniSync, and
+number of devices, through a Dropbox or WebDAV server. (This was OmniSync, and
 before that SuperSync and Statistics sync.) See [PLUGIN.md](PLUGIN.md) for
 installing, the menu and when it syncs.
 

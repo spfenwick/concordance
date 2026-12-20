@@ -14,6 +14,11 @@ A transport is an object with:
                                 missing folder above it (optional; without
                                 it, mkdir("") is used)
     delete(path)             -> true | nil, err, code
+    list_tree(path)          -> { entries = path's listing, children =
+                                  { [folder name] = its listing } } | nil, err, code
+                                (optional: a folder and the folders in it at
+                                once; see sync/dropbox.lua. WebDAV hasn't it,
+                                and skips unchanged folders by their dates)
 
 Paths are relative to the transport's root folder, "/"-separated and not
 URL-encoded. put_new never leaves a partial file under `path`: it uploads

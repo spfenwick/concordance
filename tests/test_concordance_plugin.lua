@@ -224,11 +224,23 @@ check(wasShown("no server chosen"), "a sync with no server chosen: told why")
 local sub = item("Server:").sub_item_table_func()
 check(#sub == 4 and sub[1].text == "Set up…" and not sub[2].checked_func() and not sub[3].checked_func(),
     "Set up…, the Dropbox and WebDAV servers (neither ticked), then the folder")
--- Dropbox chosen: fine for settings, not for statistics.
+-- Dropbox chosen: for everything, kept by name; its address (the app key
+-- and secret) is never shown or kept.
 sub[2].callback()
 check(item("Server: Box (Dropbox)"), "Dropbox chosen")
-plugin:onConcordanceStatistics()
-check(wasShown("need a WebDAV server"), "statistics on Dropbox: told why")
+check(P.statsServer() and P.statsServer().type == "dropbox", "statistics and highlights sync to Dropbox too")
+check(P.serverLocation() == "dropbox://Box/KOReader/Reading/", "Dropbox location by name: " .. tostring(P.serverLocation()))
+check(P.serverProblem() == nil, "a Dropbox server with a login: no problem")
+check(P.serverLabel({ type = "dropbox", address = "key:secret", password = "t" }) == "Dropbox"
+    and P.serverLabel({ type = "webdav", address = "https://me:pw@dav.example.com/" }) == "https://dav.example.com/"
+    and P.serverLabel({ type = "dropbox", name = "Box", address = "key:secret" }) == "Box",
+    "a server without a name: never a Dropbox address, a WebDAV one without its login")
+do
+    local t = P.makeTransport(P.statsServer(), { http = {} })
+    check(t and t.api and t:path("x") == "/KOReader/Reading/x", "a Dropbox transport for Dropbox, in <folder>/Reading")
+    t = P.makeTransport({ type = "webdav", address = server.url, username = "u", password = "p" }, { http = {} })
+    check(t and t.address == server.url and t.root == "KOReader/Reading", "a WebDAV transport for WebDAV")
+end
 sub[3].callback()
 do
     local kept = fileData("concordance/settings.lua").server

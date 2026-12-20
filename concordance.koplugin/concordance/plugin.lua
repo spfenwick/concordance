@@ -241,8 +241,8 @@ function Plugin.resetDeviceId()
     return Plugin.deviceId()
 end
 
---- Server types Concordance can use (Dropbox and WebDAV). Settings sync works
--- with both; statistics and annotations need WebDAV.
+--- Server types Concordance can use (Dropbox and WebDAV), for everything it
+-- syncs.
 Plugin.TYPES = require("concordance/settings/remote").TYPES
 
 --- The Dropbox and WebDAV servers set up in Cloud storage (with their credentials).
@@ -351,14 +351,28 @@ function Plugin.completeServerChoice()
     return true
 end
 
---- The server for statistics and annotations: WebDAV only.
+--- The server for statistics and annotations: Dropbox or WebDAV (the
+-- chosen one, as for settings sync).
 function Plugin.statsServer()
     local server, why = Plugin.server()
     if not server then return nil, why end
-    if server.type ~= "webdav" then
-        return nil, "statistics and highlights need a WebDAV server (not " .. tostring(Plugin.TYPES[server.type]) .. ")"
+    if server.type ~= "webdav" and server.type ~= "dropbox" then
+        return nil, "statistics and highlights need a Dropbox or WebDAV server (not "
+            .. tostring(Plugin.TYPES[server.type] or server.type) .. ")"
     end
     return server
+end
+
+--- A server as shown: its name in Cloud storage, else a WebDAV server's
+-- address (without any user:password@), else its type. Never a Dropbox
+-- server's address: that's its app key and secret.
+function Plugin.serverLabel(server)
+    if type(server) ~= "table" then return "?" end
+    if type(server.name) == "string" and server.name ~= "" then return server.name end
+    if server.type ~= "dropbox" and type(server.address) == "string" and server.address ~= "" then
+        return require("concordance/sync/webdav").redact(server.address)
+    end
+    return Plugin.TYPES[server.type] or tostring(server.type or "?")
 end
 
 --- The folder on the server, as set ("/KOReader" by default).
@@ -374,27 +388,62 @@ function Plugin.settingsRoot()
     return "/" .. join(Plugin.root(), Plugin.SETTINGS_DIR)
 end
 
---- The folder for statistics and annotations, for the WebDAV client:
--- relative to the server's address. <root>/Reading (or `dir`).
+--- The folder for statistics and annotations, for the transport: relative
+-- to a WebDAV server's address, or to the Dropbox root (or app folder).
+-- <root>/Reading (or `dir`).
 function Plugin.remoteRoot(dir)
     return join(Plugin.root(), dir or Plugin.STATS_DIR)
 end
 
 --- Where statistics and annotations sync to, for showing and for noticing
--- a change: the server's address (without any user:password@) and the
--- folder. Nil without a WebDAV server.
+-- a change: a WebDAV server's address (without any user:password@) and the
+-- folder; for Dropbox, dropbox://<its name in Cloud storage>/<folder>/
+-- (never its address, which is its app key and secret). Nil without a
+-- server.
 function Plugin.serverLocation(server, dir)
     server = server or Plugin.statsServer()
-    if not server or not server.address then return nil end
-    local WebDav = require("concordance/sync/webdav")
+    if not server then return nil end
     local root = Plugin.remoteRoot(dir)
-    return WebDav.redact(server.address):gsub("/+$", "") .. "/" .. (root ~= "" and root .. "/" or "")
+    local folder = "/" .. (root ~= "" and root .. "/" or "")
+    if server.type == "dropbox" then
+        return "dropbox://" .. tostring(server.name or "") .. folder
+    end
+    if not server.address then return nil end
+    local WebDav = require("concordance/sync/webdav")
+    return WebDav.redact(server.address):gsub("/+$", "") .. folder
 end
 
 function Plugin.serverProblem()
     local server, why = Plugin.statsServer()
     if not server then return why end
-    if not server.address or server.address == "" then return "the WebDAV server has no address" end
+    if server.type == "dropbox" then
+        if not server.password or server.password == "" then return "the Dropbox server has no login: sign in again in Cloud storage" end
+    elseif not server.address or server.address == "" then
+        return "the WebDAV server has no address"
+    end
+end
+
+--- The transport for statistics and annotations (sync/webdav.lua or
+-- sync/dropbox.lua), for server, rooted at the folder. opts: http
+-- (socket.http's request{}), logger, random (WebDAV's temporary names).
+function Plugin.makeTransport(server, opts)
+    if server.type == "dropbox" then
+        return require("concordance/sync/dropbox").new{
+            server = server, http = opts.http, logger = opts.logger,
+            root = Plugin.remoteRoot(),
+            base64 = function(s) return require("ffi/sha2").bin_to_base64(s) end,
+            sleep = function(seconds)
+                local ok, socket = pcall(require, "socket")
+                if ok and socket.sleep then socket.sleep(seconds) end
+            end,
+        }
+    end
+    return require("concordance/sync/webdav").new{
+        http = opts.http, logger = opts.logger,
+        address = server.address, username = server.username, password = server.password,
+        root = Plugin.remoteRoot(),
+        random = opts.random,
+    }
 end
 
 local function statsPlugin()
@@ -734,8 +783,8 @@ end
 
 --- Keeps edits made in ZenOS's metadata editor in custom metadata, where
 -- book data sync carries them, instead of in the EPUB (see
--- concordance/book/metadatahook.lua). Only while book data can sync (a WebDAV
--- server); does nothing without ZenOS. Returns true if the hook is in place.
+-- concordance/book/metadatahook.lua). Only while book data can sync (a Dropbox
+-- or WebDAV server); does nothing without ZenOS. Returns true if the hook is in place.
 function Plugin.installMetadataHook()
     local ok, Service = pcall(require, "modules/filebrowser/metadata/service")
     if not ok or type(Service) ~= "table" then
@@ -945,13 +994,7 @@ function Plugin.engine()
             if type(http.open) == "function" then http = require("concordance/sync/keepalive").new() end
             local sok, socketutil = pcall(require, "socketutil")
             if sok then socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT) end
-            local WebDav = require("concordance/sync/webdav")
-            return WebDav.new{
-                http = http, logger = logger,
-                address = server.address, username = server.username, password = server.password,
-                root = Plugin.remoteRoot(),
-                random = randomId,
-            }
+            return Plugin.makeTransport(server, { http = http, logger = logger, random = randomId })
         end,
         spawn = function(fn)
             local pid, err = ffiutil.runInSubProcess(function(...)

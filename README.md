@@ -4,7 +4,7 @@
 
 A KOReader plugin that keeps settings, reading statistics, highlights,
 bookmarks, book status, collections and history the same on every device,
-through your own WebDAV (or Dropbox) server, plus **Concordance web**, a web
+through your own Dropbox or WebDAV server, plus **Concordance web**, a web
 app that shows what Concordance keeps on the server: books, highlights,
 reading statistics.
 
@@ -28,7 +28,8 @@ updates (once a day, asking first by default).
 
 The image is `ghcr.io/spfenwick/concordance-web` (amd64 and arm64),
 released with the plugin. Run it on the machine that holds Concordance's
-WebDAV files; it only reads them.
+WebDAV files, or beside a copy of the Dropbox folder (see its README); it
+only reads them.
 
 ```sh
 docker run -d --name concordance-web -p 8080:8080 -e TZ=Pacific/Auckland \

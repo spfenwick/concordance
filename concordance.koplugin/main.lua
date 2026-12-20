@@ -671,7 +671,7 @@ end
 function Concordance:serverText()
     local server = Plugin.server()
     if server then
-        return T("%1 (%2)", server.name or server.address or "?", Plugin.TYPES[server.type] or server.type)
+        return T("%1 (%2)", Plugin.serverLabel(server), Plugin.TYPES[server.type] or server.type)
     end
     local chosen = Plugin.settings().server
     return chosen and T(_("%1 (not in Cloud storage)"), chosen.name or "?") or _("not set")
@@ -835,7 +835,7 @@ end
 function Concordance:serverMenu()
     local items = {{
         text = _("Set up…"),
-        help_text = _("Choose the WebDAV server, the folder on it and what to sync, step by step, checking the server answers."),
+        help_text = _("Choose the server, the folder on it and what to sync, step by step, checking the server answers."),
         callback = function(touchmenu_instance)
             if touchmenu_instance then touchmenu_instance:closeMenu() end
             Quickstart.run({ from_menu = true })
@@ -844,7 +844,8 @@ function Concordance:serverMenu()
     }}
     for _i, server in ipairs(Plugin.servers()) do
         table.insert(items, {
-            text = T("%1 (%2)", server.name or server.address or "?", Plugin.TYPES[server.type] or server.type),
+            text = T("%1 (%2)", Plugin.serverLabel(server), Plugin.TYPES[server.type] or server.type),
+            -- Never a Dropbox server's address: its app key and secret.
             help_text = server.type == "webdav" and server.address
                 and require("concordance/sync/webdav").redact(server.address) or nil,
             radio = true,
@@ -991,7 +992,7 @@ function Concordance:menuItems()
     local items = {
         {
             text_func = function() return T(_("Server: %1"), self:serverText()) end,
-            help_text = _([[A Dropbox or WebDAV server set up in Cloud storage, which has its address and login, and the folder on it. A WebDAV server is kept by its address and username (not the password), so use the same ones on every device. Statistics and highlights need a WebDAV server.]]),
+            help_text = _([[A Dropbox or WebDAV server set up in Cloud storage, which has its address and login, and the folder on it. Everything Concordance syncs goes there. A WebDAV server is kept by its address and username (not the password), so use the same ones on every device; a Dropbox server is kept by its name in Cloud storage, so give it the same name on every device.]]),
             sub_item_table_func = function() return self:serverMenu() end,
             separator = true,
         },

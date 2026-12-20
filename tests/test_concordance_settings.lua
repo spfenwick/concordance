@@ -930,8 +930,10 @@ Settings.settings().server = { name = "Mine", type = "folder" }
 check(Settings.server().name == "Mine", "the server once chosen")
 Settings.settings().server = { name = "Box", type = "dropbox" }
 check(Settings.server().name == "Box", "chosen server")
+check(Settings.statsServer() and Settings.statsServer().name == "Box", "statistics sync to Dropbox too")
+Settings.settings().server = { name = "Mine", type = "folder" }
 local none, why = Settings.statsServer()
-check(none == nil and why:find("WebDAV"), "statistics need WebDAV: " .. tostring(why))
+check(none == nil and why:find("Dropbox or WebDAV"), "statistics need Dropbox or WebDAV: " .. tostring(why))
 Settings.settings().server = { name = "Mine", type = "folder" }
 
 -- Preview, then its Sync now button.
@@ -1029,24 +1031,24 @@ do
     end
     local saved_server, saved_dev = Plugin.settings().server, Plugin.deviceState().quickstart_done
     local saved_cs = cs_servers
-    cs_servers = { { name = "Box", type = "dropbox", password = "x", address = "k:s" } }
+    cs_servers = {}
     Plugin.settings().server = nil
     Plugin.deviceState().quickstart_done = nil
     check(Quickstart.needed(), "no server chosen: the wizard is needed")
     check(not Quickstart.athenaeumHosts(), "without Athenæum, Concordance runs it")
 
-    -- No WebDAV server (only Dropbox and the test's folder server): where to add one.
+    -- No server: where to add one.
     local synced = 0
     Quickstart.afterSync = function() synced = synced + 1 end
     Quickstart.run()
     check(dialog().title:find("Set up Concordance", 1, true), "welcome screen")
     tap("Set up now")
-    check(dialog().title:find("Add your WebDAV server in Cloud storage first", 1, true)
-        and dialog().title:find("Dropbox works for settings sync only", 1, true), "no WebDAV server: where to add one")
+    check(dialog().title:find("Add your Dropbox or WebDAV server in Cloud storage first", 1, true),
+        "no server: where to add one")
     tap("Open Cloud storage")
     check(broadcast[#broadcast] == "ShowCloudStorageList", "opens Cloud storage")
     -- One added: offered with one tap.
-    cs_servers = { cs_servers[1],
+    cs_servers = {
         { name = "Home", type = "webdav", address = "https://dav.example.com/dav/", username = "me", password = "pw" } }
     tap("Look again")
     check(dialog().title:find("Use Home?", 1, true) and not dialog().title:find("pw", 1, true),
@@ -1110,6 +1112,39 @@ do
     check(dialog().title:find("(not checked)", 1, true), "summary says it wasn't checked")
     tap("Cancel")
     check(Plugin.settings().server == nil, "cancelled: nothing saved")
+
+    -- A Dropbox server: offered and checked like WebDAV, its address (the
+    -- app key and secret) never shown.
+    package.loaded["ui/network/manager"].isConnected = function() return true end
+    local Dropbox = require("concordance/sync/dropbox")
+    local real_dropbox = Dropbox.new
+    local dbx = { entries = {} }
+    Dropbox.new = function(o)
+        dbx.asked = o
+        return { list = function() return dbx.entries, dbx.err, dbx.code end }
+    end
+    cs_servers = { { name = "Box", type = "dropbox", password = "refresh", address = "key:secret" } }
+    Quickstart.run({ from_menu = true })
+    check(dialog().title:find("Use Box?\nDropbox", 1, true) and not dialog().title:find("secret", 1, true),
+        "one Dropbox server: offered, its key and secret not shown: " .. dialog().title)
+    dbx.entries, dbx.err, dbx.code = nil, "Dropbox login failed (400)", nil
+    tap("Use it")
+    check(dbx.asked and dbx.asked.root == "KOReader" and dbx.asked.server.name == "Box", "the Dropbox server checked, in the folder")
+    check(dialog().title:find("Dropbox refused the login", 1, true) and not dialog().title:find("secret", 1, true),
+        "a refused Dropbox login is said")
+    tap("Try again")
+    dbx.entries, dbx.err, dbx.code = {}, nil, nil
+    check(dialog().title:find("Dropbox refused the login", 1, true), "still refused")
+    tap("Try again")
+    check(dialog().title:find("Folder on the server", 1, true), "Dropbox answers: on to the folder")
+    tap("Use this folder")
+    tap("Next")
+    tap("Finish")
+    kept = Plugin.settings().server
+    check(kept and kept.type == "dropbox" and kept.name == "Box" and kept.address == nil and kept.password == nil,
+        "Finish: Dropbox saved by name, nothing secret")
+    Dropbox.new = real_dropbox
+    Plugin.settings().server = nil
 
     -- Don't ask again.
     Plugin.deviceState().quickstart_done = nil

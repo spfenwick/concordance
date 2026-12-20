@@ -7,7 +7,7 @@ Athenæum puts your whole online book collection in KOReader's file browser; Con
 |  | Athenæum | Concordance |
 | --- | --- | --- |
 | What it does | Lists every book in your Calibre-Web Automated OPDS catalog, downloaded or not. Tested only with Calibre-Web Automated and may rely on its features; other OPDS servers may not work | Syncs settings, reading statistics, highlights, bookmarks, book status and history |
-| Needs | ZenOS (with book sources) and an OPDS catalog in KOReader's OPDS plugin | A WebDAV server in Cloud storage (Dropbox works for settings only) |
+| Needs | ZenOS (with book sources) and an OPDS catalog in KOReader's OPDS plugin | A Dropbox or WebDAV server in Cloud storage |
 | Menu | Athenæum | Tools → Concordance |
 | Settings files | `settings/athenaeum/settings.lua` (this device), `settings/athenaeum/shared.lua` (can be synced) | `settings/concordance/` |
 
@@ -28,25 +28,33 @@ This relies on two things: each device's clock being roughly right (KOReader set
 ### Setting up
 
 1. Copy `concordance.koplugin` into `plugins/` and restart. Statistics need the Reading statistics plugin enabled.
-2. Add your server in file browser → Cloud storage. Use WebDAV for everything; Dropbox works for settings only.
+2. Add your server in file browser → Cloud storage: Dropbox or WebDAV. Either works for everything Concordance syncs.
 3. Open the file browser: the setup wizard asks for the server (checking that it answers), the folder on it and what to sync (with Athenæum installed, after Athenæum's own steps). Nothing is saved until **Finish**, which runs the first sync. Run it again from Tools → Concordance → Server → **Set up…**. Or set it up by hand:
-4. Tools → Concordance → **Server**: choose it. Nothing syncs until a server is chosen. Use the same address and username on every device (the name can differ). If the server's address changes, Concordance asks whether the server with the old name is the one to use.
+4. Tools → Concordance → **Server**: choose it. Nothing syncs until a server is chosen. For WebDAV, use the same address and username on every device (the name can differ); if the server's address changes, Concordance asks whether the server with the old name is the one to use. For Dropbox, give the server the same name in Cloud storage on every device: that's how Concordance knows it.
 5. Tools → Concordance → Server → **Folder on server**: `/KOReader` unless you change it. Use the same folder on every device.
 6. For settings sync, list what to sync in `settings/concordance/sync.txt` (below).
 
 ### What syncs
 
-| What | Server | When |
-| --- | --- | --- |
-| Settings, plugins, patches, fonts, dictionaries, style tweaks | Dropbox or WebDAV | Only when you ask |
-| Reading statistics (time per page) | WebDAV | Automatically |
-| Highlights, notes and page bookmarks | WebDAV | Automatically |
-| Book status, rating, review, custom metadata | WebDAV | Automatically |
-| Reading progress (the percentage shown in the file browser) | WebDAV | Automatically |
-| Handmade table of contents, hidden flows | WebDAV | Automatically |
-| Collections, favorites and reading history | WebDAV | Automatically |
+| What | When |
+| --- | --- |
+| Settings, plugins, patches, fonts, dictionaries, style tweaks | Only when you ask |
+| Reading statistics (time per page) | Automatically |
+| Highlights, notes and page bookmarks | Automatically |
+| Book status, rating, review, custom metadata | Automatically |
+| Reading progress (the percentage shown in the file browser) | Automatically |
+| Handmade table of contents, hidden flows | Automatically |
+| Collections, favorites and reading history | Automatically |
 
 Each can be turned off in Tools → Concordance → **What to sync** (settings sync has its own menu). Automatic syncs run when a book is opened (only if Wi-Fi is already on) or closed, on wake-up, when the network connects, and 20 seconds after KOReader starts. Book status and the rest also sync a few seconds after you change a book's status, rating, review or metadata (only if Wi-Fi is already on). They run in the background, so reading isn't interrupted. Without a network they're skipped and the next sync catches up, unless you turn on More → **Turn on Wi-Fi for automatic syncs**. You rarely need to sync by hand; when you do, **Sync now** is on the Status page.
+
+### Dropbox or WebDAV
+
+Both keep the same files and sync the same things. The differences:
+
+- **Moving between them.** Choosing another server (or folder) makes each device send everything it has to the new place at its next sync, and take what's there. A device that's no longer in use can't send its part, so to keep everything, copy the old `<folder>/Reading` to the new server first (with rclone, for example), then choose it.
+- **Dropbox's folder** is relative to what KOReader's Dropbox app can see: the whole Dropbox, or for an app with its own App folder, `Apps/<app name>/`. So the default `/KOReader` is `Apps/<app name>/KOReader` in the latter case.
+- **Concordance web** reads the files from a folder on the machine it runs on, so with Dropbox it needs a copy of them there (see [Concordance web](#concordance-web)).
 
 ### Settings sync
 
@@ -114,7 +122,7 @@ Each sync is also a gesture under General ("Concordance: sync statistics and hig
 
 ### Concordance web
 
-An optional web app that shows what Concordance keeps on your server. It runs as a Docker container on the machine with the WebDAV files and only reads them.
+An optional web app that shows what Concordance keeps on your server. It runs as a Docker container on a machine that has the server's files in a folder (the WebDAV server itself, or a copy of the Dropbox folder kept with rclone) and only reads them.
 
 - **Home**: reading time today, this week, month and year, streaks, a 12-month calendar, books in progress, recent highlights.
 - **Books**: filter by status, collection, author, series or tag, search and sort, with tabs listing Authors, Series and Tags; each book shows its review, rating, reading time, highlights by chapter (downloadable as Markdown) and sessions.
@@ -123,7 +131,7 @@ An optional web app that shows what Concordance keeps on your server. It runs as
 - **Versions**: books known in more than one file, and how they were matched.
 - Covers, descriptions, tags and series can come from your Calibre-Web Automated server.
 
-Start it with `docker compose up -d`, setting `READING_DIR` to your server's `<folder>/Reading`, then open `http://<server>:8080`. Set `WEB_USERNAME` and `WEB_PASSWORD` to require a password. See [concordance-web/README.md](../concordance-web/README.md).
+Start it with `docker compose up -d`, setting `READING_DIR` to your server's `<folder>/Reading`, then open `http://<server>:8080`. Set `WEB_USERNAME` and `WEB_PASSWORD` to require a password. With Dropbox, keep a copy of `<folder>/Reading` on that machine with rclone, and point `READING_DIR` at it. See [concordance-web/README.md](../concordance-web/README.md).
 
 ## Using them together
 
@@ -136,7 +144,7 @@ With both installed, Athenæum knows what you've read on every device, and a boo
 - **Mark cloud books from their details.** A cloud book's details sheet has a **Read status** menu, as in ZenOS's book menu (Unread, Reading, On hold or Finished), so you can mark a book you've read elsewhere (on paper, say) without downloading it. It syncs like any other status. Unread removes the book's status on every device, so it shows as new; opening it again marks it as reading.
 - **History includes cloud books.** A book you read on another device appears in History under its title even if it isn't downloaded here; tap it to see its details and download it, or long-press it to remove it from History (in ZenOS, also from Home's Recently read). Once downloaded, the entry becomes the file.
 - **The sleep screen shows it too.** With the sleep screen set to show the book cover, a book you read more recently on another device shows its cover here even if it isn't downloaded (Athenæum 0.11.4 or later). Athenæum fetches a full-size cover for it in the background; until then the smaller list cover is used. The cover updates the next time the device goes to sleep after a sync.
-- **Metadata edits sync.** With Concordance syncing (a WebDAV server set up), ZenOS's metadata editor keeps an EPUB's edits in KOReader's custom metadata rather than writing them into the file, so they reach your other devices. On library books they show over the catalog's metadata.
+- **Metadata edits sync.** With Concordance syncing (a Dropbox or WebDAV server set up), ZenOS's metadata editor keeps an EPUB's edits in KOReader's custom metadata rather than writing them into the file, so they reach your other devices. On library books they show over the catalog's metadata.
 - **Downloads open where you left off.** A book Athenæum has just downloaded is matched at once, so it opens with its status and highlights from other devices.
 
 ### Book versions

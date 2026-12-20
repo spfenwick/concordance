@@ -2,20 +2,20 @@
 
 # Concordance (concordance.koplugin)
 
-Keeps KOReader the same on several devices, through a server set up in
-KOReader's Cloud storage:
+Keeps KOReader the same on several devices, through a Dropbox or WebDAV
+server set up in KOReader's Cloud storage (one server for everything):
 
 - **Settings**, and the plugins, patches, dictionaries, fonts and style
-  tweaks you choose (Dropbox or WebDAV). See [SETTINGS.md](SETTINGS.md).
-- **Reading statistics** (WebDAV). See [STATISTICS.md](STATISTICS.md).
-- **Highlights, notes and page bookmarks** (WebDAV). See
+  tweaks you choose. See [SETTINGS.md](SETTINGS.md).
+- **Reading statistics**. See [STATISTICS.md](STATISTICS.md).
+- **Highlights, notes and page bookmarks**. See
   [STATISTICS.md](STATISTICS.md#highlights-and-bookmarks).
 - **Book status, rating, review, custom metadata, handmade table of
   contents, collections and favorites, and the reading history**, with
-  highlights (WebDAV). See
+  highlights. See
   [STATISTICS.md](STATISTICS.md#book-status-and-details).
-- **Book identity** (which files are the same book), with highlights
-  (WebDAV): a book's status, rating, review and custom metadata are shared
+- **Book identity** (which files are the same book), with highlights:
+  a book's status, rating, review and custom metadata are shared
   by every version of its file, and its highlights, bookmarks and handmade
   table of contents by every version with the same text. See
   [STATISTICS.md](STATISTICS.md#book-identity).
@@ -31,12 +31,11 @@ It was called OmniSync.
 1. Copy `concordance.koplugin` into KOReader's `plugins/` folder and restart
    KOReader. Statistics need the Reading statistics plugin enabled.
 2. Add your server in Cloud storage (file browser → Cloud storage), if it
-   isn't there already. Statistics and highlights need a WebDAV server;
-   settings work with Dropbox too.
+   isn't there already: Dropbox or WebDAV.
 3. Open the file browser: the setup wizard (`concordance/quickstart.lua`,
    with `quickstartcore.lua`, the same file as Athenæum's) asks for the
-   WebDAV server, checking that it answers, the folder on it and what to
-   sync. It runs at the first start while no server is chosen, unless
+   Dropbox or WebDAV server, checking that it answers, the folder on it
+   and what to sync. It runs at the first start while no server is chosen, unless
    Athenæum is installed: then Athenæum's wizard runs these steps after
    its own. Nothing is saved until Finish, which starts the first sync.
    Tools → Concordance → Server → **Set up…** runs it again. Or by hand:
@@ -47,14 +46,17 @@ It was called OmniSync.
    the server at another address (a LAN address on one, a domain on
    another) doesn't find it. Renaming the server in Cloud storage is fine.
    If the address changes and a server with the old name is there,
-   Concordance asks whether to use it, naming both addresses. (A Dropbox
-   server is remembered by its name. Older versions remembered WebDAV
+   Concordance asks whether to use it, naming both addresses. A Dropbox
+   server is remembered by its name in Cloud storage (its address there is
+   the app's key and secret, which Concordance never saves or shows), so
+   give it the same name on every device. (Older versions remembered WebDAV
    servers by name too: such a choice is filled in with the address and
    username at the next start, the same on every device, so settings sync
    sees no conflict.)
 4. Tools → Concordance → Folder on server: `/KOReader` unless you change it.
-   It's relative to the server's address; the folder set for the server in
-   Cloud storage isn't used. Use the same server and folder on every device.
+   It's relative to the server's address (for Dropbox, to what its app can
+   see: the whole Dropbox, or the app's own `Apps/<app name>/` folder); the
+   folder set for the server in Cloud storage isn't used. Use the same server and folder on every device.
 5. For settings, list what to sync in `settings/concordance/sync.txt`
    (see [SETTINGS.md](SETTINGS.md)).
 
@@ -199,7 +201,7 @@ folder, as the two would fight over it.
 ## Tests
 
 ```
-scripts/test.sh                    # settings sync and the updater
+scripts/test.sh                    # settings sync, the updater and the Dropbox transport
 scripts/test-concordance.sh          # statistics and highlights: unit, integration and plugin tests
 scripts/test-concordance.sh unit     # unit tests only
 scripts/test-concordance.sh bench    # 5-year benchmark
@@ -210,6 +212,10 @@ unit tests) rclone, used as a local WebDAV server. They use KOReader's own
 statistics plugin and lua-ljsqlite3 from KOReader's sources: set
 `KOREADER_SRC` to a folder with `koreader/` and `koreader-base/` checkouts,
 or the script clones them into `.cache/`.
+
+The Dropbox transport is tested against an in-memory Dropbox that answers
+as the real one does (`tests/test_concordance_dropbox.lua`, plain LuaJIT,
+in `scripts/test.sh`).
 
 See [DESIGN.md](DESIGN.md) for how statistics sync works and why, and
 [ANNOTATIONS.md](ANNOTATIONS.md) for highlights and bookmarks.

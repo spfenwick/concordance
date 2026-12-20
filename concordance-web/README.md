@@ -2,8 +2,9 @@
 
 A web app for browsing what Concordance keeps on the server: books, highlights
 and notes, reading statistics, collections and the reading history. It runs
-as a Docker container on the machine that holds the WebDAV files, and only
-reads them.
+as a Docker container on a machine that has Concordance's files in a folder
+(the WebDAV server itself, or a copy of the Dropbox folder: see
+[With Dropbox](#with-dropbox)), and only reads them.
 
 - **Home**: reading time today, this week, month and year, streaks, a
   calendar of the last 12 months, books being read, recent highlights.
@@ -28,7 +29,7 @@ reads them.
 ## How it works
 
 ```
-WebDAV folder (read-only)              container
+Reading folder (read-only)             container
 <folder>/Reading/devices/<id>/   ──►   ingest/ingest.lua (LuaJIT, every 60 s)
   seg-, ann-, book-, id-*.jsonl.zst      the plugin's own stores merge new files into
                                          /cache/statistics.sqlite3  (KOReader's schema)
@@ -84,6 +85,43 @@ keep it on your own network. `/health` is open, for monitoring.
 The image fetches a few KOReader files (lua-ljsqlite3, FFI headers, sha2,
 the statistics plugin's schema) at the commits the plugin is tested
 against; see the `ARG`s in the `Dockerfile`.
+
+## With Dropbox
+
+The app reads a folder on its own machine, so with Dropbox it needs a copy
+of `<folder>/Reading` there. rclone can keep one, beside the app in
+`compose.yaml`:
+
+```yaml
+services:
+  dropbox-copy:
+    image: rclone/rclone:latest
+    restart: unless-stopped
+    entrypoint: ["sh", "-c", "while true; do rclone sync dropbox:KOReader/Reading /data/reading; sleep 60; done"]
+    volumes:
+      - ./rclone:/config/rclone   # rclone.conf with a remote named "dropbox"
+      - reading:/data/reading
+
+  concordance-web:
+    # ... as in compose.yaml, with the copy mounted instead of READING_DIR:
+    volumes:
+      - reading:/data/reading:ro
+      - concordance-web-cache:/cache
+
+volumes:
+  reading:
+  concordance-web-cache:
+```
+
+Make `./rclone/rclone.conf` first with `rclone config` (a Dropbox remote
+named `dropbox`); rclone writes renewed logins back to it. rclone runs as
+root here and its copies are readable by everyone, so the app (UID 1000)
+can read them. The path is the folder as rclone sees it: with rclone's
+own login, that's the whole Dropbox, so if KOReader's Dropbox app has an
+App folder, it's `dropbox:Apps/<app name>/KOReader/Reading`. Set
+`SYNC_INTERVAL` to match how often the copy is made. Any other way of
+keeping a copy works too (Dropbox's own client, say); the app only needs the
+folder.
 
 ## Covers
 

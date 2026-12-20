@@ -16,156 +16,16 @@ Logins come from KOReader's Cloud storage servers (settings/cloudstorage.lua).
 This runs in a separate process during a sync, so it doesn't touch the UI.
 --]]--
 
+local DropboxApi = require("concordance/sync/dropboxapi")
+local Json = require("concordance/core/json")
 local Util = require("concordance/util")
 
 local Remote = {}
 
--- JSON ------------------------------------------------------------------
+-- JSON (core/json.lua) ---------------------------------------------------
 
--- Dropbox-API-Arg is an HTTP header, so it must be ASCII: everything else
--- is written as \u escapes.
-local function utf8Codepoints(s)
-    local i, n, out = 1, #s, {}
-    while i <= n do
-        local c = s:byte(i)
-        local len = c < 0x80 and 1 or c < 0xE0 and 2 or c < 0xF0 and 3 or 4
-        local cp = len == 1 and c or c % (2 ^ (7 - len))
-        for k = 1, len - 1 do
-            cp = cp * 64 + ((s:byte(i + k) or 0x80) % 64)
-        end
-        table.insert(out, cp)
-        i = i + len
-    end
-    return out
-end
-
-local function jsonString(s)
-    local out = { '"' }
-    for _, cp in ipairs(utf8Codepoints(s)) do
-        if cp == 34 then table.insert(out, '\\"')
-        elseif cp == 92 then table.insert(out, "\\\\")
-        elseif cp >= 32 and cp < 127 then table.insert(out, string.char(cp))
-        elseif cp < 0x10000 then table.insert(out, string.format("\\u%04x", cp))
-        else
-            cp = cp - 0x10000
-            table.insert(out, string.format("\\u%04x\\u%04x",
-                0xD800 + math.floor(cp / 0x400), 0xDC00 + cp % 0x400))
-        end
-    end
-    table.insert(out, '"')
-    return table.concat(out)
-end
-
---- Encode strings, numbers, booleans and tables with string keys (objects).
-function Remote.jsonEncode(v)
-    local t = type(v)
-    if t == "string" then return jsonString(v)
-    elseif t == "number" or t == "boolean" then return tostring(v)
-    elseif t == "table" then
-        local keys = {}
-        for k in pairs(v) do table.insert(keys, k) end
-        table.sort(keys)
-        local parts = {}
-        for _, k in ipairs(keys) do
-            table.insert(parts, jsonString(k) .. ":" .. Remote.jsonEncode(v[k]))
-        end
-        return "{" .. table.concat(parts, ",") .. "}"
-    end
-    return "null"
-end
-
-local function utf8Char(cp)
-    if cp < 0x80 then return string.char(cp) end
-    if cp < 0x800 then
-        return string.char(0xC0 + math.floor(cp / 64), 0x80 + cp % 64)
-    end
-    if cp < 0x10000 then
-        return string.char(0xE0 + math.floor(cp / 4096), 0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
-    end
-    return string.char(0xF0 + math.floor(cp / 262144), 0x80 + math.floor(cp / 4096) % 64,
-        0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
-end
-
---- Decode JSON. Returns the value, or nil and an error.
-function Remote.jsonDecode(s)
-    local pos = 1
-    local function ws() pos = s:find("[^ \t\r\n]", pos) or #s + 1 end
-    local value
-    local function str()
-        local out = {}
-        pos = pos + 1
-        while true do
-            local a = s:find('["\\]', pos)
-            if not a then error("unterminated string") end
-            table.insert(out, s:sub(pos, a - 1))
-            if s:sub(a, a) == '"' then pos = a + 1 break end
-            local e = s:sub(a + 1, a + 1)
-            local simple = { b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" }
-            if e == "u" then
-                local cp = tonumber(s:sub(a + 2, a + 5), 16)
-                pos = a + 6
-                if cp >= 0xD800 and cp < 0xDC00 and s:sub(pos, pos + 1) == "\\u" then
-                    local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
-                    cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
-                    pos = pos + 6
-                end
-                table.insert(out, utf8Char(cp))
-            else
-                table.insert(out, simple[e] or e)
-                pos = a + 2
-            end
-        end
-        return table.concat(out)
-    end
-    function value()
-        ws()
-        local c = s:sub(pos, pos)
-        if c == "{" then
-            local obj = {}
-            pos = pos + 1
-            ws()
-            if s:sub(pos, pos) == "}" then pos = pos + 1 return obj end
-            while true do
-                ws()
-                local k = str()
-                ws()
-                if s:sub(pos, pos) ~= ":" then error("expected :") end
-                pos = pos + 1
-                obj[k] = value()
-                ws()
-                local d = s:sub(pos, pos)
-                pos = pos + 1
-                if d == "}" then return obj end
-                if d ~= "," then error("expected , or }") end
-            end
-        elseif c == "[" then
-            local arr = {}
-            pos = pos + 1
-            ws()
-            if s:sub(pos, pos) == "]" then pos = pos + 1 return arr end
-            while true do
-                table.insert(arr, value())
-                ws()
-                local d = s:sub(pos, pos)
-                pos = pos + 1
-                if d == "]" then return arr end
-                if d ~= "," then error("expected , or ]") end
-            end
-        elseif c == '"' then return str()
-        elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4 return true
-        elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5 return false
-        elseif s:sub(pos, pos + 3) == "null" then pos = pos + 4 return nil
-        else
-            local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", pos)
-            if not num or num == "" then error("unexpected " .. c) end
-            pos = pos + #num
-            return tonumber(num)
-        end
-    end
-    local ok, result = pcall(value)
-    if ok then return result end
-    return nil, result
-end
+Remote.jsonEncode = Json.encode
+Remote.jsonDecode = Json.decode
 
 -- HTTP ------------------------------------------------------------------
 
@@ -289,136 +149,64 @@ function Remote.dropboxContentHash(path, tmp_path)
     return sha2.sha256(table.concat(digests))
 end
 
--- Dropbox ---------------------------------------------------------------
+-- Dropbox (the API: sync/dropboxapi.lua) -----------------------------------
 
 local Dropbox = {}
 Dropbox.__index = Dropbox
 
-local DROPBOX_API = "https://api.dropboxapi.com/2/"
-local DROPBOX_CONTENT = "https://content.dropboxapi.com/2/"
-
-function Dropbox:auth()
-    if self.token then return true end
-    local server = self.server
-    -- As Cloud storage keeps them: a refresh token in password and
-    -- <app key>:<app secret> in address, or a long-lived token in password.
-    if server.address and server.address ~= "" then
-        local body = "grant_type=refresh_token&refresh_token=" .. (server.password or "")
-        local code, _, resp = Remote.request{
-            url = "https://api.dropbox.com/oauth2/token",
-            method = "POST",
-            headers = {
-                ["Authorization"] = "Basic " .. base64(server.address),
-                ["Content-Type"] = "application/x-www-form-urlencoded",
-            },
-            body = body,
-        }
-        local data = code == 200 and Remote.jsonDecode(resp)
-        if not (data and data.access_token) then
-            return nil, "Dropbox login failed (" .. tostring(code) .. ")"
-        end
-        self.token = data.access_token
-    else
-        self.token = server.password
-    end
-    return true
-end
+local summary = DropboxApi.summary
 
 function Dropbox:path(rel)
     return joinPath(self.root, rel)
 end
 
-function Dropbox:call(endpoint, args)
-    local ok, err = self:auth()
-    if not ok then return nil, err end
-    local code, headers, body = Remote.request{
-        url = DROPBOX_API .. endpoint,
-        method = "POST",
-        headers = {
-            ["Authorization"] = "Bearer " .. self.token,
-            ["Content-Type"] = "application/json",
-        },
-        body = Remote.jsonEncode(args),
-    }
-    if not code then return nil, headers end
-    return code, Remote.jsonDecode(body) or {}, body
-end
-
-local function summary(data, text)
-    return (type(data) == "table" and data.error_summary) or text or ""
-end
-
 function Dropbox:get(rel, local_path)
-    local ok, err = self:auth()
-    if not ok then return nil, err end
-    local code, headers = Remote.request{
-        url = DROPBOX_CONTENT .. "files/download",
-        method = "GET",
-        headers = {
-            ["Authorization"] = "Bearer " .. self.token,
-            ["Dropbox-API-Arg"] = Remote.jsonEncode({ path = self:path(rel) }),
-        },
-        sink_path = local_path,
-    }
-    if code == 200 then
-        local result = Remote.jsonDecode(headers["dropbox-api-result"] or "") or {}
-        return true, result.rev
-    end
-    local text = code and readFile(local_path)
-    os.remove(local_path)
-    if code == 409 and summary(Remote.jsonDecode(text or ""), text):find("not_found") then
+    local code, result, text = self.api:download(self:path(rel), local_path)
+    if code == 200 then return true, result.rev end
+    if code == 409 and DropboxApi.isNotFound(summary(Json.decode(text or ""), text)) then
         return nil, "not_found"
     end
-    return nil, "download failed (" .. tostring(code or headers) .. ") " .. (text or "")
+    if not code then return nil, result end
+    return nil, "download failed (" .. tostring(code) .. ") " .. (text or "")
 end
 
 function Dropbox:put(rel, local_path, opts)
     opts = opts or {}
-    local ok, err = self:auth()
-    if not ok then return nil, err end
     local mode = "overwrite"
     if opts.version then
         mode = { [".tag"] = "update", update = opts.version }
     elseif opts.create then
         mode = "add"
     end
-    local code, headers, body = Remote.request{
-        url = DROPBOX_CONTENT .. "files/upload",
-        method = "POST",
-        headers = {
-            ["Authorization"] = "Bearer " .. self.token,
-            ["Content-Type"] = "application/octet-stream",
-            ["Dropbox-API-Arg"] = Remote.jsonEncode({
-                path = self:path(rel), mode = mode, autorename = false,
-                mute = true, strict_conflict = true,
-            }),
-        },
-        source_path = local_path,
-    }
-    if code == 200 then
-        return true, (Remote.jsonDecode(body) or {}).rev
-    end
-    if code == 409 and summary(Remote.jsonDecode(body or ""), body):find("conflict") then
+    local code, data, body = self.api:upload(local_path, {
+        path = self:path(rel), mode = mode, autorename = false,
+        mute = true, strict_conflict = true,
+    })
+    if code == 200 then return true, data.rev end
+    if not code then return nil, data end
+    if code == 409 and DropboxApi.isConflict(summary(data, body)) then
         return nil, "conflict"
     end
-    return nil, "upload failed (" .. tostring(code or headers) .. ") " .. (body or "")
+    return nil, "upload failed (" .. tostring(code) .. ") " .. (body or "")
 end
 
 function Dropbox:delete(rel)
-    local code, data, body = self:call("files/delete_v2", { path = self:path(rel) })
+    local code, data, body = self.api:rpc("files/delete_v2", { path = self:path(rel) })
     if code == 200 then return true end
-    if code == 409 and summary(data, body):find("not_found") then return true end
-    return nil, "delete failed (" .. tostring(code or data) .. ") " .. summary(data, body)
+    if not code then return nil, data end
+    if code == 409 and DropboxApi.isNotFound(summary(data, body)) then return true end
+    return nil, "delete failed (" .. tostring(code) .. ") " .. summary(data, body)
 end
 
 function Dropbox:list(rel)
     local prefix = self:path(rel)
-    local code, data, body = self:call("files/list_folder", { path = prefix, recursive = true })
-    if code == 409 and summary(data, body):find("not_found") then return {} end
+    local code, data, body = self.api:rpc("files/list_folder", { path = prefix, recursive = true })
+    if code == 409 and DropboxApi.isNotFound(summary(data, body)) then return {} end
     local files = {}
     while true do
+        if not code then return nil, data end
         if code ~= 200 then
-            return nil, "listing failed (" .. tostring(code or data) .. ") " .. summary(data, body)
+            return nil, "listing failed (" .. tostring(code) .. ") " .. summary(data, body)
         end
         for _, entry in ipairs(data.entries or {}) do
             local path = entry.path_display or ""
@@ -430,7 +218,7 @@ function Dropbox:list(rel)
             end
         end
         if not data.has_more then break end
-        code, data, body = self:call("files/list_folder/continue", { cursor = data.cursor })
+        code, data, body = self.api:rpc("files/list_folder/continue", { cursor = data.cursor })
     end
     return files
 end
@@ -703,7 +491,17 @@ Remote.TYPES = { dropbox = "Dropbox", webdav = "WebDAV" }
 function Remote.new(server, root)
     root = normalizeRoot(root)
     if server.type == "dropbox" then
-        return setmetatable({ server = server, root = root }, Dropbox)
+        local api = DropboxApi.new{
+            server = server,
+            -- Looked up at each request: the tests replace Remote.request.
+            request = function(opts) return Remote.request(opts) end,
+            base64 = base64,
+            sleep = function(seconds)
+                local ok, socket = pcall(require, "socket")
+                if ok and socket.sleep then socket.sleep(seconds) end
+            end,
+        }
+        return setmetatable({ server = server, root = root, api = api }, Dropbox)
     elseif server.type == "webdav" then
         return setmetatable({
             server = server, root = root, made = {},

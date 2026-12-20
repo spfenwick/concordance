@@ -29,7 +29,7 @@ Nothing flows back to CWA.
 
 A book changed on one device and a book changed on another device are the
 same thing once Concordance has them. Each change is a book data record
-(BOOKDATA.md). It goes up to WebDAV and is merged, last writer wins, with
+(BOOKDATA.md). It goes up to the server (Dropbox or WebDAV) and is merged, last writer wins, with
 every other device's records. So a single writer that sees the merged
 state handles both cases.
 
@@ -56,14 +56,14 @@ Alternatives rejected:
   downloaded files, and it marks a cover stale when the book's file size
   changes.
 
-This changes what Concordance web is. It still never writes to the WebDAV
+This changes what Concordance web is. It still never writes to the server's
 folder, but it would now write to CWA. That has to be a setting that is
 off unless turned on, and the README has to say so.
 
 ## Shape
 
 ```
-devices ─► WebDAV ─► ingester ─► /cache/state.sqlite3 (merged book data)
+devices ─► server ─► ingester ─► /cache/state.sqlite3 (merged book data)
                                         │
                                    cwa_push   (new, off by default)
                                         │  desired: merged state, per UUID
@@ -185,7 +185,7 @@ CWA's current values and pushes only records dated after the baseline.
 **No loop.** Once a value is pushed, the device's custom metadata and the
 catalog's metadata are equal, so nothing changes again. Concordance web
 doesn't clear the device's override after pushing: it never writes to
-WebDAV, and the leftover override is harmless.
+the server, and the leftover override is harmless.
 
 ## What maps to what
 
@@ -217,7 +217,7 @@ reason to push metadata in batches (say, once a day), not on every ingest.
 
 ### Several users
 
-One Concordance WebDAV folder belongs to one reader, so it maps to one CWA
+One Concordance folder belongs to one reader, so it maps to one CWA
 user.
 
 - Status and progress are kept for each user, so pushing them as that

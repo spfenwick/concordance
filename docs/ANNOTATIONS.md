@@ -17,7 +17,7 @@ design below, it says so under "As built".
 2. Edits (note text, colour, style, adjusted boundaries) and deletions sync
    too. A deleted highlight must not come back.
 3. Same guarantees as the statistics: per-device immutable files on plain
-   WebDAV, files can be merged in any order and more than once, only new
+   WebDAV (or Dropbox), files can be merged in any order and more than once, only new
    changes are sent, network work in a subprocess, no retry queue.
 4. A mistake on one device (a reset sidecar, a different engine) must not
    wipe annotations everywhere.

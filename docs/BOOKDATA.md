@@ -172,7 +172,7 @@ ZenOS writes an edit to an EPUB into the file itself, then removes every
 metadata override (title, authors, series...) from the book's custom
 metadata file. Read as above, that would be a clear of each of them, sent to
 every device, while the edit itself (in the file's text) never syncs.
-So while book data can sync (a WebDAV server is set up), Concordance wraps
+So while book data can sync (a Dropbox or WebDAV server is set up), Concordance wraps
 ZenOS's `editsEmbedded` (`concordance/book/metadatahook.lua`) to answer false:
 ZenOS then keeps the edit in custom metadata, as KOReader's book
 information dialog does, and it syncs like any other override. Without a

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Concordance's quick tests: syntax, the updater, settings sync, and the
-# web app's copy of the plugin's book data rules.
+# Concordance's quick tests: syntax, the updater, settings sync, the Dropbox
+# transport, and the web app's copy of the plugin's book data rules.
 # The rest need KOReader's sources and rclone: scripts/test-concordance.sh
 set -eu
 
@@ -27,5 +27,7 @@ if [ -f "../athenaeum/athenaeum.koplugin/athenaeum/support/quickstartcore.lua" ]
         || { echo "quickstartcore.lua differs from ../athenaeum/athenaeum.koplugin/athenaeum/support/quickstartcore.lua" >&2; exit 1; }
 fi
 "$lua_bin" tests/test_concordance_settings.lua
+# The Dropbox transport and API, against an in-memory Dropbox.
+"$lua_bin" tests/test_concordance_dropbox.lua
 # The web app's copy of the plugin's book data rules (needs Python 3 and LuaJIT).
 python3 concordance-web/tests/test_library.py

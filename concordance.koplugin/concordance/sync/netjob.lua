@@ -1,7 +1,8 @@
 --[[--
 The network part of a sync. Runs in a subprocess; doesn't touch any database.
 
-With a transport (see sync/webdav.lua) rooted at <configured folder>/Reading:
+With a transport (see sync/webdav.lua and sync/dropbox.lua) rooted at
+<configured folder>/Reading:
 
 1. List devices/ (PROPFIND, Depth 1). Create the folders on first use, and
    this device's meta.json; write it again when it changed (params.rewrite_meta),
@@ -37,6 +38,11 @@ meta.json says it has packed past it (params.packed): then its folder is
 listed, once, and what it holds is downloaded as on a full listing.
 Anything else out of sequence (a stray file) is picked up by the next full
 listing.
+
+A transport with list_tree (Dropbox) lists devices/ and every device
+folder in step 1, on every sync: each folder is then gone through from its
+listing (as on a full listing) and nothing is asked for by name. Packing
+and reading this device's own meta.json still wait for a full listing.
 
 Folder dates: the listing of devices/ gives each device folder's last
 modified date, which changes whenever a segment is moved in or deleted (on
@@ -279,7 +285,17 @@ function NetJob.run(params, transport, report)
         result.missing_own = true
         return failed("this device's earlier files aren't in this folder on the server")
     end
-    local dev_entries, err, code = transport:list(NetJob.DEVICES)
+    -- A transport that can list devices/ with every device folder in it at
+    -- once (Dropbox: one request, where folders have no dates to skip by)
+    -- does: every folder is then gone through from its listing, as on a
+    -- full listing, without asking for segments by name.
+    local tree, dev_entries, err, code
+    if transport.list_tree then
+        tree, err, code = transport:list_tree(NetJob.DEVICES)
+        dev_entries = tree and tree.entries
+    else
+        dev_entries, err, code = transport:list(NetJob.DEVICES)
+    end
     if not dev_entries then
         if code ~= 404 and code ~= 409 then return failed("listing devices: " .. tostring(err)) end
         if params.expect_own then return missingOwn() end
@@ -328,6 +344,9 @@ function NetJob.run(params, transport, report)
     end
 
     local listings = {} -- device id -> entries, when listed
+    if tree then
+        for _, id in ipairs(ids) do listings[id] = tree.children[id] or {} end
+    end
     if not own_exists then
         if params.expect_own then return missingOwn() end
         local ok, merr = transport:mkdir(own)
@@ -339,7 +358,7 @@ function NetJob.run(params, transport, report)
 
     -- 2. Full listing
     local full_ok = params.full_list
-    if params.full_list then
+    if params.full_list and not tree then
         for _, id in ipairs(ids) do
             local entries, lerr = transport:list(NetJob.DEVICES .. "/" .. id)
             if entries then
@@ -406,7 +425,10 @@ function NetJob.run(params, transport, report)
         end
     end
 
+    -- With a tree, this device's own folder is listed on every sync: its
+    -- meta.json is still read only on a full listing (or a new folder).
     local own_listing = listings[own_id]
+    if tree and own_exists and not params.full_list then own_listing = nil end
     local packed_floor = {} -- stream -> highest packed number, from meta.json on the server
     local function readOwnMeta()
         local path = params.tmp_dir .. "/own-meta.json.part"

@@ -15,6 +15,9 @@ description, and what couldn't be verified. Written against KOReader
 | `concordance/sync/netjob.lua` | subprocess | Upload, discovery (with folder dates), downloads, packing |
 | `concordance/sync/pack.lua` | subprocess | Packs: merging a run of segments into one |
 | `concordance/sync/webdav.lua` | subprocess | WebDAV transport (`list`, `stat`, `get`, `put`, `put_new`, `mkdir`, `delete`) |
+| `concordance/sync/dropbox.lua` | subprocess | Dropbox transport: the same methods, plus `list_tree` (see [Dropbox](#dropbox)) |
+| `concordance/sync/dropboxapi.lua` | subprocess | Dropbox's API: login, calls, uploads, downloads, retries; shared with settings sync |
+| `concordance/core/json.lua` | both | JSON for the Dropbox API |
 | `concordance/core/codec.lua` | both | JSON, segment format, validation |
 | `concordance/ann/format.lua` | both | Annotation records, keys, annotation segment format |
 | `concordance/ann/store.lua` | main | Annotations' merged state, change detection, held deletions, export/import |
@@ -259,13 +262,13 @@ identity in IDENTITY.md.
   annotations or both: the engine runs only the streams asked for (requests
   queued during a sync are merged), and each stream keeps its own time of
   its last full listing and last success.
-- **The server comes from Cloud storage, by name**, and is the one settings
-  sync uses: `concordance/settings.lua` keeps `{name, type}` and a folder
+- **The server comes from Cloud storage**, and is the one settings sync
+  uses: `concordance/settings.lua` keeps the choice (a WebDAV server's
+  address, username and name; a Dropbox server's name) and a folder
   (default `/KOReader`, relative to the server's address; statistics and
-  annotations go in its `Reading/`), and the address and credentials
-  are read from `cloudstorage.lua` when syncing. Statistics and annotations
-  need a WebDAV server (settings sync also works with Dropbox). Nothing is
-  shared with Reading statistics' own Cloud sync setting. With no server
+  annotations go in its `Reading/`), and the credentials are read from
+  `cloudstorage.lua` when syncing. Dropbox and WebDAV both carry
+  everything (see [Dropbox](#dropbox)). Nothing is shared with Reading statistics' own Cloud sync setting. With no server
   chosen nothing syncs: not the first server in Cloud storage, which may
   not be the one meant (the setup wizard asks). A chosen one that's gone
   is an error, not a fallback to another (that could be a different
@@ -341,6 +344,12 @@ sent, statistics import 38 s instead of 147 s).
   behaviour, but servers vary (Nextcloud, Apache mod_dav, nginx dav,
   Synology). A server that ignores `Overwrite: F` could replace a segment
   in the (rare) case of a name clash. HTTPS (via LuaSec) wasn't tested.
+- **Dropbox** was tested against an in-memory Dropbox
+  (`tests/test_concordance_dropbox.lua`) and once against the real API
+  (login with key, secret and refresh token, every transport call, and two
+  devices syncing through NetJob), from a desktop over curl, not through
+  KOReader's LuaSocket and `sync/keepalive.lua`. Renewing an expired token
+  mid-sync, and Dropbox's 429s, were only tested against the in-memory one.
 - **KOReader's UI modules are stubbed** in `tests/test_concordance_plugin.lua`;
   the statistics plugin, ljsqlite3, subprocesses and server are real. The
   HTTP client in the tests is a small FFI one with LuaSocket's
@@ -492,6 +501,61 @@ with nothing new, an ordinary sync is that one listing.
   rebuild from cloud), for a stream not gone through before, after a
   download failed or the download budget ran out, or on full listings,
   which still list every folder (and check the dates).
+
+## Dropbox
+
+Statistics, annotations, book data and identity sync through Dropbox with
+the same files, names and rules as WebDAV: only the transport differs
+(`sync/dropbox.lua`, over `sync/dropboxapi.lua`, which settings sync's
+Dropbox client in `settings/remote.lua` uses too). The server is Cloud
+storage's Dropbox entry: `<app key>:<app secret>` in its address and a
+refresh token in its password (or a long-lived token, with no address).
+
+- **Error codes mean what NetJob expects.** Dropbox answers every endpoint
+  error with 409 and says which in `error_summary`. NetJob takes a 404 or
+  409 listing `devices/` for a missing folder, and creates it (or, with
+  `expect_own`, stops with `missing_own`). So only `not_found` becomes 404;
+  any other 409 (a file where a folder should be, restricted content) is
+  passed on without a code, and fails the sync instead.
+- **`put_new`** is one upload with mode `add`, `autorename` off and
+  `strict_conflict` on: without `strict_conflict`, Dropbox reports success
+  when a file with the same contents is there. Dropbox writes a file whole
+  or not at all, so there's no temporary name and no `MOVE`. A lost
+  response sent again finds the first upload and says the name is taken;
+  the segment then goes up again under the next number, and imports to
+  nothing new.
+- **Folders** are made by the uploads into them: `mkdir` does nothing.
+- **No folder dates.** Dropbox's folder metadata has no modified date, so
+  [Folder dates](#folder-dates) never apply, and an ordinary sync would ask
+  for the next segment by name per device and stream (4 requests a device,
+  with nothing new). Instead `list_tree` lists `devices/` recursively (one
+  request, more if Dropbox pages it) and NetJob goes through every folder
+  from its listing, as on a full listing. With nothing new a sync is a
+  login and that listing. Packing, deleting packed segments and reading
+  this device's own `meta.json` still wait for the full listing; another
+  device's `meta.json` is read when its `rev` changes. The listing grows
+  with the number of files (a few hundred bytes each), which packs keep
+  small; if it ever isn't, Dropbox's cursor (`list_folder/continue`
+  returns only what changed) would make an ordinary sync's listing tiny.
+- **`etag` is the file's `rev`**, which changes with every upload.
+- **Names come from each entry's own `name`.** Dropbox ignores case, and
+  keeps the case of only a path's last part in `path_display`; `list_tree`
+  places entries by `path_lower` and names folders by their own entries.
+- **Retries:** a 429, or `too_many_write_operations` (nothing was written),
+  is sent again after `Retry-After` (at most 30 s), up to 4 tries; an
+  expired token is renewed once. Nothing else is retried: a 5xx fails the
+  call, and the next sync tries again, as with WebDAV.
+- **The location is `dropbox://<name>/<folder>/`**, never the server's
+  address: that's the app's key and secret. The location is kept in the
+  state database and shown on the Status page, and a change to it means
+  another place (everything is sent again). So renaming the Dropbox server
+  in Cloud storage counts as another place, and the server is matched by
+  name on every device. The menu and the setup wizard show a Dropbox server
+  by its name, or "Dropbox".
+- **Each sync logs in** (one request to `api.dropbox.com`): the token lives
+  only in the sync's subprocess. Uploads go in one request, which Dropbox
+  limits to 150 MB; a segment holds at most 20,000 events (about 2 MB,
+  `max_events` in `sync/engine.lua`).
 
 ## Recommendations and things I think are a bad idea
 

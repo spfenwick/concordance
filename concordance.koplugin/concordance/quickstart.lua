@@ -1,6 +1,6 @@
 --[[--
 The setup wizard's Concordance steps (see quickstartcore.lua): choose the
-WebDAV server from Cloud storage (and check it answers), confirm the
+Dropbox or WebDAV server from Cloud storage (and check it answers), confirm the
 folder on it, and what to sync.
 
 With Athenæum installed, Athenæum runs the wizard with these steps after
@@ -25,20 +25,19 @@ local Quickstart = {
     afterSync = nil,
 }
 
-local function serverName(s) return s.name or s.address or "?" end
+local function serverName(s) return Plugin.serverLabel(s) end
 
-local function redact(address)
-    return require("concordance/sync/webdav").redact(address or "")
+--- Where a server is, as shown: a WebDAV server's address (without any
+-- user:password@); "Dropbox" for Dropbox, whose address is its app key and
+-- secret.
+local function where(s)
+    if s.type == "dropbox" then return Plugin.TYPES.dropbox end
+    return require("concordance/sync/webdav").redact(s.address or "")
 end
 
---- The WebDAV servers in Cloud storage (Dropbox isn't offered: it's for
--- settings sync only).
+--- The Dropbox and WebDAV servers in Cloud storage.
 function Quickstart.servers()
-    local list = {}
-    for _i, s in ipairs(Plugin.servers()) do
-        if s.type == "webdav" then table.insert(list, s) end
-    end
-    return list
+    return Plugin.servers()
 end
 
 --- In a subprocess: whether the server answers, and what's in the folder.
@@ -46,13 +45,20 @@ end
 -- "ok:absent" (the folder isn't there yet), or what went wrong.
 local function checkServer(s, root)
     return function()
-        local WebDav = require("concordance/sync/webdav")
         local http = require("socket.http")
         local sok, socketutil = pcall(require, "socketutil")
         if sok then socketutil:set_timeout(socketutil.LARGE_BLOCK_TIMEOUT, socketutil.LARGE_TOTAL_TIMEOUT) end
-        local dav = WebDav.new{ http = http, address = s.address or "", username = s.username,
-                                password = s.password, root = root }
-        local entries, err, code = dav:list("")
+        local transport
+        if s.type == "dropbox" then
+            transport = require("concordance/sync/dropbox").new{
+                server = s, http = http, root = root,
+                base64 = function(text) return require("ffi/sha2").bin_to_base64(text) end,
+            }
+        else
+            transport = require("concordance/sync/webdav").new{ http = http, address = s.address or "",
+                username = s.username, password = s.password, root = root }
+        end
+        local entries, err, code = transport:list("")
         if sok then socketutil:reset_timeout() end
         if entries then
             for _i, e in ipairs(entries) do
@@ -61,6 +67,9 @@ local function checkServer(s, root)
             return "ok:empty"
         end
         if code == 404 then return "ok:absent" end
+        if s.type == "dropbox" and (code == 401 or code == 403 or tostring(err):find("login failed", 1, true)) then
+            return _("Dropbox refused the login: sign in to it again in Cloud storage.") .. " (" .. tostring(code or err) .. ")"
+        end
         if code == 401 or code == 403 then
             return _("The server refused the username or password.") .. " (HTTP " .. tostring(code) .. ")"
         end
@@ -87,7 +96,7 @@ local function serverStep()
             W:screen{
                 heading = T(_("%1 didn't answer as expected"), serverName(s)),
                 text = (result or _("The check was cancelled."))
-                    .. "\n\n" .. _("A wrong address, username or password is corrected in Cloud storage."),
+                    .. "\n\n" .. _("A wrong address or login is corrected in Cloud storage."),
                 choices = {
                     { text = _("Try again"), callback = function() use(W, state, s) end },
                     { text = _("Open Cloud storage"), keep_open = true, callback = openCloudStorage },
@@ -124,12 +133,11 @@ local function serverStep()
     function step.show(W, state)
         local list = Quickstart.servers()
         local heading = _("Sync server")
-        local note = _("Use the same address and username on every device.")
+        local note = _("Use the same server on every device: a WebDAV server with the same address and username, a Dropbox server with the same name in Cloud storage.")
         if #list == 0 then
             return W:screen{
                 heading = heading,
-                text = _("Add your WebDAV server in Cloud storage first (file browser → Cloud storage, with its address, username and password), then come back here and tap Look again.")
-                    .. (#Plugin.servers() > 0 and ("\n\n" .. _("Dropbox works for settings sync only: statistics and highlights need WebDAV.")) or ""),
+                text = _("Add your Dropbox or WebDAV server in Cloud storage first (file browser → Cloud storage), then come back here and tap Look again."),
                 choices = {
                     { text = _("Open Cloud storage"), keep_open = true, callback = openCloudStorage },
                     { text = _("Look again"), callback = function() step.show(W, state) end },
@@ -141,7 +149,7 @@ local function serverStep()
             local s = list[1]
             return W:screen{
                 heading = heading,
-                text = T(_("Use %1?\n%2"), serverName(s), redact(s.address)) .. "\n\n" .. note,
+                text = T(_("Use %1?\n%2"), serverName(s), where(s)) .. "\n\n" .. note,
                 choices = {{ text = _("Use it"), callback = function() use(W, state, s) end }},
                 nav = {{ text = _("Skip"), callback = function() state.server = nil W:skipStep() end }},
             }
@@ -156,7 +164,7 @@ local function serverStep()
         end
         W:screen{
             heading = heading,
-            text = _("Choose the WebDAV server that keeps your devices the same, from those in Cloud storage.") .. "\n\n" .. note,
+            text = _("Choose the server that keeps your devices the same, from those in Cloud storage.") .. "\n\n" .. note,
             choices = choices,
             nav = {{ text = _("Skip"), callback = function() state.server = nil W:skipStep() end }},
         }
@@ -318,7 +326,7 @@ function Quickstart.run(opts)
     local W = QuickstartCore.new{
         title = _("Set up Concordance"),
         intro = _("This sets up:") .. "\n"
-            .. _("• Concordance: the WebDAV server from Cloud storage that keeps your devices the same, and what to sync.")
+            .. _("• Concordance: the Dropbox or WebDAV server from Cloud storage that keeps your devices the same, and what to sync.")
             .. "\n\n" .. _("Nothing is saved until you tap Finish. Set up again later from Tools → Concordance → Server."),
         steps = Quickstart.steps(),
         onDontAsk = Quickstart.markDone,
