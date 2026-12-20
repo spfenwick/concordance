@@ -166,7 +166,9 @@ major version rejected):
   time limit. What it found is recorded when the sync finishes and sent
   with the next one. A 132-book device takes about 45 s in all, so the
   first automatic sync or two finish the job. Files that can't be read or
-  have no UUID give no facts and aren't read again until they change.
+  have no UUID give no facts and aren't read again until they change. With
+  no UUID, reading stops at the package file (2026-12-13): the signature
+  would go unused, and took a reMarkable 15 s for a book with 65 MB of text.
 - A spine file over 1 MB is unpacked to a temporary file and hashed in
   pieces, for the same signature (2026-12-13). Read whole it took about
   five times its size in memory: an EPUB with its text in one 65 MB file

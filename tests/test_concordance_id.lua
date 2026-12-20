@@ -219,6 +219,20 @@ do
     end
     local h1 = assert(IdScan.scan("/b/holed1.epub", scan_deps))
     check(h1.sig == nil and #h1.uuids == 2, "a spine file missing: UUIDs read, no signature")
+    -- No UUID: no facts come of it, so its text isn't read (it can be big).
+    local text_read = 0
+    local counting = { md5 = digest, partialMD5 = scan_deps.partialMD5, openArchive = function(path)
+        local a = fakeArchive(path)
+        local each = a.each
+        a.each = function(...) text_read = text_read + 1; return each(...) end
+        return a
+    end }
+    addBook("/b/nouuid.epub", "md5nouuid", OPF9:gsub("<dc:identifier[^>]*>uuid:.-</dc:identifier>", ""), CH1, CH2)
+    local nouuid = assert(IdScan.scan("/b/nouuid.epub", counting))
+    check(#nouuid.uuids == 0 and nouuid.sig == nil and text_read == 0, "no UUID: the text isn't read")
+    check(nouuid.md5 == "md5nouuid" and nouuid.title == "The View From Nowhere" and has(nouuid.ids, "isbn:9780195056440"),
+        "no UUID: the rest is still read")
+    check(IdScan.scan("/b/old.epub", counting).sig == old.sig and text_read == 1, "with UUIDs: the text is read")
     archives["/b/noopf.epub"] = { fingerprint = "x", entries = {}, order = {} }
     local none, why = IdScan.scan("/b/noopf.epub", scan_deps)
     check(none == nil and why == "no package file", "no package file: nothing")

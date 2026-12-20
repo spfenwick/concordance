@@ -24,6 +24,8 @@ IdScan.scan(path, deps) -> info or nil, why
                            read: data is nil, and file is open on it),
                            archive:close()
 info = { md5 (the file's own partial MD5), uuids, ids, title, authors, sig }
+Without a UUID there's no sig: the file gives no facts (IdStore:recordScan),
+so its text isn't read.
 --]]
 
 local IdFormat = require("concordance/id/format")
@@ -261,6 +263,8 @@ function IdScan.scan(path, deps)
         if not opf then return nil, "no package file" end
         local info = IdScan.parseOpf(opf)
         info.md5 = fingerprint
+        -- Nothing would use the signature: don't read the whole book for it.
+        if #info.uuids == 0 then return info end
         local files = IdScan.spine(opf, opf_path)
         if #files > 0 then
             local wanted, hashes = {}, {}
