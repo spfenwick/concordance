@@ -37,7 +37,8 @@ do
     check(Codec.encode({ b = 1, a = { 1, 2, 3 }, c = "x" }) == '{"a":[1,2,3],"b":1,"c":"x"}', "sorted keys, arrays")
     check(Codec.encode(1700000000) == "1700000000", "integers stay integers")
     check(Codec.encode(1.5) == "1.5", "floats")
-    for _, bad in ipairs({ "{", "[1,]", "{\"a\":1,}", "01", "1.", "\"\\x\"", "nul", "{\"a\":1}x",
+    for _, bad in ipairs({ "{", "[1,]", "{\"a\":1,}", "01", "1.", "-", "-01", "1e", "1e+", "1.e5", "1-2", "1.2.3",
+                           "1e5e5", "1e999", "-1e999", "[1-2]", "\"\\x\"", "nul", "{\"a\":1}x",
                            "{\"a\":1,\"a\":2}", "\"a\nb\"" }) do
         check(Codec.decode(bad) == nil, "rejects " .. bad)
     end
@@ -2528,6 +2529,230 @@ do
     -- Tags: etag first, else size and date, else none.
     check(NetJob.metaTag{ etag = '"abc"', size = 3 } == 'e:"abc"' and NetJob.metaTag{ size = 3, modified = "x" } == "s:3@x"
         and NetJob.metaTag{} == nil, "metaTag")
+end
+
+-- Full disks and unreadable files ---------------------------------------------------------
+
+do -- the helpers
+    local Util = require("concordance/util")
+    local path = TMP .. "/full.txt"
+    S.writeFile(path, "old")
+    check(Util.writeFile(path, { "a", "b", "c" }) == true and S.readFile(path) == "abc", "writeFile takes a list")
+    for _, how in ipairs({ "open", "write", "close" }) do
+        local ran, ok, err = S.withBadDisk("full.txt", how, function() return Util.writeFile(path, { "new", "er" }) end)
+        check(ran and ok == nil and tostring(err):find("No space left", 1, true), "writeFile: a failed " .. how .. " gives its error")
+        check(S.readFile(path) == "abc" and not S.readFile(path .. ".tmp"), "and the old file stays, with nothing left beside it")
+    end
+    local ok, err = Util.writeFile("/dev/full", "x", "") -- a real one
+    check(ok == nil and err, "a device that's full: an error (" .. tostring(err) .. ")")
+end
+
+do
+    local Util = require("concordance/util")
+    local path = TMP .. "/sink.bin"
+    local sink, finish = Util.fileSink(path)
+    check(sink("ab") == 1 and sink("c") == 1 and sink(nil) == 1 and finish() == true and S.readFile(path) == "abc",
+        "fileSink writes a download")
+    for _, how in ipairs({ "write", "close" }) do
+        local ran, stopped, ok, err = S.withBadDisk("sink.bin", how, function()
+            local snk, fin = Util.fileSink(path)
+            local got = snk("abc")
+            return got == nil, fin()
+        end)
+        check(ran and stopped == (how == "write") and ok == nil and tostring(err):find("No space left", 1, true),
+            "fileSink: a failed " .. how .. " is an error")
+        check(not S.readFile(path), "and no partial file is left")
+    end
+    local s2, e2 = Util.fileSink(TMP .. "/no-such-folder/x")
+    check(s2 == nil and type(e2) == "string", "fileSink: a file that can't be opened")
+end
+
+do -- WebDAV downloads
+    local dst = TMP .. "/dav.bin"
+    local t = WebDav.new{ address = "https://a.example", root = "r", http = { request = function(o)
+        local ok, err = o.sink("hello")
+        if not ok then return nil, err end
+        o.sink(nil)
+        return 1, 200, {}, "HTTP/1.1 200 OK"
+    end } }
+    check(t:get("f", dst) and S.readFile(dst) == "hello", "a WebDAV download")
+    for _, how in ipairs({ "write", "close" }) do
+        local ran, ok, err = S.withBadDisk("dav.bin", how, function() return t:get("f", dst) end)
+        check(ran and ok == nil and tostring(err):find("No space left", 1, true) and not S.readFile(dst),
+            "a WebDAV download whose " .. how .. " fails is an error, not half a file (" .. tostring(err) .. ")")
+    end
+end
+
+do -- unpacking says what was at fault
+    local good, junk, out = TMP .. "/k.zst", TMP .. "/junk.zst", TMP .. "/k.out"
+    S.writeFile(good, assert(Zstd.compress("hello\n")))
+    S.writeFile(junk, "not zstd")
+    local function kind(path, how, part)
+        local ran, ok, _, k = S.withBadDisk(part or "k.out", how or "none", function() return Zstd.decompressFile(path, out) end)
+        return ran and ok == nil and k
+    end
+    check(kind(junk) == "format", "a bad file: format")
+    check(kind(TMP .. "/none.zst") == "read" and kind(good, "read", "k.zst") == "read", "one that can't be read: read")
+    check(kind(good, "write") == "write" and kind(good, "close") == "write", "no room for it: write")
+    local ran, ok = S.withBadDisk("k.zst", "close", function() return Zstd.compressFile(junk, good) end)
+    check(ran and not ok, "compressing: a failed close is an error")
+end
+
+do -- reading a segment
+    local path = segment{ HEADER, BOOK, EV, Codec.trailerLine(1, 1) }
+    local ran, h, _, kind = S.withBadDisk(path, "read", function() return Codec.readSegment(path) end)
+    check(ran and h == nil and kind == "io", "a read error isn't taken for the segment's end")
+    h, _, kind = Codec.readSegment(TMP .. "/none.jsonl")
+    check(h == nil and kind == "io", "nor a missing file for a bad one")
+    local err
+    h, err, kind = Codec.readSegment(segment{ HEADER, BOOK, (EV:gsub('"page":1', '"page":1e999')), Codec.trailerLine(1, 1) })
+    check(h == nil and err and kind == nil, "an infinite number makes the segment bad (" .. tostring(err) .. ")")
+    local Segment = require("concordance/core/segment")
+    ran, h, err, kind = pcall(Segment.read, path, { major = 1, book = function() error("boom") end,
+        records = { e = function() return true end }, handler = "event", count = "events", before_book = "x" })
+    check(ran and h == nil and err and kind == nil, "a check that raises makes the segment bad (" .. tostring(err) .. ")")
+
+    local d = device("BadDisk")
+    ran, h, err, kind = S.withBadDisk(path, "read", function() return import(d, path) end)
+    check(ran and h == nil and kind == "db", "importing it: stopped, not a bad segment (" .. tostring(kind) .. ": " .. tostring(err) .. ")")
+    check(import(d, path) ~= nil, "and it's imported once it can be read")
+end
+
+do -- exports
+    local AnnStore = require("concordance/ann/store")
+    local BookStore = require("concordance/book/store")
+    local IdStore = require("concordance/id/store")
+    local d = device("FullExport")
+    local md5 = string.rep("a", 32)
+    d:read(BOOK1, { { 1, 1700000000, 30 } })
+    local o = { sq3 = S.SQ3, state_path = d.state, md5 = function(x) return x end }
+    local ann, book, id = AnnStore.new(o), BookStore.new(o), IdStore.new(o)
+    d.store:openState():close()
+    for _, s in ipairs({ ann, book, id }) do s:open():close() end
+    local c = S.SQ3.open(d.state)
+    c:exec("INSERT INTO ann_merged VALUES ('" .. md5 .. "', 'rolling', 'k', -3600, 'dev1', 1, 'h', NULL);"
+        .. "INSERT INTO ann_outbox VALUES ('" .. md5 .. "', 'rolling', 'k', -3600);"
+        .. "INSERT INTO book_merged VALUES ('" .. md5 .. "', 'status', -3600, 'dev1', 1, 'h', NULL);"
+        .. "INSERT INTO book_outbox VALUES ('" .. md5 .. "', 'status', -3600);"
+        .. "INSERT INTO id_facts (md5, fact, src, uuids, device) VALUES ('" .. md5 .. "', 'f', 'file', '', 'dev1');"
+        .. "INSERT INTO id_outbox VALUES ('" .. md5 .. "', 'f');")
+    c:close()
+    for name, store in pairs({ statistics = d.store, highlights = ann, ["book data"] = book, identity = id }) do
+        local path = TMP .. "/full-export.jsonl"
+        local opts = { device_id = "dev1", out_path = path, now = 1700000000, max_events = 100, max_records = 100 }
+        for _, how in ipairs({ "write", "close" }) do
+            local ran, res = S.withBadDisk("full-export", how, function() return store:export(opts) end)
+            check(not (ran and res) and not S.readFile(path), name .. ": an export whose " .. how .. " fails gives no segment")
+        end
+        local res = store:export(opts)
+        check(res and res.size == #S.readFile(path), name .. ": exported once there's room")
+        os.remove(path)
+    end
+    -- A time before 1970, which older versions recorded.
+    for name, s in pairs({ highlights = { ann, "ann_outbox", AnnFormat }, ["book data"] = { book, "book_outbox", BookFormat } }) do
+        local path = TMP .. "/negative.jsonl"
+        local res = s[1]:export{ device_id = "dev1", out_path = path, now = 1700000000, max_records = 100 }
+        local h, err = s[3].readSegment(path, {})
+        check(res and h, name .. ": a time before 1970 is sent as one readers take (" .. tostring(err) .. ")")
+        s[1]:markExported(path, "dev1", "x-1", res.size, nil, 1700000000)
+        local cc = S.SQ3.open(d.state)
+        check(tonumber(cc:rowexec("SELECT count(*) FROM " .. s[2] .. ";")) == 0, name .. ": and isn't sent again")
+        cc:close()
+    end
+end
+
+do -- packing: a segment there was no room to unpack isn't left out of the pack
+    local min = Pack.MIN
+    Pack.MIN = 3
+    local tmp = TMP .. "/packdisk"
+    S.mkdirp(tmp)
+    local t = memTransport()
+    t.files["devices"], t.files["devices/dev1"] = true, true
+    for i = 1, 6 do
+        t.files["devices/dev1/" .. Codec.segmentName(i)] = assert(Zstd.compress(table.concat({
+            Codec.headerLine("dev1", 1700000000 + i),
+            Codec.bookLine{ md5 = string.rep("a", 32), title = "T", authors = "A", pages = 900, last_open = i },
+            Codec.eventLine(string.rep("a", 32), i, 5000 + i, 30, 900), Codec.trailerLine(1, 1) }, "\n") .. "\n"))
+    end
+    local function pack()
+        local result = { packed = {}, deleted = {}, left = {}, segment_errors = {} }
+        NetJob.pack({ device_id = "dev1", tmp_dir = tmp, pack = { after = {}, packs = {}, caps = { stats = 20000 }, zstd = Zstd } },
+            t, result, { { id = "stats", def = NetJob.STREAMS.stats } }, t:list("devices/dev1"), function() end,
+            function() return 6 end)
+        return result
+    end
+    local function errors(r) return table.concat(r.segment_errors, "; ") end
+    for _, how in ipairs({ "write", "read" }) do
+        local ran, r = S.withBadDisk(Codec.segmentName(5) .. ".jsonl", how, pack)
+        check(ran and #r.packed <= 1 and (not r.packed[1] or r.packed[1].last < 5) and not errors(r):find("skipping bad", 1, true),
+            "a failed " .. how .. " while unpacking 5: no pack takes its place (" .. errors(r) .. ")")
+        if ran and r.packed[1] then t.files["devices/dev1/" .. r.packed[1].name] = nil end
+    end
+    for _, part in ipairs({ Codec.segmentName(7) .. ".jsonl", Codec.segmentName(7) }) do
+        for _, how in ipairs({ "write", "close" }) do
+            local ran, r = S.withBadDisk(part, how, pack)
+            check(ran and #r.packed == 0 and not t.files["devices/dev1/" .. Codec.segmentName(7)]
+                and errors(r):find("No space left", 1, true), "a pack that can't be written isn't uploaded (" .. errors(r) .. ")")
+        end
+    end
+    local r = pack()
+    check(#r.packed == 1 and r.packed[1].last == 6 and r.packed[1].n == 6, "with room, all 6 are packed (" .. errors(r) .. ")")
+    Pack.MIN = min
+end
+
+do -- the engine: downloaded files that there's no room to unpack
+    local transport = memTransport()
+    transport.files["devices"], transport.files["devices/dev1"], transport.files["devices/dev2"] = true, true, true
+    local md5 = string.rep("c", 32)
+    for i = 1, 3 do
+        transport.files["devices/dev2/" .. Codec.segmentName(i)] = assert(Zstd.compress(table.concat({
+            Codec.headerLine("dev2", 1700000000), Codec.bookLine{ md5 = md5, title = "T", authors = "A", pages = 90, last_open = i },
+            Codec.eventLine(md5, i, 5000 + i, 30, 90), Codec.trailerLine(1, 1) }, "\n") .. "\n"))
+    end
+    transport.files["devices/dev2/" .. AnnFormat.segmentName(1)] = assert(Zstd.compress("anything\n"))
+    local d = device("NoRoom")
+    local ann = fakeStream(nil)
+    local fail_on
+    local _, out = streamEngine("engine-no-room", { store = d.store, ann = ann.dep, makeTransport = function() return transport end,
+        zstd = { compressFile = Zstd.compressFile, decompressFile = function(path, to, max)
+            if fail_on and path:find(fail_on, 1, true) then return nil, "No space left on device", "write" end
+            return Zstd.decompressFile(path, to, max)
+        end } })
+    local function bad()
+        local n = 0
+        for _, names in pairs(d.store:badSegments()) do for _ in pairs(names) do n = n + 1 end end
+        for _, names in pairs(d.store:badSegments(AnnFormat.BAD_VERSION)) do for _ in pairs(names) do n = n + 1 end end
+        return n
+    end
+    local function readings()
+        local c = d:open()
+        local n = tonumber(c:rowexec("SELECT count(*) FROM page_stat_data;"))
+        c:close()
+        return n
+    end
+    fail_on = Codec.segmentName(2)
+    local run = out.sync()
+    check(run and run.error and run.error:find("No space left", 1, true), "no room for readings: the sync fails (" .. tostring(run and run.error) .. ")")
+    check(bad() == 0, "and nothing is recorded as bad")
+    check(Problems.has("engine:unpack") and not Problems.has("engine:import"), "it's reported as what it is")
+    check(readings() == 1, "what was unpacked before is in (" .. readings() .. ")")
+    fail_on = AnnFormat.segmentName(1)
+    run = out.sync()
+    check(run and run.error and bad() == 0 and ann.imported == 0, "no room for highlights: the same (" .. tostring(run and run.error) .. ")")
+    fail_on = nil
+    run = out.sync()
+    check(run and not run.error and readings() == 3 and ann.imported == 1, "with room, all of it is imported ("
+        .. tostring(run and run.error) .. ", " .. readings() .. ", " .. ann.imported .. ")")
+end
+
+do -- segments older versions counted as bad for lack of space are tried again, once
+    local d = device("RetryBad")
+    d.store:recordBad("dev2", "seg-1", 10, "e", "can't decompress: No space left on device")
+    d.store:retryBadOnce()
+    check(next(d.store:badSegments()) == nil, "bad segments are forgotten once")
+    d.store:recordBad("dev2", "seg-1", 10, "e", "truncated")
+    d.store:retryBadOnce()
+    check(next(d.store:badSegments()) ~= nil, "and only once")
 end
 
 -- The statistics plugin's schema version ------------------------------------------------

@@ -34,6 +34,7 @@ local AnnFormat = require("concordance/ann/format")
 local Keys = require("concordance/ann/keys")
 local Schema = require("concordance/core/schema")
 local SqlStore = require("concordance/core/sqlstore")
+local Util = require("concordance/util")
 
 local AnnStore = {}
 AnnStore.__index = AnnStore
@@ -578,10 +579,12 @@ end
 -- out_path, now, max_records. Returns nil when there's nothing to send, else
 -- { records, books, more, size }. After a confirmed upload, call
 -- markExported with the same file.
+-- Older versions could record a time before 1970, when a device's clock
+-- wasn't set: no reader takes one, so it's sent as 0.
 function AnnStore:export(opts)
     return self:_read(function(conn)
         local stmt = conn:prepare([[
-            SELECT o.md5, o.kind, o.key, m.updated, m.device, m.deleted, m.fields
+            SELECT o.md5, o.kind, o.key, max(m.updated, 0), m.device, m.deleted, m.fields
             FROM ann_outbox o JOIN ann_merged m ON m.md5 = o.md5 AND m.kind = o.kind AND m.key = o.key
             ORDER BY o.md5, o.kind, o.key LIMIT ?;]])
         stmt:bind(opts.max_records)
@@ -604,16 +607,12 @@ function AnnStore:export(opts)
             }
         end
         bstmt:close()
-        local tmp = opts.out_path .. ".tmp"
-        local f = assert(io.open(tmp, "wb"))
-        f:write(AnnFormat.headerLine(opts.device_id, opts.now), "\n")
-        f:write(table.concat(lines, "\n"), "\n")
-        f:write(AnnFormat.trailerLine(#books, #recs), "\n")
-        f:close()
-        assert(os.rename(tmp, opts.out_path))
-        local sf = assert(io.open(opts.out_path, "rb"))
-        local size = sf:seek("end")
-        sf:close() -- left open, it'd hold the file until garbage collected
+        assert(Util.writeFile(opts.out_path, {
+            AnnFormat.headerLine(opts.device_id, opts.now), "\n",
+            table.concat(lines, "\n"), "\n",
+            AnnFormat.trailerLine(#books, #recs), "\n",
+        }))
+        local size = assert(Util.fileSize(opts.out_path))
         return { records = #recs, books = #books, more = #recs >= opts.max_records, size = size }
     end)
 end
@@ -680,12 +679,12 @@ function AnnStore:importSegment(path, device_id, name, size, etag, now)
                 end
             end
         end
-        local header, rerr = AnnFormat.readSegment(path, {
+        local header, rerr, rkind = AnnFormat.readSegment(path, {
             book = function(b) book_info[b.md5] = b end,
             record = onRecord,
         })
         for _, s in ipairs({ q, put, unsend }) do s:close() end
-        if not header then error({ format = rerr }, 0) end
+        if not header then error(rkind == "io" and rerr or { format = rerr }, 0) end
         local pend = conn:prepare("UPDATE ann_books SET pending = 1 WHERE md5 = ? AND kind = ?;")
         local fill = conn:prepare([[UPDATE ann_books SET title = coalesce(title, ?), authors = coalesce(authors, ?)
                                     WHERE md5 = ? AND kind = ?;]])

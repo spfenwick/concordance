@@ -10,7 +10,8 @@ a device. In <data folder> it keeps:
   statistics.sqlite3  KOReader's statistics schema, every device's readings
   state.sqlite3       the plugin's merged state (annotations, book data, identity)
   devices.json        what each device folder holds
-Prints one JSON line summing up the run. Exit status 1 on errors that stopped it.
+Prints one JSON line summing up the run. Exit status 1 on errors: ones that
+stopped it, or a segment that couldn't be read.
 --]]
 
 local script_dir = (arg[0]:match("^(.*)/") or ".")
@@ -19,6 +20,7 @@ package.path = script_dir .. "/?.lua;" .. package.path
 local K = require("koreader")
 local lfs = require("lfs")
 local Codec = require("concordance/core/codec")
+local Util = require("concordance/util")
 local AnnFormat = require("concordance/ann/format")
 local BookFormat = require("concordance/book/format")
 local IdFormat = require("concordance/id/format")
@@ -37,20 +39,10 @@ end
 
 local function isDir(p) return lfs.attributes(p, "mode") == "directory" end
 
-local function readFile(p)
-    local f = io.open(p, "rb")
-    if not f then return nil end
-    local d = f:read("*a")
-    f:close()
-    return d
-end
+local readFile = Util.readFile
 
 local function writeAtomic(p, data)
-    local tmp = p .. ".part"
-    local f = assert(io.open(tmp, "wb"))
-    f:write(data)
-    f:close()
-    assert(os.rename(tmp, p))
+    assert(Util.writeFile(p, data, ".part"))
 end
 
 local summary = { ok = true, started = os.time(), imported = {}, records = {}, bad = {}, errors = {} }
@@ -71,8 +63,17 @@ do
     -- The usual setup mistake: a host folder for the data that this user can't write.
     local probe = data_dir .. "/.write-test"
     local f = io.open(probe, "wb")
-    if f then f:close(); os.remove(probe) end
-    if not f then
+    if f then f:close() end
+    if f then
+        -- It can be written to, but is there room?
+        local wok, werr = Util.writeFile(probe, string.rep("x", 4096))
+        os.remove(probe)
+        if not wok then
+            summary.ok = false
+            summary.errors[1] = "Can't write to the data folder " .. data_dir .. ": " .. tostring(werr)
+            finish(1)
+        end
+    else
         local p = io.popen("id -u")
         local uid = p and p:read("*l") or "?"
         if p then p:close() end
@@ -168,6 +169,7 @@ end
 
 -- Import ------------------------------------------------------------------------------
 
+stores.stats:retryBadOnce()
 local seen = stores.stats:seenSegments() -- one table, shared by every stream
 local id_changed = false
 
@@ -178,15 +180,16 @@ for _, st in ipairs(STREAMS) do
         for _, file in ipairs(dev.files[st.name] or {}) do
             local s = seen[id] and seen[id][file.name]
             local b = bad[id] and bad[id][file.name]
-            if not s and not (b and b.size == file.size) then
+            local etag = tostring(file.mtime)
+            -- One found bad before, unless it's been written again since.
+            if not s and not (b and b.size == file.size and b.etag == etag) then
                 local path = devices_dir .. "/" .. id .. "/" .. file.name
-                local etag = tostring(file.mtime)
                 local res, err, kind
-                local uok, uerr = Zstd.decompressFile(path, tmp_path)
+                local uok, uerr, ukind = Zstd.decompressFile(path, tmp_path)
                 if uok then
                     res, err, kind = st.store:importSegment(tmp_path, id, file.name, file.size, etag, os.time())
                 else
-                    err, kind = "can't decompress: " .. tostring(uerr), "format"
+                    err, kind = "can't decompress: " .. tostring(uerr), ukind
                 end
                 os.remove(tmp_path)
                 if res then
@@ -196,7 +199,15 @@ for _, st in ipairs(STREAMS) do
                 elseif kind == "format" then
                     stores.stats:recordBad(id, file.name, file.size, etag, err, st.bad_version)
                     table.insert(summary.bad, { device = id, name = file.name, reason = err })
+                elseif kind == "read" then
+                    -- Deleted since it was listed (its device packed it): fine.
+                    -- Otherwise the others can still be imported.
+                    if lfs.attributes(path) then
+                        summary.ok = false
+                        table.insert(summary.errors, id .. "/" .. file.name .. ": " .. tostring(err))
+                    end
                 else
+                    -- This machine's trouble (the database, a full disk): stop.
                     summary.ok = false
                     table.insert(summary.errors, id .. "/" .. file.name .. ": " .. tostring(err))
                     finish(1)
@@ -230,7 +241,7 @@ writeAtomic(data_dir .. "/devices.json", Codec.encode(list))
 local total = 0
 for _, n in pairs(summary.imported) do total = total + n end
 summary.changed = total > 0
-finish(0)
+finish(summary.ok and 0 or 1)
 end
 
 local ok, err = xpcall(main, function(e) io.stderr:write(debug.traceback(tostring(e), 2), "\n"); return e end)

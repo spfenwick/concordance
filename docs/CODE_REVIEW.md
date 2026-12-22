@@ -361,6 +361,14 @@ The web app has no request tests yet. Add `tests/test_app.py` with Starlette's t
 
 ### Phase 4: full disks and bad files
 
+**Status:** done. Choices made on the way:
+
+- **C2, packs:** a segment there was no room to unpack was left out of its pack as bad, and the original deleted a week later. Packing now stops before it.
+- **C2, repair:** what's recorded as bad doesn't say reliably whether a full disk caused it, so all of it is tried again, once, on each device and in the web app. Really bad ones are just recorded again.
+- **C2, web app:** a full disk stops the import. A segment that can't be read (permissions, a bad disk) is shown as an error and the others are imported. One recorded as bad is tried again when its date changes, not only its size.
+- **H4:** a check that raises on a strange record now makes the segment bad too, for the same reason as the numbers.
+- **M7:** negative times older versions already recorded are sent as 0, which readers accept.
+
 C2 and H4, with the H15 parsing parts, as they share the same error handling.
 
 1. Add one helper to `Util` that writes a file, checks `write` and `close`, and removes a partial file. Use it in `Pack`, the four exports, the download sinks (settings sync's are done), `writeOwnMeta` (M). `copyFile` was done in phase 3.

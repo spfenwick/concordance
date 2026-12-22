@@ -15,13 +15,19 @@ function Util.readFile(path)
 end
 
 --- Writes a file whole: into path .. temp_suffix (".tmp" by default), then
--- renamed over path, so path is never left half-written. Returns true, or
--- nil and an error (with the temporary file removed).
+-- renamed over path, so path is never left half-written. data: a string, or
+-- a list of them, written one after the other. Returns true, or nil and an
+-- error (with the temporary file removed).
 function Util.writeFile(path, data, temp_suffix)
     local tmp = path .. (temp_suffix or ".tmp")
     local f, err = io.open(tmp, "wb")
     if not f then return nil, err end
-    local wok, werr = f:write(data)
+    -- On a full disk write() may well say it's fine, and only close() fail.
+    local wok, werr = true, nil
+    for _, part in ipairs(type(data) == "table" and data or { data }) do
+        wok, werr = f:write(part)
+        if not wok then break end
+    end
     local cok, cerr = f:close()
     if not wok or not cok then
         os.remove(tmp)
@@ -33,6 +39,37 @@ function Util.writeFile(path, data, temp_suffix)
         return nil, rerr
     end
     return true
+end
+
+--- For a download into path: a sink (as LuaSocket's: given each chunk,
+-- returns 1, or nil and an error, which stops the request), and a function
+-- to call when it's over: true if all of it was written, or nil and an
+-- error, with the file removed. Or nil and an error if it can't be opened.
+function Util.fileSink(path)
+    local f, err = io.open(path, "wb")
+    if not f then return nil, err end
+    local failed
+    local function sink(chunk)
+        if failed then return nil, failed end
+        if chunk then
+            local ok, werr = f:write(chunk)
+            if not ok then
+                failed = "can't write " .. path .. ": " .. tostring(werr)
+                return nil, failed
+            end
+        end
+        return 1
+    end
+    local function finish()
+        local ok, cerr = f:close()
+        if not ok and not failed then failed = "can't write " .. path .. ": " .. tostring(cerr) end
+        if failed then
+            os.remove(path)
+            return nil, failed
+        end
+        return true
+    end
+    return sink, finish
 end
 
 --- A file's size in bytes, or nil if it can't be opened.

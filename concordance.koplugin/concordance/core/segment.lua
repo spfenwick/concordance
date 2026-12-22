@@ -61,6 +61,15 @@ function Segment.validBook(rec)
     return true
 end
 
+-- A format's check of a record. If it raises, the record is bad: what's in
+-- a file can be anything, and one that stopped the import would stop it at
+-- every sync.
+local function checked(check, rec, header)
+    local ran, ok, err = pcall(check, rec, header)
+    if not ran then return nil, "bad record: " .. tostring(ok) end
+    return ok, err
+end
+
 --- Reads a segment file line by line, checking it as it goes.
 --
 -- spec:
@@ -82,14 +91,15 @@ end
 -- order (either may be nil); they may already have been called for an
 -- invalid file, so callers that write as they go must roll back on error.
 -- Returns the header, with the counts (books, and spec.count) added; or
--- nil and an error.
+-- nil and an error, and "io" when the file couldn't be read (which says
+-- nothing about what's in it).
 -- What Segment.read returns (as its error) when handlers.stop said to stop.
 Segment.STOPPED = "stopped"
 
 function Segment.read(path, spec, handlers)
     handlers = handlers or {}
     local f, ferr = io.open(path, "rb")
-    if not f then return nil, ferr end
+    if not f then return nil, ferr, "io" end
     local parse = spec.parse or Segment.decodeRecord
     local on_record = handlers[spec.handler]
     local header, trailer, err
@@ -105,8 +115,14 @@ function Segment.read(path, spec, handlers)
         header, nbooks, nrecords, lineno, books_seen = cursor.header, cursor.nbooks, cursor.nrecords, cursor.lineno, cursor.books_seen
     end
     while true do
-        local line = f:read("*l")
-        if not line then break end
+        local line, read_err = f:read("*l")
+        if not line then
+            if read_err then
+                f:close()
+                return nil, read_err, "io"
+            end
+            break
+        end
         lineno = lineno + 1
         if line:sub(-1) == "\r" then line = line:sub(1, -2) end
         if trailer then err = "data after trailer"; break end
@@ -122,13 +138,13 @@ function Segment.read(path, spec, handlers)
         elseif t == "h" then
             err = "second header"; break
         elseif t == "b" and spec.book then
-            local ok, berr = spec.book(rec)
+            local ok, berr = checked(spec.book, rec)
             if not ok then err = berr; break end
             nbooks = nbooks + 1
             books_seen[rec.md5] = true
             if handlers.book then handlers.book(rec) end
         elseif spec.records[t] then
-            local ok, verr = spec.records[t](rec, header)
+            local ok, verr = checked(spec.records[t], rec, header)
             if not ok then err = verr; break end
             if spec.book and not books_seen[rec.md5] then err = spec.before_book; break end
             nrecords = nrecords + 1

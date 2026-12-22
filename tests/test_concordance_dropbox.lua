@@ -371,6 +371,10 @@ do
     local dst = TMP .. "/down2.bin"
     request{ url = "https://x/2/files/download", method = "GET", sink_path = dst }
     check(readFile(dst) == "reply", "httpRequest: download into a file")
+    if io.open("/dev/full", "rb") then -- Linux: a device where every write fails
+        local got, err = request{ url = "https://x/2/files/download", method = "GET", sink_path = "/dev/full" }
+        check(got == nil and err and err:find("can't write", 1, true), "httpRequest: a full disk is an error (" .. tostring(err) .. ")")
+    end
 end
 
 -- NetJob: two devices through Dropbox ------------------------------------------------

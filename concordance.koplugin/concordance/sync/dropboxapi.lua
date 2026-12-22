@@ -237,15 +237,16 @@ function DropboxApi.httpRequest(http, counter)
         elseif opts.method == "POST" then
             headers["Content-Length"] = "0"
         end
-        local out_file, parts = nil, {}
+        local out, finish, parts = nil, nil, {}
         if opts.sink_path then
-            out_file = io.open(opts.sink_path, "wb")
-            if not out_file then return nil, "can't write " .. opts.sink_path end
+            out, finish = Util.fileSink(opts.sink_path)
+            if not out then return nil, "can't write " .. opts.sink_path end
         end
         local sink = function(chunk)
             if chunk then
                 counter.bytes_down = counter.bytes_down + #chunk
-                if out_file then out_file:write(chunk) else parts[#parts + 1] = chunk end
+                if out then return out(chunk) end
+                parts[#parts + 1] = chunk
             end
             return 1
         end
@@ -255,7 +256,10 @@ function DropboxApi.httpRequest(http, counter)
             source = makeSource and makeSource(), sink = sink, retry_source = makeSource,
         }
         if src_file then src_file:close() end
-        if out_file then out_file:close() end
+        if out then
+            local written, werr = finish()
+            if not written then ok, code = nil, werr end
+        end
         if not ok then return nil, tostring(code) end
         code = tonumber(code)
         if not code then return nil, "no response" end

@@ -164,8 +164,11 @@ function AnnFormat.parseTime(s)
     if type(s) ~= "string" then return nil end
     local y, mo, d, h, mi, sec = s:match("^(%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d):(%d%d):(%d%d)$")
     if not y then return nil end
-    return os.time{ year = tonumber(y), month = tonumber(mo), day = tonumber(d),
-                    hour = tonumber(h), min = tonumber(mi), sec = tonumber(sec) }
+    local t = os.time{ year = tonumber(y), month = tonumber(mo), day = tonumber(d),
+                       hour = tonumber(h), min = tonumber(mi), sec = tonumber(sec) }
+    -- Before 1970: 1970-01-01 east of UTC, on a device whose clock wasn't
+    -- set. Readers refuse such a time, so it's taken as none.
+    return t and t >= 0 and t or nil
 end
 
 --- When an item was last changed, by its own timestamps (nil if it has none).

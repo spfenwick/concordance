@@ -112,7 +112,8 @@ local function dateTime(s)
     -- KOReader keeps the day only. The start of it: a change another
     -- device timed to the second that day is the later one, as far as
     -- anyone can tell.
-    return os.time{ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 0 }
+    local t = os.time{ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 0 }
+    return t and t >= 0 and t or nil -- see AnnFormat.parseTime
 end
 
 local function summaryValues(values, times, summary)

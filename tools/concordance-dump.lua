@@ -219,13 +219,19 @@ local function decodeString(s, pos)
 end
 
 local function decodeNumber(s, pos)
-    local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", pos)
-    -- Stricter than the pattern: no leading zeros, digits after "." and "e".
-    if not num or not (num:match("^-?0$") or num:match("^-?0[.eE]") or num:match("^-?[1-9]"))
-        or num:match("%.$") or num:match("%.[eE]") or num:match("[eE][-+]?$") then
-        decodeError(s, pos, "bad number")
+    -- JSON's grammar: no leading zeros, digits after "." and "e".
+    local last = select(2, s:find("^-?%d+", pos))
+    if not last or s:find("^-?0%d", pos) then decodeError(s, pos, "bad number") end
+    if s:find("^%.", last + 1) then
+        last = select(2, s:find("^%.%d+", last + 1)) or decodeError(s, pos, "bad number")
     end
-    return tonumber(num), pos + #num
+    if s:find("^[eE]", last + 1) then
+        last = select(2, s:find("^[eE][-+]?%d+", last + 1)) or decodeError(s, pos, "bad number")
+    end
+    local n = tonumber(s:sub(pos, last))
+    -- 1e999: infinite here, and couldn't be written again.
+    if not n or n == math.huge or n == -math.huge then decodeError(s, pos, "bad number") end
+    return n, last + 1
 end
 
 local literals = { ["true"] = true, ["false"] = false, ["null"] = Codec.null }

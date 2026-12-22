@@ -45,6 +45,7 @@ local AnnFormat = require("concordance/ann/format")
 local BookFormat = require("concordance/book/format")
 local Schema = require("concordance/core/schema")
 local SqlStore = require("concordance/core/sqlstore")
+local Util = require("concordance/util")
 
 local BookStore = {}
 BookStore.__index = BookStore
@@ -798,7 +799,8 @@ end
 function BookStore:export(opts)
     return self:_read(function(conn)
         local stmt = conn:prepare([[
-            SELECT o.md5, o.prop, m.updated, m.device, m.deleted, m.value
+            SELECT o.md5, o.prop, max(m.updated, 0), -- before 1970: see ann/store.lua
+                m.device, m.deleted, m.value
             FROM book_outbox o JOIN book_merged m ON m.md5 = o.md5 AND m.prop = o.prop
             ORDER BY o.md5, o.prop LIMIT ?;]])
         stmt:bind(opts.max_records)
@@ -821,16 +823,12 @@ function BookStore:export(opts)
             }
         end
         bstmt:close()
-        local tmp = opts.out_path .. ".tmp"
-        local f = assert(io.open(tmp, "wb"))
-        f:write(BookFormat.headerLine(opts.device_id, opts.now), "\n")
-        f:write(table.concat(lines, "\n"), "\n")
-        f:write(BookFormat.trailerLine(nbooks, #recs), "\n")
-        f:close()
-        assert(os.rename(tmp, opts.out_path))
-        local sf = assert(io.open(opts.out_path, "rb"))
-        local size = sf:seek("end")
-        sf:close() -- left open, it'd hold the file until garbage collected
+        assert(Util.writeFile(opts.out_path, {
+            BookFormat.headerLine(opts.device_id, opts.now), "\n",
+            table.concat(lines, "\n"), "\n",
+            BookFormat.trailerLine(nbooks, #recs), "\n",
+        }))
+        local size = assert(Util.fileSize(opts.out_path))
         return { records = #recs, books = nbooks, more = #recs >= opts.max_records, size = size }
     end)
 end
@@ -895,12 +893,12 @@ function BookStore:importSegment(path, device_id, name, size, etag, now)
                 end
             end
         end
-        local header, rerr = BookFormat.readSegment(path, {
+        local header, rerr, rkind = BookFormat.readSegment(path, {
             book = function(b) book_info[b.md5] = b end,
             record = onRecord,
         })
         for _, s in ipairs({ q, put, unsend }) do s:close() end
-        if not header then error({ format = rerr }, 0) end
+        if not header then error(rkind == "io" and rerr or { format = rerr }, 0) end
         local fill = conn:prepare([[UPDATE book_books SET title = coalesce(title, ?), authors = coalesce(authors, ?)
                                     WHERE md5 = ?;]])
         for md5 in pairs(summary.affected) do

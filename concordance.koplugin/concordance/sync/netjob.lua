@@ -497,7 +497,7 @@ function NetJob.run(params, transport, report)
     -- server's copy gave (a device restored from an old backup knows fewer
     -- packs than it made).
     local function writeOwnMeta()
-        local path = params.meta_path
+        local path, wrote, werr = params.meta_path, true, nil
         local f = io.open(path, "rb")
         local meta = f and Codec.decode(f:read("*a"))
         if f then f:close() end
@@ -509,11 +509,12 @@ function NetJob.run(params, transport, report)
             end
             if raised then
                 path = params.tmp_dir .. "/own-meta.json.new"
-                local out = io.open(path, "wb")
-                if out then out:write(Codec.encode(meta)); out:close() else path = params.meta_path end
+                wrote, werr = Util.writeFile(path, Codec.encode(meta))
             end
         end
-        local ok, perr = transport:put(own .. "/meta.json", path)
+        -- Not half of it, nor the one with the lower packed numbers.
+        local ok, perr = nil, werr
+        if wrote then ok, perr = transport:put(own .. "/meta.json", path) end
         if path ~= params.meta_path then os.remove(path) end
         if ok then result.meta_written = true else segErr("writing meta.json: " .. tostring(perr)) end
     end
@@ -1002,10 +1003,14 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             local part = params.tmp_dir .. "/pack__" .. name
             local plain = part .. ".jsonl"
             local ok, gerr = transport:get(own .. "/" .. name, part)
-            local seg, rerr
+            local seg, rerr, kind
             if ok then
-                local dok, derr = zstd.decompressFile(part, plain)
-                if dok then seg, rerr = builder:read(plain) else rerr = derr end
+                local dok
+                dok, rerr, kind = zstd.decompressFile(part, plain)
+                if dok then seg, rerr, kind = builder:read(plain) end
+                -- This device's trouble (a full disk), not a bad segment:
+                -- a pack without it would have it deleted a week on.
+                if not seg and kind and kind ~= "format" then ok, gerr = nil, rerr end
             end
             os.remove(part)
             os.remove(plain)
@@ -1044,9 +1049,10 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             local plain = params.tmp_dir .. "/" .. pname .. ".jsonl"
             local packed = params.tmp_dir .. "/" .. pname
             local wok, werr = builder:write(plain, params.device_id, os.time())
-            local size = wok and zstd.compressFile(plain, packed)
+            local size, cerr
+            if wok then size, cerr = zstd.compressFile(plain, packed) end
             os.remove(plain)
-            local up_ok, up_err = false, werr
+            local up_ok, up_err = nil, werr or cerr
             if size then up_ok, up_err = transport:put_new(own .. "/" .. pname, packed) end
             if up_ok then
                 local st = transport:stat(own .. "/" .. pname)

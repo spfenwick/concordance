@@ -32,6 +32,7 @@ Tables:
 local IdFormat = require("concordance/id/format")
 local Schema = require("concordance/core/schema")
 local SqlStore = require("concordance/core/sqlstore")
+local Util = require("concordance/util")
 
 local IdStore = {}
 IdStore.__index = IdStore
@@ -386,14 +387,10 @@ function IdStore:export(opts)
         end
         lines[1] = IdFormat.headerLine(opts.device_id, opts.now, v2 and 2 or 1)
         lines[#lines + 1] = IdFormat.trailerLine(#recs)
-        local tmp = opts.out_path .. ".tmp"
-        local f = assert(io.open(tmp, "wb"))
-        f:write(table.concat(lines, "\n"), "\n")
-        f:close()
-        assert(os.rename(tmp, opts.out_path))
-        local sf = assert(io.open(opts.out_path, "rb"))
-        local size = sf:seek("end")
-        sf:close() -- left open, it'd hold the file until garbage collected
+        assert(Util.writeFile(opts.out_path, {
+            table.concat(lines, "\n"), "\n",
+        }))
+        local size = assert(Util.fileSize(opts.out_path))
         return { records = #recs, more = #recs >= opts.max_records, size = size }
     end)
 end
@@ -436,7 +433,7 @@ function IdStore:importSegment(path, device_id, name, size, etag, now)
     local summary = { records = 0, applied = 0 }
     local ok, res, err = pcall(self._tx, self, function(conn)
         local unsend = conn:prepare("DELETE FROM id_outbox WHERE md5 = ? AND fact = ?;")
-        local header, rerr = IdFormat.readSegment(path, { record = function(r)
+        local header, rerr, rkind = IdFormat.readSegment(path, { record = function(r)
             summary.records = summary.records + 1
             local new, key = addFact(conn, r, r.dev)
             if new then summary.applied = summary.applied + 1 end
@@ -444,7 +441,7 @@ function IdStore:importSegment(path, device_id, name, size, etag, now)
             unsend:reset():bind(r.md5, key):step()
         end })
         unsend:close()
-        if not header then error({ format = rerr }, 0) end
+        if not header then error(rkind == "io" and rerr or { format = rerr }, 0) end
         local stmt = conn:prepare(INSERT_SEEN)
         stmt:bind(device_id, name, size, etag, now, header.records):step()
         stmt:close()

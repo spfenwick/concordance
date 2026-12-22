@@ -299,6 +299,9 @@ The keys in use are:
   `exported`, `seen_segments`, `bad_segments` and `clean_fingerprint` are
   cleared, so everything is sent to and imported from the new place. The
   value `"(send everything again)"` forces the same thing on the next sync.
+- `bad_retried`: set once `bad_segments` has been emptied, one time only.
+  Up to 0.92.1, good segments there was no room to unpack were recorded
+  there too.
 - `clean_fingerprint`: a cheap summary of `page_stat_data`,
   `count/max(rowid)/total(duration)`, taken when everything in it had been
   exported. If the fingerprint is unchanged, export skips the full diff.

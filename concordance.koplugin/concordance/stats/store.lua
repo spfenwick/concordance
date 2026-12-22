@@ -17,6 +17,7 @@ local Codec = require("concordance/core/codec")
 local Segment = require("concordance/core/segment")
 local Schema = require("concordance/core/schema")
 local SqlStore = require("concordance/core/sqlstore")
+local Util = require("concordance/util")
 
 local Store = {}
 Store.__index = Store
@@ -261,17 +262,13 @@ function Store:export(opts)
         end
         bstmt:close()
 
-        local tmp = opts.out_path .. ".tmp"
-        local f = assert(io.open(tmp, "wb"))
-        f:write(Codec.headerLine(opts.device_id, opts.now), "\n")
-        f:write(table.concat(book_lines, "\n"), "\n")
-        f:write(table.concat(events, "\n"), "\n")
-        f:write(Codec.trailerLine(#book_lines, #events), "\n")
-        f:close()
-        assert(os.rename(tmp, opts.out_path))
-        local sf = assert(io.open(opts.out_path, "rb"))
-        local size = sf:seek("end")
-        sf:close() -- left open, it'd hold the file until garbage collected
+        assert(Util.writeFile(opts.out_path, {
+            Codec.headerLine(opts.device_id, opts.now), "\n",
+            table.concat(book_lines, "\n"), "\n",
+            table.concat(events, "\n"), "\n",
+            Codec.trailerLine(#book_lines, #events), "\n",
+        }))
+        local size = assert(Util.fileSize(opts.out_path))
         return { events = #events, books = #book_lines, more = #events >= opts.max_events, size = size, fp = fp }
     end))
     if res[3] == "nothing new" then self:markClean(fp) end
@@ -402,6 +399,19 @@ function Store:recordBad(device_id, name, size, etag, reason, version)
     return withConn(conn, function()
         conn:prepare("INSERT OR REPLACE INTO bad_segments VALUES (?, ?, ?, ?, ?, ?);")
             :bind(device_id, name, size, etag, version or (Codec.VERSION * 1000 + Codec.MINOR), reason):step()
+    end)
+end
+
+--- Once: forgets every bad segment, so each is tried again. Up to
+-- 0.92.1, a good one that couldn't be unpacked for lack of space was counted
+-- as bad too, and what's recorded doesn't tell which. The really bad ones are just found
+-- bad again.
+function Store:retryBadOnce()
+    local conn = self:openState()
+    return withConn(conn, function()
+        if conn:rowexec("SELECT value FROM meta WHERE key = 'bad_retried';") then return end
+        conn:exec("BEGIN IMMEDIATE; DELETE FROM bad_segments;"
+            .. " INSERT OR REPLACE INTO meta (key, value) VALUES ('bad_retried', '1'); COMMIT;")
     end)
 end
 
@@ -978,7 +988,7 @@ local function mergeSegment(stats, state, path, opts)
             return done >= 64 and done % 16 == 0 and opts.stop()
         end
     end
-    local header, err = Codec.readSegment(path, { book = onBook, event = onEvent, cursor = cursor, stop = stop })
+    local header, err, kind = Codec.readSegment(path, { book = onBook, event = onEvent, cursor = cursor, stop = stop })
     local stopped = not header and err == Segment.STOPPED
     for _, s in ipairs({ q_ids, q_foreign, q_exists, ins_book, upd_full, upd_meta, upd_last,
                          q_event, ins_event, upd_event, up_exported }) do
@@ -1004,6 +1014,7 @@ local function mergeSegment(stats, state, path, opts)
     set_foreign:close()
     -- Consolidating and totals once, at the end: they take a while.
     if stopped then return summary, "partial" end
+    if not header and kind == "io" then error(err, 0) end -- not the segment's fault
     if not header then return nil, err end
     -- Joining versions is the caller's, once per batch (importSegments).
     Store.consolidate(stats, summary.affected)

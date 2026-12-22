@@ -29,6 +29,7 @@ local AnnFormat = require("concordance/ann/format")
 local BookFormat = require("concordance/book/format")
 local IdFormat = require("concordance/id/format")
 local Codec = require("concordance/core/codec")
+local Util = require("concordance/util")
 
 local Pack = {}
 
@@ -47,15 +48,14 @@ Pack.SMALL = 64 * 1024
 -- devices part way through a sync, or a day behind, aren't caught out.
 Pack.GRACE = 7 * 24 * 3600
 
--- Builders: :read(path) -> segment or nil, err; :size(segment) -> records it
+-- Builders: :read(path) -> segment or nil, err ("io" as well if the file
+-- couldn't be read); :size(segment) -> records it
 -- adds at most; :add(segment); :count(); :write(path, device_id, now).
 
+-- All of it, or nil and an error: half a pack would take the place of the
+-- segments it holds.
 local function writeLines(path, lines)
-    local f, err = io.open(path, "wb")
-    if not f then return nil, err end
-    for _, line in ipairs(lines) do f:write(line, "\n") end
-    f:close()
-    return true
+    return Util.writeFile(path, table.concat(lines, "\n") .. "\n")
 end
 
 local StatsBuilder = {}
@@ -67,11 +67,11 @@ end
 
 function StatsBuilder:read(path)
     local seg = { books = {}, events = {} }
-    local header, err = Codec.readSegment(path, {
+    local header, err, kind = Codec.readSegment(path, {
         book = function(b) table.insert(seg.books, b) end,
         event = function(e) table.insert(seg.events, e) end,
     })
-    if not header then return nil, err end
+    if not header then return nil, err, kind end
     return seg
 end
 
@@ -180,11 +180,11 @@ end
 
 function LwwBuilder:read(path)
     local seg = { books = {}, records = {} }
-    local header, err = self.def.format.readSegment(path, {
+    local header, err, kind = self.def.format.readSegment(path, {
         book = function(b) table.insert(seg.books, b) end,
         record = function(r) table.insert(seg.records, r) end,
     })
-    if not header then return nil, err end
+    if not header then return nil, err, kind end
     return seg
 end
 
@@ -242,10 +242,10 @@ end
 
 function IdBuilder:read(path)
     local seg = { records = {} }
-    local header, err = IdFormat.readSegment(path, {
+    local header, err, kind = IdFormat.readSegment(path, {
         record = function(r) table.insert(seg.records, r) end,
     })
-    if not header then return nil, err end
+    if not header then return nil, err, kind end
     return seg
 end
 

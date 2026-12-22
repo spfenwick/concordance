@@ -419,6 +419,12 @@ function Engine:_export(run)
         force_diff = run.full_list or run.full_list_skipped, -- still once a day
     } or nil
 
+    if not self.status.bad_retried and d.store.retryBadOnce then
+        local rok, rerr = pcall(d.store.retryBadOnce, d.store)
+        if rok then self.status.bad_retried = true
+        else self.log.warn("Concordance: trying bad segments again failed:", rerr) end
+    end
+
     -- Highlights, book data and book identity: collected, written out and
     -- compressed, ready to send.
     local stream_params = {}
@@ -1088,12 +1094,18 @@ function Engine:_recordImport(run, item, summary, err, kind)
         pcall(d.store.recordBad, d.store, item.device, item.name, item.size, item.etag, err,
             s and s.format.BAD_VERSION or nil)
     else
-        -- Database trouble: stop; nothing is marked, the next sync retries.
+        -- Trouble on this device, with the database ("db") or in unpacking
+        -- the file (a full disk): stop; nothing is marked, the next sync
+        -- retries.
         for i = run.qi, #run.queue do
             os.remove(run.queue[i].path)
             os.remove(run.queue[i].path .. ".jsonl") -- one merged in parts
         end
-        Problems.report("engine:import", "Writing into a database failed", err)
+        if kind == "db" then
+            Problems.report("engine:import", "Writing into a database failed", err)
+        else
+            Problems.report("engine:unpack", "Unpacking a downloaded file failed", err)
+        end
         self:_fail(run, "import: " .. tostring(err))
         return true
     end
@@ -1110,10 +1122,10 @@ function Engine:_importOne(run, item)
     local summary, err, kind
     local s = STREAM[item.stream]
     local tl = d.clock()
-    local uok, uerr = self:_zstd().decompressFile(item.path, plain)
+    local uok, uerr, ukind = self:_zstd().decompressFile(item.path, plain)
     tl = self:_lap(run, "import", "decompress", tl)
     if not uok then
-        err, kind = "can't decompress: " .. tostring(uerr), "format"
+        err, kind = "can't decompress: " .. tostring(uerr), ukind or "format"
     elseif run[s.id] then
         summary, err, kind = d[s.id].store:importSegment(plain, item.device, item.name, item.size, item.etag, d.now())
     else
@@ -1160,7 +1172,7 @@ function Engine:_importStats(run)
             end
             item.cursor = {}
             local tl = d.clock()
-            local uok, uerr = self:_zstd().decompressFile(item.path, plain)
+            local uok, uerr, ukind = self:_zstd().decompressFile(item.path, plain)
             unzip_ms = unzip_ms + (d.clock() - tl)
             os.remove(item.path)
             if uok then
@@ -1170,7 +1182,10 @@ function Engine:_importStats(run)
             end
             os.remove(plain)
             -- Recorded after the batch: the state database is ours till then.
-            bad[#bad + 1] = { item = item, err = "can't decompress: " .. tostring(uerr) }
+            bad[#bad + 1] = { item = item, err = "can't decompress: " .. tostring(uerr), kind = ukind or "format" }
+            -- This device's trouble: the others would fail too. Stop here,
+            -- with what's in so far.
+            if bad[#bad].kind ~= "format" then return nil end
         end
     end
     -- A big import (a first sync's) gives up the "all exported" mark at
@@ -1203,8 +1218,9 @@ function Engine:_importStats(run)
     local now = d.clock()
     self:_lap(run, "import", "decompress", now - unzip_ms)
     self:_lap(run, "import", "statistics", start + unzip_ms)
+    local trouble
     for _, b in ipairs(bad) do
-        self:_recordImport(run, b.item, nil, b.err, "format")
+        if b.kind == "format" then self:_recordImport(run, b.item, nil, b.err, b.kind) else trouble = b end
     end
     if not results then
         return self:_recordImport(run, run.queue[run.qi - 1] or {}, nil, err, "db")
@@ -1212,6 +1228,7 @@ function Engine:_importStats(run)
     for _, r in ipairs(results) do
         if not r.partial and self:_recordImport(run, r.item.queued, r.summary, r.err, r.kind) then return true end
     end
+    if trouble then return self:_recordImport(run, trouble.item, nil, trouble.err, trouble.kind) end
 end
 
 -- The end of a sync, in parts, one per UI tick: applying what came in

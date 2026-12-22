@@ -110,7 +110,8 @@ files.)
 - **A bad file doesn't block the rest.** A segment that can't be read
   (truncated, corrupt, or from a newer incompatible version) is skipped and
   logged, the others are imported. It's not downloaded again unless it
-  changes.
+  changes. A full disk isn't a bad file: the sync stops with an error and
+  the next one tries again.
 
 Totals (time and pages read per book) are recomputed on each device with the
 same query Reading statistics uses. Pages read can differ between devices

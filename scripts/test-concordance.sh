@@ -53,5 +53,6 @@ case "$what" in
         "$lua_bin" tests/test_concordance_plugin.lua
         "$lua_bin" tests/test_concordance_dump.lua
         "$lua_bin" tests/test_concordance_problems.lua
+        LUA="$lua_bin" "$lua_bin" tests/test_concordance_ingest.lua
         ;;
 esac

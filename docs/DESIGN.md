@@ -198,7 +198,9 @@ identity in IDENTITY.md.
   Segments it uploaded itself are recorded as seen when uploaded.
 - **Bad segments** are recorded (`bad_segments`, with size, ETag and format
   version) and not downloaded again unless they change or the plugin's
-  format version changes.
+  format version changes. Only what's in the file makes it bad. When this
+  device can't write or read it (a full disk), the sync stops with an error,
+  nothing is recorded, and the next one tries again.
 
 ### Process model
 

@@ -216,8 +216,11 @@ function Remote.dropboxContentHash(path, tmp_path)
     if fast then
         local file = io.open(tmp_path, "wb")
         if not file then return nil end
-        file:write(table.concat(digests))
-        file:close()
+        local wrote = file:write(table.concat(digests))
+        if not file:close() or not wrote then
+            os.remove(tmp_path)
+            return nil
+        end
         local hex = sha256sum("sha256sum " .. shq(tmp_path))
         os.remove(tmp_path)
         return hex

@@ -7,6 +7,7 @@ returned, not raised: a downloaded file can be anything.
 
 local ffi = require("ffi")
 require("ffi/zstd_h")
+local Util = require("concordance/util")
 
 local lib = ffi.loadlib("zstd", "1")
 
@@ -46,18 +47,10 @@ end
 local function readAll(path)
     local f, err = io.open(path, "rb")
     if not f then return nil, err end
-    local data = f:read("*a")
+    local data, rerr = f:read("*a")
     f:close()
+    if not data then return nil, rerr or "couldn't read it" end
     return data
-end
-
-local function writeAll(path, data)
-    local f, err = io.open(path, "wb")
-    if not f then return nil, err end
-    local ok, werr = f:write(data)
-    f:close()
-    if not ok then os.remove(path); return nil, werr end
-    return true
 end
 
 --- Compresses in_path to out_path. Returns the compressed size, or nil, err.
@@ -66,18 +59,26 @@ function Zstd.compressFile(in_path, out_path, level)
     if not data then return nil, err end
     local packed, cerr = Zstd.compress(data, level)
     if not packed then return nil, cerr end
-    local ok, werr = writeAll(out_path, packed)
+    local ok, werr = Util.writeFile(out_path, packed)
     if not ok then return nil, werr end
     return #packed
 end
 
---- Decompresses in_path to out_path. Returns true, or nil, err.
+--- Decompresses in_path to out_path. Returns true, or nil, an error and
+-- what was at fault: "format" (the file isn't good: it never will be),
+-- "read" (it couldn't be read), "write" (out_path couldn't be written, such
+-- as on a full disk) or "memory". Only the first says anything about the
+-- file.
 function Zstd.decompressFile(in_path, out_path, max_size)
     local data, err = readAll(in_path)
-    if not data then return nil, err end
+    if not data then return nil, err, "read" end
     local plain, derr = Zstd.decompress(data, max_size)
-    if not plain then return nil, derr end
-    return writeAll(out_path, plain)
+    if not plain then
+        return nil, derr, derr:find("not enough memory", 1, true) and "memory" or "format"
+    end
+    local ok, werr = Util.writeFile(out_path, plain)
+    if not ok then return nil, werr, "write" end
+    return true
 end
 
 return Zstd

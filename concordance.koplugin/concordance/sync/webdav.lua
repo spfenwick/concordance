@@ -30,6 +30,8 @@ autorename off.
 Credentials only go into the Authorization header; they are never logged.
 --]]
 
+local Util = require("concordance/util")
+
 local WebDav = {}
 WebDav.__index = WebDav
 
@@ -151,19 +153,19 @@ function WebDav:request(opts)
         end
     end
     local source = makeSource and makeSource()
-    local body_parts, out_file = {}, nil
+    local body_parts, out, finish = {}, nil, nil
     if opts.sink_path then
-        local err
-        out_file, err = io.open(opts.sink_path, "wb")
-        if not out_file then
+        out, finish = Util.fileSink(opts.sink_path)
+        if not out then
             if src_file then src_file:close() end
-            return nil, err
+            return nil, finish
         end
     end
     local sink = function(chunk)
         if chunk then
             self.bytes_down = self.bytes_down + #chunk
-            if out_file then out_file:write(chunk) else body_parts[#body_parts + 1] = chunk end
+            if out then return out(chunk) end
+            body_parts[#body_parts + 1] = chunk
         end
         return 1
     end
@@ -173,7 +175,10 @@ function WebDav:request(opts)
         retry_source = makeSource,
     }
     if src_file then src_file:close() end
-    if out_file then out_file:close() end
+    if out then
+        local written, werr = finish()
+        if not written then ok, code = nil, werr end
+    end
     if not ok then
         local err = tostring(code)
         if self.log then self.log.warn("Concordance: WebDAV", opts.method, redact(url), "failed:", err) end

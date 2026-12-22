@@ -61,6 +61,43 @@ end
 function S.mkdirp(path) os.execute("mkdir -p " .. S.q(path)) end
 function S.rmrf(path) os.execute("rm -rf " .. S.q(path)) end
 
+-- Runs fn with files whose path has `part` in it failing, as on a full disk
+-- or a broken card. how: "write" (writes fail), "close" (only close says so),
+-- "open" (can't be opened to write) or "read" (reads fail). Returns what
+-- pcall(fn) does.
+function S.withBadDisk(part, how, fn)
+    local real = io.open
+    local message = how == "read" and "Input/output error" or "No space left on device"
+    local fail_mode = how == "read" and "r" or "w"
+    io.open = function(path, mode)
+        if (mode or "r"):sub(1, 1) ~= fail_mode or not tostring(path):find(part, 1, true) then return real(path, mode) end
+        if how == "open" then return nil, path .. ": " .. message, 28 end
+        local f, err = real(path, mode)
+        if not f then return nil, err end
+        return {
+            write = function(self, ...)
+                if how == "write" then return nil, message, 28 end
+                f:write(...)
+                return self
+            end,
+            read = function(_, ...)
+                if how == "read" then return nil, message, 5 end
+                return f:read(...)
+            end,
+            seek = function(_, ...) return f:seek(...) end,
+            lines = function(_, ...) return f:lines(...) end,
+            close = function()
+                f:close()
+                if how == "close" then return nil, message, 28 end
+                return true
+            end,
+        }
+    end
+    local res = { pcall(fn) }
+    io.open = real
+    return unpack(res, 1, 6)
+end
+
 function S.sleep(sec) C.usleep(math.floor(sec * 1e6)) end
 
 function S.now()

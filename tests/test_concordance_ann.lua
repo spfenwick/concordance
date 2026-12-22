@@ -299,6 +299,8 @@ do
     check(AnnFormat.parseTime("2026-01-02 03:04:05") == os.time{ year = 2026, month = 1, day = 2, hour = 3, min = 4, sec = 5 },
         "local time string to epoch")
     check(AnnFormat.parseTime("yesterday") == nil, "bad time rejected")
+    check(AnnFormat.parseTime("1969-06-01 00:00:00") == nil and AnnFormat.parseTime("1970-02-01 00:00:00") > 0,
+        "a time before 1970 is no time")
 
     -- Segment validation
     local function seg(lines)
