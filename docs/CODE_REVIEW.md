@@ -6,6 +6,8 @@
 > [!IMPORTANT]
 > Overall, Concordance is carefully engineered: the append-only segment protocol, dependency-injected testability, CRDT/LWW total ordering, UI-budgeted imports, read-only web ingest reuse, and XSS/SQLi hygiene in `concordance-web` are strong. The review below focuses on concrete, verified defects—primarily around **data-loss/convergence edge cases**, **credential leakage / CSRF / SSRF**, **unchecked file writes on flash-full (`ENOSPC`)**, and **web/plugin parity gaps**.
 
+**Checked since:** see [Assessment of the Findings](#assessment-of-the-findings) for which hold up, and the [Plan](#plan) for fixing them.
+
 ---
 
 ## Summary by Severity
@@ -212,3 +214,170 @@
 - **Thoughtful distributed sync design:** Append-only sequence-numbered segments with conditional create (`MOVE Overwrite: F` / Dropbox `strict_conflict`), crash-safe `stats`-before-`state` commit ordering with per-segment savepoints, resumable UI-budgeted imports, and `Problems.report` runtime compatibility probing of upstream KOReader APIs.
 - **Clean architecture & testability:** Pure-Lua core/engine modules cleanly decoupled from KOReader UI via dependency injection, plus `concordance-web` reusing the real Lua plugin stores against a read-only mount rather than reimplementing segment decoding/merging.
 - **Strong web baseline hygiene:** Jinja2 autoescaping intact across all templates, `html.escape` throughout `charts.py`, `textContent`-only DOM updates in `app.js`, parameterized SQLite queries, `secrets.compare_digest` for Basic Auth, non-root Docker user (`UID 1000`), and magic-byte cover validation.
+
+---
+
+## Assessment of the Findings
+
+Each finding above was checked against the code at `c4e44f6` and, where it matters, against KOReader's and LuaSocket's sources. The findings themselves are left as they were written; corrections are here.
+
+**Result:** most are real. No Critical or High finding is wrong outright, but several are narrower than stated, some of their sub-claims are wrong, and a few are worse than stated. The ones to fix first are C1, C3, C4, H1, H2, H7, H9, H12 and part 2 of H16: each was reproduced, H12 only as the calls to the store.
+
+How each was checked:
+
+- **Reproduced**: a throwaway script against the repository's own modules showed the wrong result. The scripts aren't in the repository; the plan turns them into tests.
+- **Read**: follows from reading the code. Not run.
+
+"Priority" is the suggested one after checking: **1** fix first, **2** fix next, **3** when convenient, **–** nothing to do. The summary table above counts 8 Low findings; 7 are listed.
+
+### Critical and High
+
+| # | Verdict | Checked | Priority | Notes |
+| --- | --- | --- | --- | --- |
+| **C1** | Valid, narrower | Reproduced | 1 | 60 segments split in three at the cap gave a tier-2 pack marked 1–61 that held only 1–20. A new reader whose first sync stopped after that pack never got 21–60. A sync that wasn't cut short lost nothing. The loss is on the reader: the data is still on the server in the other packs, so the owner's deletion a week later doesn't destroy it, as long as those packs are there. |
+| **C2** | Valid, narrower | Read | 2 | The missing checks are real, and so is the lost `cerr`. For a bad pack to be published, the disk must be full for the plain file and have room again for the compressed one, so it's unlikely. Suggested severity: High. |
+| **C3** | Valid | Reproduced | 1 | One item at a time on A, two at the same time on B: the lists grew in every round of a sync and an open (A from 4 to 12 items in four more rounds). Step 4 is wrong: `applied()` records the copies as this device's, so they are **not** sent to others. Each affected device grows its own. |
+| **C4** | Valid | Reproduced | 1 | With both devices syncing in lockstep the names settle at "To Read (2) (2)". Syncing one at a time in a random order, 20 of 40 runs were still growing at the end, one to over 20 suffixes. A rename chain (when the IDs sort that way) and a swap both left a wrong "(2)" name on every device. Scenario 1 needs two collections *renamed* to one name, or IDs that differ: the same name made on two devices gets the same ID and is fine. |
+| **H1** | Valid | Reproduced | 1 | With the password left empty, the saved one was sent to the new address. A post with another site's `Origin` and no `Sec-Fetch-Site` was accepted. |
+| **H2** | Valid, worse | Reproduced | 1 | `file://` is read. Also, `urllib` keeps the `Authorization` header on a redirect, so a redirect to **another host** gets the login. The finding only calls redirects unrestricted. |
+| **H3** | Valid | 3: reproduced; 1, 2: read | 2 | Only matters when the login is part of the address (Cloud storage has its own fields for it). KeepAlive also doesn't turn a login in the address into an `Authorization` header, as LuaSocket does, so stripping it must keep the login working. |
+| **H4** | Mostly valid | Read | 2 | Valid: `Remote.copyFile`, conflict copies, `saveState` before an unchecked `writePending`, the four exports, download sinks, and any decompression failure counted as a bad file. Corrections: `zstd.writeAll` does check `write` (not `close`); a failed `manifest.out` write stops the sync safely; a truncated download is not skipped for good, as its size no longer matches the listing. Only a complete download that fails to unpack for lack of space is. |
+| **H5** | Partly valid | Read | 3 | Running `_meta.lua` early crosses no boundary: the zip's SHA-256 is already checked, and its `main.lua` runs with full rights at the next start. Pinning the URL, a size cap and `reader.err` are cheap hardening. **Worse than stated:** `purgeDir` follows links, so if the plugin folder is itself a symlink (a development checkout), an update empties the folder it points to. That part is priority 2. |
+| **H6** | Partly valid | Read | 2 | The login is forwarded to another host on a redirect. The HTTPS→HTTP part is wrong: LuaSocket refuses that redirect. The unclosed files don't matter much (a short-lived subprocess). The missing total timeout is real. |
+| **H7** | Valid, worse | Reproduced | 1 | (1) B's edit was lost: A picked "the server's version" and got its own. (2) A new file was deleted from the server after `discardPending()`. An **existing** file is affected too: the old version was sent over the new one. The menu does say the next sync sends this device's settings, so that may be intended; deleting files never put in place isn't. |
+| **H8** | Valid, not reachable as far as I can see | Reproduced with forced rows | 3 | Two *foreign* rows for one MD5 wiped the book. I found no way for the plugin to make them: an import only adds a row when there is none. Suggested severity: Low, but the guard is one line. |
+| **H9** | Valid | Reproduced | 1 | After a restart and a full import, a book had its 10 readings and a total time of 0. The same happens when a later part of the segment is bad. |
+| **H10** | Valid | Reproduced | 3 | The two orders gave "Frank Herbert" and "N/A". It only affects shown metadata, on a tie. Fix it in `Codec.bookMetaKey`, so `Pack` agrees with `Store`. |
+| **H11** | 1: valid; 2: mostly not | 1: reproduced; 2: tried | 2 | (1) Twelve deletions confirmed with "Remove everywhere" recorded nothing, and all twelve came back. (2) Making a deleted collection again worked and stayed empty on both devices. What's left is a clock running behind on a device that never had the collection. A random ID, as suggested, would give two devices different IDs for the same name. |
+| **H12** | Valid, worse | Store calls reproduced; timing read | 1 | Saving the older list recorded the new item as deleted, for every device. It needn't wait for the book to close: `writeClosed` and the scan observe the sidecar themselves. More than 5 at once are held and asked about; up to 5 go silently. |
+| **H13** | Valid, other cause | Reproduced | 2 | With a full listing, the number is right (23), because `meta.json` is read. It goes wrong (7) on an ordinary sync, or when listing the device's own folder fails, and there is **no conflict** then, as 7 is free. The suggested fix, on conflict only, would miss it. |
+| **H14** | Valid | Read | 3 | The result is repeated uploads and packs without a record, not lost data. Unlikely, with one writer and a 5 s wait. Suggested severity: Medium. |
+| **H15** | Mixed | Partly reproduced | 3 | See the next table. |
+| **H16** | Valid | Reproduced | 1: 2; 2: 1 | (1) A highlight deleted under the other file of a pair was still shown. (2) Two unrecorded files with the same title and a status, but no readings or highlights, disappeared from the site altogether. With readings, they'd stay but lose their status and other book data. |
+
+H15 in parts:
+
+| Part | Verdict | Notes |
+| --- | --- | --- |
+| KeepAlive `1xx` | Valid, rare | The "crash" is caught, so it's only a failed request. |
+| WebDAV self-closing tags | Valid, low impact | Only when a server leaves out the property. |
+| Dropbox folder names | Valid, narrower | Only *uppercase* letters outside ASCII (`Édition`). `Bücher` works: its `ü` is already lowercase. |
+| Refresh token not encoded | Hardening | Dropbox's tokens don't use those characters. |
+| `decodeNumber` | Valid (reproduced) | `1e999` gives infinity; `1-2` gives nothing, and vanishes from a list. Needs a corrupt or foreign segment, but then every sync stops on it. |
+| Unbounded loops | Valid | Needs a stray high-numbered file in the device's own folder. |
+
+### Medium
+
+| # | Verdict | Checked | Priority | Notes |
+| --- | --- | --- | --- | --- |
+| **M1** | Valid | Reproduced | 1 | `戦争と平和` fails to encode. Latin-1 titles don't fail. |
+| **M2** | Mostly valid | Reproduced | 2 | Years 0, 1, 9999 and 10000, `/day/0001-01-01`, `/day/9999-12-31` and `/?month=0001-01` give a 500. 2030 gives a negative width; 2027 is fine today. |
+| **M3** | Valid | Read | 2 | The race that files an old crawl under the new address matters most. |
+| **M4** | Valid | Reproduced | 1 | A bad port, a bad IPv6 address and an over-long host name each escape as other exceptions. |
+| **M5** | Valid | Read | 3 | Slow pages rather than wrong ones, for one user. |
+| **M6** | Valid | Read | 2 | The groups stay out of date until another identity segment arrives. |
+| **M7** | 1: practically no; 2: valid | 1: tried; 2: read | 2 | Tables with gaps encoded correctly (`"~lua"` form). Negative times are real, and would keep a device's own uploads from ever clearing. |
+| **M8** | Mostly valid | Read | 2 | The flags that stay set are the part that matters: that work then stops until a restart. The lost `pageno` is probably harmless, as KOReader works it out again. |
+| **M9** | Partly valid | Read | 3 | The hook's crash needs a reply that isn't a table. The `usedFacts` point looks intended. Dropping links with over-long titles is real, and rare. |
+| **M10** | Partly valid | Read | 3 | Single quotes, entities and comments: valid. `href` percent-encoding **is** handled, and `entry.size` is never nil in KOReader's reader. |
+| **M11** | Mostly minor | Read | 3 | Worth fixing: the connection left open when `BEGIN` fails, and the file left open in `Segment.read`. The schema cache collision is practically impossible, and the statement reset makes no difference. |
+| **M12** | Partly valid | Read | 3 | Wall-clock deadlines are real. The pipe limit is documented and results are tiny. The timeout path does wait for the child; only the unexpected-error path doesn't. |
+| **M13** | Partly valid | Read | 3 | The "(nil)" message is worth fixing. The rest has no real effect. |
+| **M14** | Valid | Read | 2 | Following links and the unchecked delete come first. |
+| **M15** | Valid | Read | 2 | The missing busy guard makes H7 easier to hit from one device. |
+| **M16** | Valid | Read | 3 | Both parts. |
+| **M17** | Valid | Read | 3 | Both parts. |
+
+### Low
+
+| # | Verdict | Notes |
+| --- | --- | --- |
+| **1** | Valid | Reproduced: a header that isn't UTF-8 gives a 500. **Also**, `compare_digest` refuses text outside ASCII, so a `WEB_PASSWORD` such as `pässword` can never log in (a 500 each time). The app doesn't use the client's address or scheme, so `--forwarded-allow-ips *` only affects logs. |
+| **2** | Valid | All minor. Not killing the importer on shutdown matters little in a container. |
+| **3** | Mostly valid | The three `identity.lua` points hold. The `ATTACH` path is quoted correctly: nothing to fix. Collection values on a book only come from the plugin's own code: nothing to fix. |
+| **4** | Valid | All three. |
+| **5** | Valid | All minor. |
+| **6** | Valid | An unreadable source silently emptying the embedded codec is the part worth fixing. |
+| **7** | Valid | Hardening. |
+
+---
+
+## Plan
+
+Each phase can be released on its own. In every phase, write the failing test first (the reproductions above are the starting point), then the fix. Run `scripts/test.sh` and `scripts/test-concordance.sh` before each merge. Sizes: S is a few lines, M is one module, L touches the data rules or several modules.
+
+### Phase 1: web security and errors
+
+Small, separate from the plugin, and the only findings someone else could use.
+
+| Fix | Size | What to do | Test |
+| --- | --- | --- | --- |
+| H1 | M | Drop the saved password when the scheme, host or port changes, unless a new one is given. Test the new settings before saving them. Embed a signed/cookie-bound form token on GET forms and require it on POST (either unconditionally, or whenever `Sec-Fetch-Site` is absent and `Origin` is missing or differs from `Host`—prefer unconditional verification to avoid reverse-proxy `Host` edge cases). | A changed address sends no old password. Cross-site posts are refused, with and without `Sec-Fetch-Site`. |
+| H2, M4 | M | Use an opener with only HTTP and HTTPS. Send the login only to the same scheme, host and port, and drop it on redirects elsewhere. Keep feed and cover links on the configured server. Turn `ValueError`, `HTTPException` and `UnicodeError` into `CWAError`. | Extend `fake_cwa.py`: a redirect to a second server, a `file://` link, an `http://` link from HTTPS. |
+| M1, M2 | S | An ASCII `filename=` plus `filename*=UTF-8''…`. Give a 404 for dates out of range, and limit years to those with data, up to this one. | The titles and dates in the table above. |
+| Low 1 | S | Compare credentials as bytes, and treat an unreadable header as a wrong login. Warn at start when only one of the two variables is set. Add the two headers. Use `fchmod`. | A password outside ASCII logs in. |
+
+The web app has no request tests yet. Add `tests/test_app.py` with Starlette's test client, and run it in CI.
+
+### Phase 2: plugin data loss and runaway growth
+
+| Fix | Size | What to do | Test |
+| --- | --- | --- | --- |
+| C3 | L | Keep the key format, as other versions read it. When comparing a list with the records, match an item to an existing plain-time key by its position before giving it a time-and-position key. If both keys are live for one position, treat them as one item. Remove exact copies (same time, position and content) already made. | Both triggers in the finding. Let `test_concordance_converge.lua` make items with the same time, which it avoids today. |
+| C4 | M | After applying, record the names now shown as this device's copy, instead of observing them as changes. Do renames in two steps, through temporary names. | Collision, chain and swap, in random sync order, on two to four devices: names agree and stop changing. |
+| H12, M8 | M | Check for the open book again just before each sidecar is read or written, in both annotation and book sync, for writes and scans. Clear the busy flags when setup fails. | Open a book between two steps: nothing is recorded as deleted. |
+| C1 | L | Writer: never end a tier pack where a later pack's range starts at or before that point. Reader: don't count a segment as held by a pack when another pack, outside that range, also claims it. The reader part also protects against packs already on servers while the split tier-1 packs and their markers are still present (once a later tier-2 pack deletes them after 7 days, the remaining tier-2 ranges no longer overlap). | The reproduction, with the first sync cut short after each download. |
+| H13 | S | Read `meta.json` before an upload whenever the device's own folder wasn't fully listed and its record may be behind. Distinguish HTTP 404 (brand-new device with no `meta.json` yet—safe to upload) from transport/5xx errors (don't upload in that sync). Keep the check on conflict too. | An ordinary sync (with 404 vs. transport error) and a failed listing, with 7–20 deleted. |
+| H9 | S | Recompute the totals of the books changed so far before each partial commit. Once, on upgrade, recompute the totals of every book, to repair those already at 0. | Stop part way, restart, import again. |
+| H11 (1) | S | Use the effective records, and date the deletion after the record it removes. Mark the other files of the same text as pending. | The fast-clock reproduction. |
+
+**Repair for C1:** a device that already skipped a pack won't fetch it again by itself, and `seen_segments` stores neither pack ranges nor whether a pack was skipped vs. imported. Because overlapping markers disappear after grace deletion (and a skipped tier-2 pack like `62..63` never overlapped `1..61`), forgetting only overlapping ranges would miss affected packs. Once, on upgrade, forget `seen_segments` for all currently listed packs (or segments of devices that have tier-2+ packs or gaps below them) on the next full listing so skipped tier-1 and tier-2 packs are imported again. Importing twice changes nothing.
+
+### Phase 3: settings sync
+
+| Fix | Size | What to do | Test |
+| --- | --- | --- | --- |
+| H7 (1) | L | Fetch the manifest's version just before sending files, and stop if it moved. Capture per-file ETags/revs in `settings/remote.lua`'s `list()` so updates use `If-Match` / Dropbox `update` and new files use `If-None-Match: *` / Dropbox `add` (`strict_conflict = true`), and delete remote files only after the manifest is saved. A folder on a server without conditional writes needs a lock file or a copy of the replaced file—test the fallback explicitly against `rclone`. | Another device syncs in between: its edit is still there or held as a conflict (both conditional and fallback paths). |
+| H7 (2) | M | On discard, restore the state from before the pull for each waiting file, clear `staging/`, and update the menu text so it matches (next sync checks the server again). | New, changed and deleted files. |
+| M15, M14 | M | One settings sync at a time. Always offer the restart when files are waiting. Don't follow links in `scan()`. Check the delete. Fix `xmlText` and the `MKCOL` path. | A linked folder, a failed delete, a second sync while one runs. |
+| H6 | S | `redirect = false`, or follow by hand without the login on another host. Add the total timeout. | A redirect to another host. |
+
+### Phase 4: full disks and bad files
+
+C2 and H4, with the H15 parsing parts, as they share the same error handling.
+
+1. Add one helper to `Util` that writes a file, checks `write` and `close`, and removes a partial file. Use it in `Pack`, the four exports, the download sinks, `copyFile` and `writeOwnMeta` (M).
+2. Save `pending.tsv` before `state.tsv`, and don't overwrite the losing version when its copy failed (S).
+3. Have `Zstd.decompressFile` say whether the file or the disk was at fault. Only a bad file goes in `bad_segments`. Do the same in `ingest.lua` (M).
+4. In `Codec.decodeNumber`, refuse malformed and infinite numbers, so a bad segment counts as bad instead of stopping every sync (S). Run `scripts/sync-dump-codec.sh` after.
+5. Refuse negative times in `parseTime` (M7) (S).
+
+Test with a file object that fails on `write` or `close`; `/dev/full` does for a quick check.
+
+### Phase 5: web app matches the plugin
+
+- **H16 (2)** (S): only skip a title-joined file's book data when the group has a recorded file. This one is small and hides books, so it can go out with phase 1.
+- **H16 (1)** (M): merge annotations across `id_pos`, deletions included, the way `loadEffective` does.
+- **M6** (S): refresh the groups right after the identity segments, and on every run, not only when new ones came.
+- **M3** (M): number each crawl and drop the result of an old one; write the catalog file atomically.
+
+Test by comparing `library.py` with the Lua stores on the same database, as `test_library.py` does for the property list.
+
+### Phase 6: the rest
+
+- **Logins in addresses and transport:** H3 (in `WebDav.new`, extract any `user:pass@` from `opts.address` into `self.auth` when `opts.username` is empty before stripping it from `self.address`, so stripping `userinfo` in `KeepAlive`, `Destination`, and `normalAddress` keeps embedded logins working), and the remaining H15 parts (`1xx`, uppercase Dropbox names, self-closing tags, bounded loops).
+- **Updater:** H5's symlink fix (S; do this one early if the plugin is ever run from a linked checkout), the URL pin, the size cap, and M17's timeouts.
+- **Robustness:** H8's guard, H10, H14, M5, M7 (1) (1-line contiguous `1..n` check in `AnnFormat.toJson`, since pure 1-indexed sparse tables like `{ [1]="a", [2]="b", [4]="c", [100]="d" }` do raise `can't sync a nil` in LuaJIT), M9, M10, M11 and M12, valid parts only.
+- **Small things:** M13's message, M16, and Low 2 to 7.
+
+### Not planned
+
+- H5: running `_meta.lua` in a sandbox. It protects nothing the SHA-256 check doesn't.
+- H11 (2): random collection IDs. An offline device with a book in a collection deleted and recreated before it syncs can still resurrect that membership, but random IDs would split collections that share a name—keep deterministic IDs.
+- M9's `usedFacts` point, M10's `href` and `entry.size` points, M11's schema cache and statement reset, M12's pipe limit, and Low 3's `ATTACH` and collection value points.
+
+### Decisions needed
+
+1. **H7 (2):** after discarding pulled settings, should this device's older versions still be sent to the server, as the menu says now? The plan assumes not: it treats them as not yet pulled, so the next sync offers them again. *(Recommended: adopt the plan and update the menu text so discarding never silently deletes or overwrites server files.)*
+2. **H5:** should releases be signed? It protects against a taken-over GitHub release, at the cost of keeping a key. The plan leaves it out. *(Recommended: leave signing out for now and rely on pinning `manifest.url` to `https://github.com/<repo>/releases/download/`.)*
+3. **C3:** should copies already made be removed automatically? The plan assumes yes, for exact copies only. *(Recommended: yes—silently deduplicate exact copies with identical `datetime`, position, `text`, `note`, `color`, and `chapter`, preserving any copy whose note/color/text differs.)*
