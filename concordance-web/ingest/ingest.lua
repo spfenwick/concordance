@@ -171,7 +171,7 @@ end
 
 stores.stats:retryBadOnce()
 local seen = stores.stats:seenSegments() -- one table, shared by every stream
-local id_changed = false
+local regrouped = false
 
 for _, st in ipairs(STREAMS) do
     local bad = stores.stats:badSegments(st.bad_version)
@@ -195,7 +195,6 @@ for _, st in ipairs(STREAMS) do
                 if res then
                     n_imported = n_imported + 1
                     n_records = n_records + (res.records or res.events or 0)
-                    if st.name == "id" and (res.applied or 0) > 0 then id_changed = true end
                 elseif kind == "format" then
                     stores.stats:recordBad(id, file.name, file.size, etag, err, st.bad_version)
                     table.insert(summary.bad, { device = id, name = file.name, reason = err })
@@ -217,17 +216,21 @@ for _, st in ipairs(STREAMS) do
     end
     summary.imported[st.name] = n_imported
     summary.records[st.name] = n_records
+    if st.name == "id" then
+        -- Now, as an error further on stops the run; and on every run, in
+        -- case an earlier one was stopped before this.
+        local changed = stores.id:refreshGroups()
+        if next(changed) then
+            regrouped = true
+            stores.book:regroup(changed)
+        end
+    end
 end
 
 -- Bad segments an older image recorded (one that read fewer format versions)
 -- would otherwise stay on the status page after being imported.
 stores.stats:pruneBad({ Codec.VERSION * 1000 + Codec.MINOR, AnnFormat.BAD_VERSION,
                         BookFormat.BAD_VERSION, IdFormat.BAD_VERSION })
-
-if id_changed then
-    local changed = stores.id:refreshGroups()
-    if next(changed) then stores.book:regroup(changed) end
-end
 
 -- What each device folder holds, for the status page.
 local list = {}
@@ -240,7 +243,7 @@ writeAtomic(data_dir .. "/devices.json", Codec.encode(list))
 
 local total = 0
 for _, n in pairs(summary.imported) do total = total + n end
-summary.changed = total > 0
+summary.changed = total > 0 or regrouped
 finish(summary.ok and 0 or 1)
 end
 

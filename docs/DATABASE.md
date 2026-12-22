@@ -561,5 +561,6 @@ timeout, so Concordance keeps every access short.
 - `devices.json`: what each device folder holds (not SQLite).
 
 `app/library.py` loads books, annotations, book data and identity from
-`state.sqlite3` into memory. It queries readings from `statistics.sqlite3`
+`state.sqlite3` into memory. It merges annotations across `id_pos` with the
+plugin's rules (`tests/test_concordance_ingest.lua` compares the two). It queries readings from `statistics.sqlite3`
 for each page it serves.

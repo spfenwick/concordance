@@ -381,6 +381,12 @@ Test with a file object that fails on `write` or `close`; `/dev/full` does for a
 
 ### Phase 5: web app matches the plugin
 
+**Status:** done. Choices made on the way:
+
+- **H16 (1):** `library.py` also joins one highlight's records under both forms of key, and exact copies, as the plugin has since phase 2 (`ann/keys.lua`). Highlights of files sharing positions are one list, under the most-read file that isn't replaced. A replaced file's highlights are now shown when another file of the book has the same text.
+- **M6:** a run that only changes the groups counts as a change, so the web app loads them.
+- **M3:** when the server is changed during a crawl, the new one is read right after. Covers have the same guard, and one deleted meanwhile no longer gives an error. `snapshot()` still attaches the catalog's details to the shared books on each request: it replaces them whole, so nothing is read half-changed.
+
 - **H16 (2)** (S): only skip a title-joined file's book data when the group has a recorded file. This one is small and hides books, so it can go out with phase 1.
 - **H16 (1)** (M): merge annotations across `id_pos`, deletions included, the way `loadEffective` does.
 - **M6** (S): refresh the groups right after the identity segments, and on every run, not only when new ones came.

@@ -128,6 +128,57 @@ with tempfile.TemporaryDirectory() as tmp:
     load(books=pair, props=[(A, "rating", 5, 4), (A, "progress", 5, 0.25), (B, "progress", 9, 0.75)])
     check(lib.by_md5[A].progress == 0.75, "neither recorded: the newest progress of both")
 
+# Highlights of files that share positions ----------------------------------------------------
+
+    def hl(text, page="/p[1]", time="2024-01-01 10:00:00", **more):
+        return {"datetime": time, "page": page, "pos0": page, "pos1": page + ".9", "text": text, "drawer": "lighten", **more}
+
+    T = "2024-01-01 10:00:00"
+    recorded = {"books": pair, "recorded": [A, B]}
+
+    def texts(md5=A) -> list[str]:
+        return sorted(a.text for a in lib.by_md5[md5].highlights)
+
+    both = [(A, "rolling", T, 5, "d1", "h1", hl("old")), (B, "rolling", T, 9, "d2", "h2", hl("new"))]
+    load(**recorded, highlights=both, same_text=[[A, B]])
+    check(texts() == ["new"], f"one highlight in two files with the same text: listed once, as last edited (got {texts()})")
+    b = lib.by_md5[A]
+    check(b.highlights_in(A) == 1 and b.highlights_in(B) == 1, "and counted for both files")
+    check(lib.counts["highlights"] == 1 and len(lib.annotations) == 1, "and once in the totals")
+    load(**recorded, highlights=both)
+    check(texts(A) == ["old"] and texts(B) == ["new"], "files without shared positions keep their own")
+    load(**recorded, highlights=[both[0], (B, "rolling", T, 9, "d2", "", None)], same_text=[[A, B]])
+    check(texts() == [] if A in lib.by_md5 else True, "deleted under the other file: gone")
+    check(not lib.annotations, "from the list of all highlights too")
+    load(**recorded, highlights=[(A, "rolling", T, 10, "d1", "h1", hl("back")), (B, "rolling", T, 9, "d2", "", None)],
+         same_text=[[A, B]])
+    check(texts() == ["back"], "but not when it was made again since")
+    load(**recorded, highlights=[(A, "rolling", T, 9, "d1", "h1", hl("one")), (B, "rolling", T, 9, "d1", "h2", hl("two"))],
+         same_text=[[A, B]])
+    check(texts() == ["two"], "same time and device: the higher hash, as in the plugin")
+    load(**recorded, highlights=[(A, "rolling", T, 5, "d1", "h1", hl("a")), (B, "paging", T, 9, "d1", "", None)],
+         same_text=[[A, B]])
+    check(texts() == ["a"], "another kind of list is separate")
+    # Listed together, in reading order.
+    load(**recorded, same_text=[[A, B]], highlights=[
+        (A, "rolling", "1", 5, "d", "h1", hl("p1", "/p[1]", "1")), (B, "rolling", "2", 5, "d", "h2", hl("p2", "/p[2]", "2")),
+        (A, "rolling", "3", 5, "d", "h3", hl("p3", "/p[3]", "3"))])
+    b = lib.by_md5[A]
+    check([a.text for a in b.annotations] == ["p1", "p2", "p3"] and len({a.md5 for a in b.annotations}) == 1,
+          f"both files' highlights in one list, in reading order (got {[(a.md5[0], a.text) for a in b.annotations]})")
+    # A replaced file's highlights stay when another file has the same text.
+    one = [(A, "rolling", T, 5, "d1", "h1", hl("kept"))]
+    read = {"books": pair, "recorded": [B], "readings": [(A, 1, 1000, 60), (B, 1, 900000, 60)], "highlights": one}
+    load(**read, same_text=[[A, B]])
+    check(texts() == ["kept"] and lib.by_md5[A].annotations[0].md5 == B, "a replaced file with the same text: still shown")
+    # One item recorded under two keys, and exact copies.
+    pos = f"{T}|/p[1]|/p[1].9"
+    load(**recorded, highlights=[(A, "rolling", T, 5, "d1", "h1", hl("old")), (A, "rolling", pos, 9, "d2", "h2", hl("new"))])
+    check(texts() == ["new"], f"one position under both forms of key: one highlight (got {texts()})")
+    load(**recorded, highlights=[(A, "rolling", pos, 5, "d1", "h1", hl("x")), (A, "rolling", pos + "#2", 9, "d2", "h2", hl("x")),
+                                 (A, "rolling", pos + "#3", 9, "d2", "h3", hl("x", note="n"))])
+    check(len(lib.annotations) == 2, f"exact copies: one; with another note: two (got {len(lib.annotations)})")
+
 # format_index ---------------------------------------------------------------------------
 
 for given, want in [

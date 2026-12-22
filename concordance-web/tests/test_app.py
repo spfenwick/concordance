@@ -9,6 +9,7 @@ sends to a Calibre-Web server, and pages with unusual dates and titles.
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
@@ -192,6 +193,86 @@ fake_cwa.EXTRA["/opds/books/letter/00"] = (200, fake_cwa.feed("All", [], "http:/
 main.cwa.refresh_catalog()
 check(main.cwa.last_error and "failed:" not in main.cwa.last_error, f"so is a broken link: {main.cwa.last_error}")
 fake_cwa.EXTRA.clear()
+
+# The server changed while its catalog was being read.
+cwa = main.cwa
+srv2, base2 = server()
+first, real_crawl = cwa.url, cwa._crawl
+crawled = []
+
+
+def crawl_and(change):
+    def crawl(cl):
+        crawled.append(cl.url)
+        result = real_crawl(cl)
+        if len(crawled) == 1:
+            change()
+        return result
+    crawled.clear()
+    cwa._crawl = crawl
+    cwa.refresh_catalog()
+    cwa._crawl = real_crawl
+
+
+def move():
+    main.settings.update(cwa_url=base2)
+    cwa.forget()
+
+
+crawl_and(move)
+check(crawled == [first, base2], f"the server changed while reading: the new one is read next ({crawled})")
+check(cwa.catalog_url == base2 and cwa.by_uuid and all(h.startswith(base2) for h in cwa.by_uuid.values()),
+      f"and only its catalog kept ({cwa.catalog_url})")
+check(json.loads(cwa.catalog_path.read_text())["url"] == base2, "in the file too")
+
+
+def remove():
+    main.settings.update(cwa_url="")
+    cwa.forget()
+
+
+crawl_and(remove)
+check(not cwa.by_uuid and not cwa.read_at and not cwa.catalog_path.exists(), "removed while reading: nothing kept")
+check(not cwa.crawling, "and it's not left reading")
+
+
+def remove_and_fail():
+    remove()
+    raise CWAError("the old server is down")
+
+
+main.settings.update(cwa_url=first)
+crawl_and(remove_and_fail)
+check(cwa.last_error == "", f"nor the old server's errors ({cwa.last_error})")
+main.settings.update(cwa_url=first)
+cwa.refresh_catalog()
+
+# Covers forgotten while one is sent.
+href = next(iter(cwa.by_uuid.values()))
+real_get = Client.get
+
+
+def get_and_forget(self, *a, **k):
+    result = real_get(self, *a, **k)
+    cwa.forget()
+    return result
+
+
+Client.get = get_and_forget
+got = cwa.cover(href)
+Client.get = real_get
+check(got and got[1] == "image/png", "covers forgotten while one is fetched: it's still sent")
+check(not list(cwa.dir.glob("*")), "but not kept")
+check(cwa.cover(href) and len(list(cwa.dir.glob("*"))) == 2, "fetched again, it is, with no temporary files left")
+for f in cwa.dir.glob("*.json"):
+    f.write_text('{"type": "ima')  # cut short, by an older version
+check(cwa.cover(href), "a cover whose record was cut short is fetched again")
+for f in cwa.dir.glob("*"):
+    if f.suffix != ".json":
+        f.unlink()
+check(cwa.cover(href), "and one whose image is gone")
+cwa.refresh_catalog()
+srv2.shutdown()
 
 # Dates --------------------------------------------------------------------------------------
 

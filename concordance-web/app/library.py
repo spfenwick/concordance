@@ -12,8 +12,10 @@ the plugin does for statistics (title_key); its book data stays its own,
 unless none of the book's files has a record. Book data that applies to
 every version (status, rating, review, custom metadata, collections, when it
 was last opened) is merged across editions the way the plugin does: the
-record with the highest (updated, device, hash) wins. Highlights and readings
-belong to their own file and are listed per edition.
+record with the highest (updated, device, hash) wins. Highlights are merged
+the same way, deletions included, across the files that share positions (the
+same text: id_pos), and otherwise belong to their own file. Readings are
+listed per edition.
 """
 
 from __future__ import annotations
@@ -99,12 +101,81 @@ class Record:
     deleted: bool
     hash: str
     value: object
+    md5: str = ""  # the file it was sent for (highlights only)
 
     def beats(self, other: Record | None) -> bool:
         # BookStore.wins: (updated, device, hash), highest wins.
         if other is None:
             return True
         return (self.updated, self.device, self.hash) > (other.updated, other.device, other.hash)
+
+
+def _position(item: dict, kind: str) -> str:
+    """An item's position as text (the plugin's AnnFormat.positionKey)."""
+    def number(v) -> float:
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def text(p) -> str:
+        if isinstance(p, dict):
+            return f"{number(p.get('x')):.3f},{number(p.get('y')):.3f}"
+        return "" if p is None else str(p)
+    if kind == "paging":
+        return f"{item.get('page')}|{text(item.get('pos0'))}|{text(item.get('pos1'))}"
+    return f"{text(item.get('pos0') or item.get('page'))}|{text(item.get('pos1'))}"
+
+
+def items_of(merged: dict[str, Record], kind: str) -> list[tuple[str, Record]]:
+    """The items to list for a book's highlight records (key -> Record): the
+    plugin's Keys.view (ann/keys.lua), without the deleted ones. A record's
+    key is its creation time ("T"), or time and position ("T|pos"), and one
+    highlight can have a record under each. Those are one item, and so are
+    exact copies. Each is listed under its first key, with the winner's
+    content."""
+    by_time: dict[str, list[str]] = {}
+    for key, rec in merged.items():
+        if not rec.deleted:
+            by_time.setdefault(key.partition("|")[0], []).append(key)
+    out: list[tuple[str, Record]] = []
+    for time, keys in by_time.items():
+        if len(keys) == 1:
+            out.append((keys[0], merged[keys[0]]))
+            continue
+        keys.sort()  # so "T" is first, then "T|pos", then "T|pos#2"
+
+        def content(rec: Record) -> str | None:
+            f = rec.value
+            if not isinstance(f, dict):
+                return None
+            return json.dumps([_position(f, kind)] + [
+                f.get(k) for k in ("datetime", "text", "note", "color", "drawer", "chapter")], sort_keys=True)
+
+        plain = merged.get(time)
+        twin = None
+        if plain is not None and not plain.deleted and isinstance(plain.value, dict):
+            twin = f"{time}|{_position(plain.value, kind)}"
+        items: list[tuple[str, Record]] = []
+        for key in keys:
+            rec = merged[key]
+            if key == twin:  # its "T" is the first of the items
+                if rec.beats(items[0][1]):
+                    items[0] = (time, rec)
+            else:
+                items.append((key, rec))
+        # Exact copies, by the content each now has.
+        joined: dict[str, tuple[str, Record]] = {}
+        for key, rec in items:
+            c = content(rec)
+            if c is None:
+                out.append((key, rec))
+            elif c not in joined:
+                joined[c] = (key, rec)
+            elif rec.beats(joined[c][1]):
+                joined[c] = (joined[c][0], rec)
+        out += joined.values()
+    return out
 
 
 @dataclass
@@ -115,6 +186,9 @@ class Annotation:
     updated: int
     device: str
     fields: dict
+    # The files it applies to: the one it was made in, and those sharing its
+    # positions. md5 is the one it's listed under.
+    files: frozenset = frozenset()
     book: Book | None = None
 
     @property
@@ -397,6 +471,10 @@ class Book:
     def highlights(self) -> list[Annotation]:
         return [a for a in self.annotations if not a.is_bookmark]
 
+    def highlights_in(self, md5: str) -> int:
+        """How many of its highlights apply to this file of it."""
+        return sum(1 for a in self.highlights if md5 in a.files)
+
     @property
     def bookmarks(self) -> list[Annotation]:
         return [a for a in self.annotations if a.is_bookmark]
@@ -573,14 +651,28 @@ class Library:
             if prop == "hist" and md5 != COLLECTIONS_MD5 and not rec.deleted and isinstance(rec.value, (int, float)):
                 edition(md5).last_opened = max(edition(md5).last_opened, int(rec.value))
 
-        # Annotations, per file.
-        annotations: list[Annotation] = []
-        for md5, kind, key, updated, device, fields in state.execute(
-                "SELECT md5, kind, key, updated, device, fields FROM ann_merged WHERE deleted = 0"):
-            f = _decode(fields)
-            if isinstance(f, dict):
-                annotations.append(Annotation(md5, kind, key, updated, device, f))
+        # Annotations: key by key, the winner across the files that share
+        # positions, deletions included (the plugin's loadEffective).
+        pos_of = dict(state.execute("SELECT md5, grp FROM id_pos"))
+        pos_files: dict[str, set] = {}
+        for md5, grp in pos_of.items():
+            pos_files.setdefault(grp, set()).add(md5)
+        effective: dict[tuple, dict[str, Record]] = {}
+        for md5, kind, key, updated, device, deleted, hsh, fields in state.execute(
+                "SELECT md5, kind, key, updated, device, deleted, hash, fields FROM ann_merged ORDER BY md5"):
+            rec = Record(updated, device, bool(deleted), hsh, _decode(fields), md5)
+            if not deleted:
                 edition(md5).kinds.add(kind)
+            grp = pos_of.get(md5)
+            recs = effective.setdefault(("pos", grp, kind) if grp else ("file", md5, kind), {})
+            if rec.beats(recs.get(key)):
+                recs[key] = rec
+        annotations: list[Annotation] = []
+        for (_, _, kind), recs in effective.items():
+            for key, rec in items_of(recs, kind):
+                if isinstance(rec.value, dict):
+                    files = frozenset(pos_files.get(pos_of.get(rec.md5), ())) | {rec.md5}
+                    annotations.append(Annotation(rec.md5, kind, key, rec.updated, rec.device, rec.value, files))
 
         # The UUIDs of each file (book identity: the file's own, and links from
         # Athenaeum naming its catalog book), for finding covers.
@@ -601,7 +693,6 @@ class Library:
         for md5, grp in state.execute("SELECT md5, grp FROM id_groups"):
             group_of[md5] = grp
         in_group = set(group_of)
-        pos_of = dict(state.execute("SELECT md5, grp FROM id_pos"))
         recorded = {md5 for (md5,) in state.execute("SELECT DISTINCT md5 FROM id_facts")}
         # Files a device read on its disk: a "file" fact. Neither a "sidecar"
         # fact (a sidecar's MD5 whose file was replaced by another) nor a
@@ -666,8 +757,8 @@ class Library:
         #   another plugin, say), and another of its files is on disk. A stray
         #   old copy opened once on a device that never scanned it would
         #   otherwise count as the newest file and keep its highlights shown.
-        # Its highlights point into a text that's gone, and nothing tells
-        # whether the new file has the same text, so they're left out. PDFs
+        # Its highlights point into a text that's gone, so they're left out,
+        # unless another file of the book is known to have the same text. PDFs
         # and other files identity doesn't read only count as superseded by a
         # file opened later.
         replaced = {md5 for (md5,) in state.execute(
@@ -682,9 +773,13 @@ class Library:
         shown: list[Annotation] = []
         for a in annotations:
             a.book = by_md5[a.md5]
-            if editions[a.md5].superseded:
+            # Those of files sharing positions are one list, under the
+            # most-read one that isn't replaced.
+            fits = [e.md5 for e in a.book.editions if e.md5 in a.files and not e.superseded]
+            if not fits:
                 a.book.superseded.append(a)
             else:
+                a.md5 = fits[0]
                 a.book.annotations.append(a)
                 shown.append(a)
         annotations = shown

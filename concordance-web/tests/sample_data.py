@@ -23,9 +23,12 @@ CREATE TABLE ann_merged (md5 TEXT, kind TEXT, key TEXT, updated INTEGER, device 
 """
 
 
-def write(data_dir: Path, books=(), readings=(), props=(), recorded=()) -> None:
+def write(data_dir: Path, books=(), readings=(), props=(), recorded=(),
+          highlights=(), same_text=()) -> None:
     """books: (md5, title, authors); readings: (md5, page, start, seconds);
-    props: (md5, prop, updated, value); recorded: MD5s with an identity record."""
+    props: (md5, prop, updated, value); recorded: MD5s with an identity record;
+    highlights: (md5, kind, key, updated, device, hash, fields or None if deleted);
+    same_text: lists of MD5s that are one book and share positions."""
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     for name in ("statistics.sqlite3", "state.sqlite3"):
@@ -46,5 +49,12 @@ def write(data_dir: Path, books=(), readings=(), props=(), recorded=()) -> None:
         state.execute("INSERT INTO id_facts VALUES (?, 'file', NULL, 'dev', NULL, NULL)", (md5,))
     for md5, prop, updated, value in props:
         state.execute("INSERT INTO book_merged VALUES (?, ?, ?, 'dev', 0, 'h', ?)", (md5, prop, updated, json.dumps(value)))
+    for md5, kind, key, updated, device, hsh, fields in highlights:
+        state.execute("INSERT INTO ann_merged VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (md5, kind, key, updated, device, int(fields is None), hsh, fields and json.dumps(fields)))
+    for md5s in same_text:
+        for md5 in md5s:
+            for table in ("id_groups", "id_pos"):
+                state.execute(f"INSERT INTO {table} VALUES (?, ?)", (md5, min(md5s)))
     state.commit()
     state.close()

@@ -228,6 +228,17 @@ class Client:
         return f"Connected to {title.strip()} at {url}."
 
 
+def _write(path: Path, data: bytes) -> None:
+    """Writes a file whole, or leaves the one there as it is."""
+    tmp = path.with_name(path.name + ".part")
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 class CWA:
     def __init__(self, settings: Settings, data_dir: Path):
         self.settings = settings
@@ -245,6 +256,7 @@ class CWA:
         self.books = 0
         self.last_error = ""
         self.crawling = False
+        self.generation = 0                 # counts forget()s: what was read before one isn't kept
         self._load_catalog()
 
     # Settings ------------------------------------------------------------------------
@@ -264,33 +276,50 @@ class CWA:
 
     def refresh_catalog(self) -> None:
         """Reads the whole catalog (blocking). Errors are kept in last_error."""
-        if not self.configured:
-            return
         if not self.crawl_lock.acquire(blocking=False):
             return
-        self.crawling = True
+        try:
+            self.crawling = True
+            # Again if the server was changed meanwhile: what was read is the old one's.
+            while self.configured and not self._refresh():
+                pass
+        finally:
+            self.crawling = False
+            self.crawl_lock.release()
+
+    def _refresh(self) -> bool:
+        """Reads the catalog once. False if it was for a server since forgotten:
+        then nothing of it is kept, its errors neither."""
+        with self.lock:
+            generation = self.generation
         client = self._client()  # the same server and login throughout, whatever is saved meanwhile
+        error = ""
         try:
             by_uuid, info, count = self._crawl(client)
             with self.lock:
+                if self.generation != generation:
+                    return False
                 self.by_uuid, self.books = by_uuid, count
                 self.info, self.version = info, CATALOG_VERSION
                 self.catalog_url = client.url
                 self.read_at = time.time()
                 self.last_error = ""
-            self._save_catalog()
+                self._save_catalog()
             log.info("CWA catalog: %d books, %d with covers, %d with descriptions, %d with tags, %d in a series",
                      count, len(by_uuid), sum(1 for i in info.values() if i.get("desc")),
                      sum(1 for i in info.values() if i.get("tags")), sum(1 for i in info.values() if i.get("series")))
         except CWAError as e:
-            self.last_error = str(e)
+            error = str(e)
             log.warning("CWA catalog: %s", e)
         except Exception as e:  # a bug here mustn't take the app down
-            self.last_error = f"Reading the catalog failed: {e}"
+            error = f"Reading the catalog failed: {e}"
             log.exception("CWA catalog")
-        finally:
-            self.crawling = False
-            self.crawl_lock.release()
+        with self.lock:
+            if self.generation != generation:
+                return False
+            if error:
+                self.last_error = error
+        return True
 
     def _crawl(self, client: Client):
         root_url, root = client.root()
@@ -433,12 +462,11 @@ class CWA:
         return ""
 
     def _save_catalog(self) -> None:
-        with self.lock:
-            data = {"version": self.version, "url": self.catalog_url, "read_at": self.read_at,
-                    "books": self.books, "by_uuid": self.by_uuid, "info": self.info}
-        tmp = self.catalog_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data))
-        tmp.replace(self.catalog_path)
+        """Called with the lock held, so that forget() can't come in between
+        and have the file put back."""
+        _write(self.catalog_path, json.dumps({
+            "version": self.version, "url": self.catalog_url, "read_at": self.read_at,
+            "books": self.books, "by_uuid": self.by_uuid, "info": self.info}).encode())
 
     def _load_catalog(self) -> None:
         try:
@@ -464,14 +492,15 @@ class CWA:
 
     def forget(self) -> None:
         """Drops the catalog and kept covers (the server changed or was removed)."""
-        with self.lock:
+        with self.lock:  # for the files too: nothing old is written after this
+            self.generation += 1
             self.by_uuid, self.books = {}, 0
             self.info, self.version = {}, 0
             self.catalog_url, self.read_at, self.last_error = "", None, ""
-        self.catalog_path.unlink(missing_ok=True)
-        if self.dir.exists():
-            for f in self.dir.iterdir():
-                f.unlink(missing_ok=True)
+            self.catalog_path.unlink(missing_ok=True)
+            if self.dir.exists():
+                for f in self.dir.iterdir():
+                    f.unlink(missing_ok=True)
 
     # Covers --------------------------------------------------------------------------
 
@@ -508,15 +537,19 @@ class CWA:
         body_path, meta_path = self.dir / key, self.dir / f"{key}.json"
         with self.lock:
             flock = self.fetch_locks.setdefault(key, threading.Lock())
+            generation = self.generation
         with flock:
-            meta = {}
+            # Read now: forget() can delete the files at any time.
+            meta, kept = {}, None
             try:
                 meta = json.loads(meta_path.read_text())
-            except (OSError, ValueError):
-                pass
-            have = body_path.exists() and meta.get("type")
+                if meta.get("type"):
+                    kept = body_path.read_bytes(), meta["type"]
+            except (OSError, ValueError, AttributeError):
+                meta = {}
+            have = kept is not None
             if have and time.time() - meta.get("checked", 0) < COVER_AGE:
-                return body_path.read_bytes(), meta["type"]
+                return kept
             headers = {"Accept": "image/*"}
             if have and meta.get("etag"):
                 headers["If-None-Match"] = meta["etag"]
@@ -526,18 +559,24 @@ class CWA:
                 status, resp_headers, body = self._client().get(href, headers, limit=MAX_COVER)
             except CWAError as e:
                 log.info("cover %s: %s", href, e)
-                return (body_path.read_bytes(), meta["type"]) if have else None
+                return kept
             if status == 304 and have:
                 meta["checked"] = time.time()
+                body = None
             else:
                 ctype = image_type(body)
                 if not ctype:
-                    return (body_path.read_bytes(), meta["type"]) if have else None
-                self.dir.mkdir(parents=True, exist_ok=True)
-                tmp = body_path.with_suffix(".part")
-                tmp.write_bytes(body)
-                tmp.replace(body_path)
+                    return kept
+                kept = body, ctype
                 meta = {"type": ctype, "checked": time.time(), "href": href,
                         "etag": resp_headers.get("ETag"), "modified": resp_headers.get("Last-Modified")}
-            meta_path.write_text(json.dumps(meta))
-            return body_path.read_bytes(), meta["type"]
+            try:
+                with self.lock:
+                    if self.generation == generation:
+                        self.dir.mkdir(parents=True, exist_ok=True)
+                        if body is not None:
+                            _write(body_path, body)
+                        _write(meta_path, json.dumps(meta).encode())
+            except OSError as e:  # a full disk, say: it can still be shown
+                log.warning("keeping cover %s: %s", href, e)
+            return kept

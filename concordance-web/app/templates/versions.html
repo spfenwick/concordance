@@ -48,7 +48,7 @@
         <td>{% if e.text %}<span class="chip" title="Body signature {{ e.sig[:12] }}…">{{ e.text }}</span>{% else %}<span class="muted" title="No device has read this file's text">—</span>{% endif %}</td>
         <td>{% for d in e.reported_by | sort %}{{ device_names.get(d) or d }}{{ ', ' if not loop.last }}{% else %}<span class="muted">—</span>{% endfor %}</td>
         <td class="num">{{ e.read_time | duration if e.read_time else '' }}</td>
-        <td class="num">{{ book.highlights | selectattr('md5', 'equalto', e.md5) | list | length or '' }}</td>
+        <td class="num">{{ book.highlights_in(e.md5) or '' }}</td>
       </tr>
       {% endfor %}
     </tbody>
