@@ -113,11 +113,16 @@ fi
 # Covers: a stand-in CWA server inside the container, set up through the settings form.
 docker exec -d "$name" python3 /tests/fake_cwa.py 8790
 sleep 1
-saved=$(curl -s -o /dev/null -w '%{redirect_url}' -X POST -H 'Sec-Fetch-Site: same-origin' \
+# Forms need the token of a page, and its cookie.
+jar="$work/cookies"
+token=$(curl -sf -c "$jar" "$base/settings" | sed -n 's/.*name="form_token" value="\([0-9a-f]*\)".*/\1/p' | head -1)
+saved=$(curl -s -b "$jar" --data-urlencode "form_token=$token" -o /dev/null -w '%{redirect_url}' -X POST -H 'Sec-Fetch-Site: same-origin' \
     -d 'cwa_url=http://127.0.0.1:8790/opds&cwa_username=reader&cwa_password=secret&action=save' "$base/settings")
 case "$saved" in *notice=Connected*) echo "200 settings saved" ;; *) echo "settings: $saved" >&2; fail=1 ;; esac
 cross=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Sec-Fetch-Site: cross-site' -d 'action=remove' "$base/settings")
 [ "$cross" = 403 ] && echo "403 cross-site post refused" || { echo "cross-site post: $cross" >&2; fail=1; }
+bare=$(curl -s -o /dev/null -w '%{http_code}' -d 'action=remove' "$base/settings")
+[ "$bare" = 403 ] && echo "403 post without a token refused" || { echo "post without a token: $bare" >&2; fail=1; }
 i=0
 until curl -sf "$base/books" | grep -q 'class="cover"'; do
     i=$((i + 1))

@@ -30,7 +30,7 @@
   <div class="panel-head">
     <h2>{{ mc.month.strftime("%B %Y") }}</h2>
     <nav class="month-nav" aria-label="Month">
-      <a href="/?month={{ mc.prev.strftime('%Y-%m') }}#month">← {{ mc.prev.strftime("%b") }}</a>
+      {% if mc.prev %}<a href="/?month={{ mc.prev.strftime('%Y-%m') }}#month">← {{ mc.prev.strftime("%b") }}</a>{% endif %}
       {% if mc.next %}<a href="/?month={{ mc.next.strftime('%Y-%m') }}#month">{{ mc.next.strftime("%b") }} →</a>{% endif %}
     </nav>
   </div>

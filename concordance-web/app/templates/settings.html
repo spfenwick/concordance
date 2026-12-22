@@ -12,12 +12,13 @@
     Calibre UUID. Series and tags you set in KOReader come first. The app fetches and keeps all this, so your browser never needs the server's login.</p>
 
   <form method="post" action="/settings" class="form" autocomplete="off">
+    <input type="hidden" name="form_token" value="{{ form_token }}">
     <label for="cwa_url">OPDS address</label>
-    <input id="cwa_url" name="cwa_url" type="url" value="{{ settings.get('cwa_url') }}" placeholder="https://books.example.com/opds">
+    <input id="cwa_url" name="cwa_url" type="url" value="{{ typed.cwa_url }}" placeholder="https://books.example.com/opds">
     <p class="hint">The address you'd use in KOReader's OPDS catalog. Leave empty to turn this off.</p>
 
     <label for="cwa_username">Username</label>
-    <input id="cwa_username" name="cwa_username" type="text" value="{{ settings.get('cwa_username') }}" autocomplete="off">
+    <input id="cwa_username" name="cwa_username" type="text" value="{{ typed.cwa_username }}" autocomplete="off">
 
     <label for="cwa_password">Password</label>
     <input id="cwa_password" name="cwa_password" type="password" value="" autocomplete="new-password"

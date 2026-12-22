@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -97,6 +98,136 @@ def image_type(data: bytes) -> str | None:
     return None
 
 
+def origin(url: str) -> tuple[str, str, int]:
+    """(scheme, host, port) of an http(s) address: the server a login is for."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or {"http": 80, "https": 443}[parts.scheme]
+        if not parts.hostname:
+            raise ValueError
+        return parts.scheme, parts.hostname, port
+    except (ValueError, KeyError):
+        raise CWAError(f"{url} isn't an http:// or https:// address.") from None
+
+
+def join(base: str, href: str) -> str:
+    """A feed's link as an address."""
+    try:
+        return urllib.parse.urljoin(base, href)
+    except ValueError:
+        raise CWAError(f"{base} has a broken link: {href}") from None
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """Follows redirects to http(s) only, with the login only on the same server."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        to = origin(newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        auth = req.unredirected_hdrs.get("Authorization")
+        if new is not None and auth and to == origin(req.full_url):
+            new.add_unredirected_header("Authorization", auth)
+        return new
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    # Not build_opener(): it also opens file:, ftp: and data: addresses.
+    opener = urllib.request.OpenerDirector()
+    for handler in (urllib.request.ProxyHandler, urllib.request.UnknownHandler, urllib.request.HTTPHandler,
+                    urllib.request.HTTPSHandler, urllib.request.HTTPDefaultErrorHandler, _Redirects,
+                    urllib.request.HTTPErrorProcessor):
+        opener.add_handler(handler())
+    return opener
+
+
+class Client:
+    """Reads one server's OPDS feeds and covers, with its login."""
+
+    def __init__(self, url: str, username: str = "", password: str = ""):
+        self.url = url
+        self.username = username
+        self.password = password
+        self.opener = _opener()
+
+    def get(self, url: str, headers: dict | None = None, limit: int = 20 * 1024 * 1024):
+        """(status, headers, body). Raises CWAError with a readable reason.
+        Only for addresses on this server: feeds could link anywhere."""
+        server = origin(self.url)
+        if origin(url) != server:
+            raise CWAError(f"{url} is on another server than {self.url}: not read.")
+        host = server[1]
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+            if self.username:
+                token = base64.b64encode(f"{self.username}:{self.password}".encode()).decode()
+                # Unredirected: _Redirects decides where it goes from there.
+                req.add_unredirected_header("Authorization", "Basic " + token)
+            with self.opener.open(req, timeout=TIMEOUT) as resp:
+                body = resp.read(limit + 1)
+                if len(body) > limit:
+                    raise CWAError(f"{url}: response too large")
+                if resp.length:  # left to read: read(n) doesn't say so
+                    raise CWAError(f"{url}: the reply was cut short.")
+                return resp.status, resp.headers, body
+        except urllib.error.HTTPError as e:
+            if e.code == 304:
+                return 304, e.headers, b""
+            if e.code == 401:
+                if e.url and origin(e.url) != server:
+                    raise CWAError(f"The server sent us on to {e.url}, which wants a login. If that's its address "
+                                   "now, use it here.") from None
+                raise CWAError("The server refused the username or password (401).") from None
+            raise CWAError(f"{url}: HTTP {e.code} {e.reason}") from None
+        except urllib.error.URLError as e:
+            raise CWAError(f"Can't reach {host}: {e.reason}") from None
+        except (OSError, http.client.HTTPException, ValueError) as e:  # ValueError: UnicodeError too
+            raise CWAError(f"Can't reach {host}: {e or type(e).__name__}") from None
+
+    def feed(self, url: str) -> ET.Element:
+        _, _, body = self.get(url, {"Accept": "application/atom+xml"})
+        try:
+            root = ET.fromstring(body)
+        except ET.ParseError:
+            raise CWAError(f"{url} isn't an OPDS feed. Use the server's OPDS address, e.g. https://books.example.com/opds") from None
+        if root.tag != ATOM + "feed":
+            raise CWAError(f"{url} isn't an OPDS feed.")
+        return root
+
+    @staticmethod
+    def links(el: ET.Element):
+        for link in el.findall(ATOM + "link"):
+            yield link.get("rel") or "", link.get("href") or "", link.get("type") or ""
+
+    def section(self, feed: ET.Element, base: str, suffix: str) -> str | None:
+        for entry in feed.findall(ATOM + "entry"):
+            for _, href, _ in self.links(entry):
+                url = join(base, href)
+                if urllib.parse.urlsplit(url).path.rstrip("/").endswith(suffix):
+                    return url
+        return None
+
+    def root(self) -> tuple[str, ET.Element]:
+        url = self.url.rstrip("/")
+        try:
+            return url, self.feed(url)
+        except CWAError:
+            # A server address without /opds: try with it.
+            if not url.endswith("/opds"):
+                try:
+                    return url + "/opds", self.feed(url + "/opds")
+                except CWAError:
+                    pass
+            raise
+
+    def test(self) -> str:
+        """Checks the address and login. Returns a summary, or raises CWAError."""
+        url, root = self.root()
+        if not self.section(root, url, "/books"):
+            raise CWAError("That's an OPDS catalog, but not a Calibre-Web one (no \"Alphabetical Books\").")
+        title = root.findtext(ATOM + "title") or "OPDS catalog"
+        return f"Connected to {title.strip()} at {url}."
+
+
 class CWA:
     def __init__(self, settings: Settings, data_dir: Path):
         self.settings = settings
@@ -126,85 +257,10 @@ class CWA:
     def configured(self) -> bool:
         return bool(self.url)
 
-    def _auth_header(self) -> str | None:
-        user = self.settings.get("cwa_username")
-        if not user:
-            return None
-        token = f"{user}:{self.settings.get('cwa_password')}".encode()
-        return "Basic " + base64.b64encode(token).decode()
-
-    def _request(self, url: str, headers: dict | None = None) -> urllib.request.Request:
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-        auth = self._auth_header()
-        # Only send the login to the configured server (feeds could link elsewhere).
-        if auth and urllib.parse.urlsplit(url).netloc == urllib.parse.urlsplit(self.url).netloc:
-            req.add_header("Authorization", auth)
-        return req
-
-    def _get(self, url: str, headers: dict | None = None, limit: int = 20 * 1024 * 1024):
-        """(status, headers, body). Raises CWAError with a readable reason."""
-        try:
-            with urllib.request.urlopen(self._request(url, headers), timeout=TIMEOUT) as resp:
-                body = resp.read(limit + 1)
-                if len(body) > limit:
-                    raise CWAError(f"{url}: response too large")
-                return resp.status, resp.headers, body
-        except urllib.error.HTTPError as e:
-            if e.code == 304:
-                return 304, e.headers, b""
-            if e.code == 401:
-                raise CWAError("The server refused the username or password (401).") from None
-            raise CWAError(f"{url}: HTTP {e.code} {e.reason}") from None
-        except urllib.error.URLError as e:
-            raise CWAError(f"Can't reach {urllib.parse.urlsplit(url).netloc}: {e.reason}") from None
-        except (TimeoutError, OSError) as e:
-            raise CWAError(f"Can't reach {urllib.parse.urlsplit(url).netloc}: {e}") from None
+    def _client(self) -> Client:
+        return Client(self.url, self.settings.get("cwa_username"), self.settings.get("cwa_password"))
 
     # Catalog -------------------------------------------------------------------------
-
-    def _feed(self, url: str) -> ET.Element:
-        _, _, body = self._get(url, {"Accept": "application/atom+xml"})
-        try:
-            root = ET.fromstring(body)
-        except ET.ParseError:
-            raise CWAError(f"{url} isn't an OPDS feed. Use the server's OPDS address, e.g. https://books.example.com/opds") from None
-        if root.tag != ATOM + "feed":
-            raise CWAError(f"{url} isn't an OPDS feed.")
-        return root
-
-    @staticmethod
-    def _links(el: ET.Element):
-        for link in el.findall(ATOM + "link"):
-            yield link.get("rel") or "", link.get("href") or "", link.get("type") or ""
-
-    def _section(self, feed: ET.Element, base: str, suffix: str) -> str | None:
-        for entry in feed.findall(ATOM + "entry"):
-            for _, href, _ in self._links(entry):
-                path = urllib.parse.urlsplit(href).path.rstrip("/")
-                if path.endswith(suffix):
-                    return urllib.parse.urljoin(base, href)
-        return None
-
-    def _root(self) -> tuple[str, ET.Element]:
-        url = self.url.rstrip("/")
-        try:
-            return url, self._feed(url)
-        except CWAError:
-            # A server address without /opds: try with it.
-            if not url.endswith("/opds"):
-                try:
-                    return url + "/opds", self._feed(url + "/opds")
-                except CWAError:
-                    pass
-            raise
-
-    def test(self) -> str:
-        """Checks the address and login. Returns a summary, or raises CWAError."""
-        url, root = self._root()
-        if not self._section(root, url, "/books"):
-            raise CWAError("That's an OPDS catalog, but not a Calibre-Web one (no \"Alphabetical Books\").")
-        title = root.findtext(ATOM + "title") or "OPDS catalog"
-        return f"Connected to {title.strip()} at {url}."
 
     def refresh_catalog(self) -> None:
         """Reads the whole catalog (blocking). Errors are kept in last_error."""
@@ -213,12 +269,13 @@ class CWA:
         if not self.crawl_lock.acquire(blocking=False):
             return
         self.crawling = True
+        client = self._client()  # the same server and login throughout, whatever is saved meanwhile
         try:
-            by_uuid, info, count = self._crawl()
+            by_uuid, info, count = self._crawl(client)
             with self.lock:
                 self.by_uuid, self.books = by_uuid, count
                 self.info, self.version = info, CATALOG_VERSION
-                self.catalog_url = self.url
+                self.catalog_url = client.url
                 self.read_at = time.time()
                 self.last_error = ""
             self._save_catalog()
@@ -235,19 +292,19 @@ class CWA:
             self.crawling = False
             self.crawl_lock.release()
 
-    def _crawl(self):
-        root_url, root = self._root()
-        books_url = self._section(root, root_url, "/books")
+    def _crawl(self, client: Client):
+        root_url, root = client.root()
+        books_url = client.section(root, root_url, "/books")
         if not books_url:
             raise CWAError("No \"Alphabetical Books\" section: is this a Calibre-Web server?")
-        index = self._feed(books_url)
-        url = self._section(index, books_url, "/letter/00")
+        index = client.feed(books_url)
+        url = client.section(index, books_url, "/letter/00")
         if not url:
             raise CWAError("No \"All\" entry in the catalog's alphabetical index.")
         by_uuid: dict[str, str] = {}
         info: dict[str, dict] = {}
         count = 0
-        for page_url, feed in self._pages(url):
+        for page_url, feed in self._pages(client, url):
             for entry in feed.findall(ATOM + "entry"):
                 book = self._book_entry(entry)
                 if book is None:
@@ -258,26 +315,31 @@ class CWA:
                 if key and data:
                     info[key] = data
                 if cover and uuid:
-                    by_uuid[uuid] = urllib.parse.urljoin(page_url, cover)
+                    try:
+                        href = join(page_url, cover)
+                        if origin(href) == origin(client.url):
+                            by_uuid[uuid] = href
+                    except CWAError:
+                        pass  # not an address: no cover
         try:
-            self._crawl_series(root_url, root, info)
+            self._crawl_series(client, root_url, root, info)
         except CWAError as e:  # series hidden for this user, say: the rest still counts
             log.info("CWA series: %s", e)
         return by_uuid, info, count
 
-    def _pages(self, url: str):
+    def _pages(self, client: Client, url: str):
         """(url, feed) for each page of a paged feed, following "next" links."""
         seen = set()
         for _ in range(MAX_PAGES):
             if url in seen:
                 return
             seen.add(url)
-            feed = self._feed(url)
+            feed = client.feed(url)
             yield url, feed
-            nxt = next((h for r, h, _ in self._links(feed) if r == "next"), None)
+            nxt = next((h for r, h, _ in Client.links(feed) if r == "next"), None)
             if not nxt:
                 return
-            url = urllib.parse.urljoin(url, nxt)
+            url = join(url, nxt)
 
     def _book_entry(self, entry: ET.Element):
         """(key, uuid, calibre id, cover href) for a book entry, or None for a
@@ -285,7 +347,7 @@ class CWA:
         cover = thumb = None
         calibre_id = None
         is_book = False
-        for rel, href, _ in self._links(entry):
+        for rel, href, _ in Client.links(entry):
             if rel == THUMBNAIL:
                 thumb = href
             elif rel == IMAGE:
@@ -322,25 +384,25 @@ class CWA:
             data["tags"] = tags
         return data
 
-    def _crawl_series(self, root_url: str, root: ET.Element, info: dict) -> None:
+    def _crawl_series(self, client: Client, root_url: str, root: ET.Element, info: dict) -> None:
         """Adds each book's series (and place in it) from the series feeds."""
-        series_url = self._section(root, root_url, "/series")
+        series_url = client.section(root, root_url, "/series")
         if not series_url:
             return
-        index = self._feed(series_url)
-        url = self._section(index, series_url, "/series/letter/00")
+        index = client.feed(series_url)
+        url = client.section(index, series_url, "/series/letter/00")
         if not url:
             return
         series: list[tuple[str, str]] = []  # (name, feed url)
-        for page_url, feed in self._pages(url):
+        for page_url, feed in self._pages(client, url):
             for entry in feed.findall(ATOM + "entry"):
                 name = " ".join((entry.findtext(ATOM + "title") or "").split())
-                href = next((h for r, h, _ in self._links(entry) if r == "subsection"), None)
+                href = next((h for r, h, _ in Client.links(entry) if r == "subsection"), None)
                 if name and href:
-                    series.append((name, urllib.parse.urljoin(page_url, href)))
+                    series.append((name, join(page_url, href)))
         for name, href in series[:MAX_SERIES]:
             pos = 0
-            for _, feed in self._pages(href):
+            for _, feed in self._pages(client, href):
                 for entry in feed.findall(ATOM + "entry"):
                     book = self._book_entry(entry)
                     if book is None:
@@ -461,7 +523,7 @@ class CWA:
             if have and meta.get("modified"):
                 headers["If-Modified-Since"] = meta["modified"]
             try:
-                status, resp_headers, body = self._get(href, headers, limit=MAX_COVER)
+                status, resp_headers, body = self._client().get(href, headers, limit=MAX_COVER)
             except CWAError as e:
                 log.info("cover %s: %s", href, e)
                 return (body_path.read_bytes(), meta["type"]) if have else None

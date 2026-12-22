@@ -5,8 +5,8 @@
 <div class="page-head">
   <h1>{{ day.strftime('%A %-d %B %Y') }}</h1>
   <nav class="pager" aria-label="Days">
-    <a href="/day/{{ prev.isoformat() }}">← {{ prev.strftime('%-d %b') }}</a>
-    <a href="/day/{{ next.isoformat() }}">{{ next.strftime('%-d %b') }} →</a>
+    {% if prev %}<a href="/day/{{ prev.isoformat() }}">← {{ prev.strftime('%-d %b') }}</a>{% endif %}
+    {% if next %}<a href="/day/{{ next.isoformat() }}">{{ next.strftime('%-d %b') }} →</a>{% endif %}
   </nav>
 </div>
 <section class="tiles small">

@@ -8,6 +8,8 @@ make_fixture.lua that have UUIDs, plus books this library doesn't have.
 Books have tags (<category>); one has Calibre-Web's entry text (TAGS:,
 SERIES: lines before the description). /opds/series, /opds/series/letter/00
 and /opds/series/<id> list the series, as Calibre-Web Automated does.
+
+test_app.py runs it in a thread, with EXTRA for what a server shouldn't do.
 """
 
 import base64
@@ -25,6 +27,8 @@ BOOKS = [  # (calibre id, uuid, title, rgb)
 ]
 PAGE = 2
 TAGS = {11: ["Classics", "Romance"], 12: ["Classics", "Sea"], 13: ["Classics", "Gothic"]}
+# path -> (status, body, content type, headers): answered first, login or not.
+EXTRA: dict = {}
 SERIES = {1: ("Gothic Classics", [14, 13])}  # id -> (name, calibre ids in series order)
 
 
@@ -64,22 +68,22 @@ def book(cid, uuid, title):
 
 
 class Handler(BaseHTTPRequestHandler):
-    hits = []
+    hits = []  # (path, Authorization header)
 
     def log_message(self, *args):
         pass
 
     def send(self, code, body=b"", ctype="application/atom+xml", headers=None):
         self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        for k, v in (headers or {}).items():
+        for k, v in {"Content-Type": ctype, "Content-Length": str(len(body)), **(headers or {})}.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
-        Handler.hits.append(self.path)
+        Handler.hits.append((self.path, self.headers.get("Authorization")))
+        if self.path in EXTRA:
+            return self.send(*EXTRA[self.path])
         expected = "Basic " + base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
         if self.headers.get("Authorization") != expected:
             return self.send(401, b"login", "text/plain", {"WWW-Authenticate": 'Basic realm="cwa"'})

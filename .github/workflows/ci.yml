@@ -27,6 +27,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13" # as in the Dockerfile
+      - name: Test requests
+        run: |
+          pip install -r concordance-web/requirements.txt -r concordance-web/tests/requirements.txt
+          python concordance-web/tests/test_app.py
       - uses: docker/setup-buildx-action@v3
       - name: Build for testing
         uses: docker/build-push-action@v6

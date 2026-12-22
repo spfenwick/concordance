@@ -14,7 +14,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -34,11 +37,13 @@ from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
 from . import charts, formatting
-from .cwa import CWA, CWAError, plain_text
+from .cwa import CWA, Client, CWAError, origin, plain_text
 from .library import STATUS_LABELS, Library
 from .settings import Settings
 from .sync import Syncer
 from .version import CONCORDANCE_VERSION, VERSION
+
+log = logging.getLogger("uvicorn.error")  # shown in the container's log
 
 HERE = Path(__file__).resolve().parent
 READING_DIR = Path(os.environ.get("CONCORDANCE_READING_DIR", "/data/reading"))
@@ -83,8 +88,27 @@ def snapshot():
     return snap
 
 
+# Forms carry a token only this app's pages have, tied to a cookie, so that
+# another site can't post them with a saved login. Not only by the browser's
+# own headers: it leaves out Sec-Fetch-Site for plain HTTP addresses, and a
+# proxy may change Host, so Origin can't be compared with it.
+FORM_COOKIE = "concordance_form"
+
+
+def form_token(cookie: str) -> str:
+    return hmac.new(settings.form_key().encode(), cookie.encode(), hashlib.sha256).hexdigest()
+
+
 def render(request: Request, name: str, **ctx) -> Response:
-    return templates.TemplateResponse(request, name, ctx)
+    cookie = request.cookies.get(FORM_COOKIE) or secrets.token_urlsafe(24)
+    response = templates.TemplateResponse(request, name, {"form_token": form_token(cookie), **ctx})
+    if FORM_COOKIE not in request.cookies:
+        response.set_cookie(FORM_COOKIE, cookie, httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    return response
+
+
+# Reading times count from 1970 (which starts on 31 December west of Greenwich).
+FIRST_DAY = date(1969, 12, 31)
 
 
 def ts(d: date) -> int:
@@ -134,7 +158,7 @@ def month_calendar(by_md5, month: date, today: date) -> dict:
     prev = (month - timedelta(days=1)).replace(day=1)
     nxt = last + timedelta(days=1)
     return {"month": month, "weeks": [cells[i:i + 7] for i in range(0, len(cells), 7)],
-            "prev": prev, "next": nxt if nxt <= today else None}
+            "prev": prev if prev >= FIRST_DAY.replace(day=1) else None, "next": nxt if nxt <= today else None}
 
 
 # Pages ---------------------------------------------------------------------------------
@@ -146,7 +170,7 @@ async def home(request: Request):
         month = date.fromisoformat(request.query_params.get("month", "") + "-01")
     except ValueError:
         month = today.replace(day=1)
-    if month > today:
+    if month > today or month < FIRST_DAY.replace(day=1):
         month = today.replace(day=1)
 
     # Pages per day over the last two weeks.
@@ -347,8 +371,11 @@ async def book_markdown(request: Request):
         if meta:
             lines += [f"<sub>{meta}</sub>", ""]
     name = "".join(c if c.isalnum() or c in " -_" else "_" for c in book.title).strip() or "highlights"
+    # Headers are Latin-1: the full name encoded, and a plain one for old browsers.
+    plain = "".join(c if c.isascii() else "_" for c in name) if any(c.isascii() and c.isalnum() for c in name) else "highlights"
     return PlainTextResponse("\n".join(lines), media_type="text/markdown; charset=utf-8",
-                             headers={"Content-Disposition": f'attachment; filename="{name}.md"'})
+                             headers={"Content-Disposition": f'attachment; filename="{plain}.md"; '
+                                                            f"filename*=UTF-8''{quote(name, safe='')}.md"})
 
 
 PAGE_SIZE = 50
@@ -394,6 +421,9 @@ async def day_page(request: Request):
     except ValueError:
         raise HTTPException(404, "Not a date")
     books, by_md5, _, annotations, daily, _ = snapshot()
+    last = max(date.today(), *daily)  # later than today: a device's clock is ahead
+    if not FIRST_DAY <= d <= last:
+        raise HTTPException(404, "No reading then")
     stats = library.period_stats(ts(d), ts(d + timedelta(days=1)))
     read = {}
     for md5, (secs, pages) in stats["by_md5"].items():
@@ -406,13 +436,14 @@ async def day_page(request: Request):
     hours = [(f"{h:02d}", s, f"{h:02d}:00–{h:02d}:59") for h, s in enumerate(stats["hours"])]
     return render(request, "day.html", day=d, rows=rows, total=daily.get(d, 0), highlights=made,
                   hours=charts.bars(hours, height=120, label_every=3, aria="Reading time per hour"),
-                  prev=d - timedelta(days=1), next=d + timedelta(days=1))
+                  prev=d - timedelta(days=1) if d > FIRST_DAY else None,
+                  next=d + timedelta(days=1) if d < last else None)
 
 
 async def stats_page(request: Request):
     books, by_md5, _, _, daily, counts = snapshot()
     today = date.today()
-    years = sorted({d.year for d in daily} | {today.year}, reverse=True)
+    years = sorted({d.year for d in daily if d <= today} | {today.year}, reverse=True)
     sel = request.query_params.get("year", str(today.year))
     if sel == "all":
         start, end = date(min(years), 1, 1), today
@@ -427,6 +458,8 @@ async def stats_page(request: Request):
             year = int(sel)
         except ValueError:
             year = today.year
+        if year not in years:
+            raise HTTPException(404, "No reading that year")
         start, end = date(year, 1, 1), min(date(year, 12, 31), today) if year == today.year else date(year, 12, 31)
         months = []
         for m in range(1, 13):
@@ -588,10 +621,10 @@ async def sync_now(request: Request):
     of finished imports that includes the one asked for (one more, or two
     while one runs: that one may have looked before the new data came).
     Without the script, back to the page it was pressed on."""
+    form = await read_form(request)
     state = sync_state()
     state["until"] = state["runs"] + (2 if state["running"] else 1)
     syncer.trigger()
-    form = await read_form(request)
     if "application/json" in request.headers.get("accept", ""):
         return JSONResponse(state, headers={"Cache-Control": "no-store"})
     back = str(form.get("next") or "")
@@ -629,21 +662,27 @@ async def catalog_loop():
         catalog_wake.clear()
 
 
-async def settings_page(request: Request):
+async def settings_page(request: Request, error: str = "", typed: dict | None = None):
+    """typed: what was in a form that wasn't saved, to show again."""
     books, *_ = snapshot()
-    notice = request.query_params.get("notice", "")
-    return render(request, "settings.html", cwa=cwa, settings=settings, notice=notice,
-                  error=request.query_params.get("error", ""),
+    typed = typed or {k: settings.get(k) for k in ("cwa_url", "cwa_username")}
+    return render(request, "settings.html", cwa=cwa, typed=typed, error=error,
+                  notice=request.query_params.get("notice", ""),
                   has_password=bool(settings.get("cwa_password")),
                   matched=cwa.matched(books.values()) if cwa.read_at else 0, total=len(books))
 
 
 async def read_form(request: Request) -> dict[str, str]:
-    """A URL-encoded form's fields (the only kind these pages send)."""
+    """A URL-encoded form's fields (the only kind these pages send). Refused
+    without the token of a page of this app (see form_token)."""
     body = await request.body()
     if len(body) > 64 * 1024:
         raise HTTPException(413, "Form too large")
-    return {k: v[-1] for k, v in parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True).items()}
+    form = {k: v[-1] for k, v in parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True).items()}
+    cookie = request.cookies.get(FORM_COOKIE)
+    if not cookie or not hmac.compare_digest(form.get("form_token", "").encode(), form_token(cookie).encode()):
+        raise HTTPException(403, "This form is out of date, or came from another site. Go back, reload the page and try again.")
+    return form
 
 
 async def settings_save(request: Request):
@@ -660,25 +699,38 @@ async def settings_save(request: Request):
     url = str(form.get("cwa_url", "")).strip()
     user = str(form.get("cwa_username", "")).strip()
     password = str(form.get("cwa_password", ""))
-    if url and not url.lower().startswith(("http://", "https://")):
-        return RedirectResponse("/settings?error=" + quote("The address must start with http:// or https://."), 303)
-    changed_server = url != settings.get("cwa_url")
-    changes = {"cwa_url": url, "cwa_username": user}
-    if password or not user or form.get("clear_password"):
-        changes["cwa_password"] = password  # empty keeps the saved one, unless asked
-    settings.update(**changes)
     if not url:
+        settings.update(cwa_url="", cwa_username=user, cwa_password="")
         await asyncio.to_thread(cwa.forget)
         return RedirectResponse("/settings?notice=Covers+turned+off.", 303)
+    # An empty password keeps the saved one, unless asked, or for another
+    # server: that one mustn't be sent a login that isn't its own.
+    unsent = False
+    if not password and user and not form.get("clear_password"):
+        password = settings.get("cwa_password")
+        if password and not same_server(url, settings.get("cwa_url")):
+            password, unsent = "", True
+    # Tested before it's saved.
+    try:
+        message = await asyncio.to_thread(Client(url, user, password).test)
+    except CWAError as e:
+        error = f"{e} Nothing was saved."
+        if unsent:
+            error += " This is another server than before, so enter the password for it too."
+        return await settings_page(request, error, {"cwa_url": url, "cwa_username": user})
+    changed_server = url != settings.get("cwa_url")
+    settings.update(cwa_url=url, cwa_username=user, cwa_password=password)
     if changed_server:
         await asyncio.to_thread(cwa.forget)
-    try:
-        message = await asyncio.to_thread(cwa.test)
-    except CWAError as e:
-        return RedirectResponse("/settings?error=" + quote(str(e)), 303)
-    cwa.read_at = None if changed_server or not cwa.read_at else cwa.read_at
     catalog_wake.set()
     return RedirectResponse("/settings?notice=" + quote(message + " Reading the catalog for covers…"), 303)
+
+
+def same_server(a: str, b: str) -> bool:
+    try:
+        return origin(a) == origin(b)
+    except CWAError:
+        return False
 
 
 async def health(request: Request):
@@ -688,16 +740,15 @@ async def health(request: Request):
 # Basic auth ------------------------------------------------------------------------------
 
 class SameOrigin:
-    """Refuses form posts from other sites (the browser would send a saved login along)."""
+    """Refuses form posts a browser says are from other sites. Not all say so:
+    read_form checks each form's token too."""
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["method"] == "POST":
-            # Browsers say where a request comes from; a reverse proxy doesn't change this
-            # (it may change Host, so Origin can't be compared with it).
-            site = dict(scope["headers"]).get(b"sec-fetch-site", b"").decode()
+            site = dict(scope["headers"]).get(b"sec-fetch-site", b"").decode("latin-1")
             if site and site not in ("same-origin", "none"):
                 return await PlainTextResponse("Cross-site request refused", 403)(scope, receive, send)
         return await self.app(scope, receive, send)
@@ -710,21 +761,48 @@ class BasicAuth:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or not (USERNAME and PASSWORD) or scope["path"] == "/health":
             return await self.app(scope, receive, send)
-        header = dict(scope["headers"]).get(b"authorization", b"").decode()
-        if header.startswith("Basic "):
+        header = dict(scope["headers"]).get(b"authorization", b"")
+        if header.startswith(b"Basic "):
             try:
-                user, _, pw = base64.b64decode(header[6:]).decode().partition(":")
-                if secrets.compare_digest(user, USERNAME) and secrets.compare_digest(pw, PASSWORD):
-                    return await self.app(scope, receive, send)
-            except (binascii.Error, UnicodeDecodeError):
-                pass
-        response = PlainTextResponse("Sign in required", 401, headers={"WWW-Authenticate": 'Basic realm="Concordance"'})
+                user, _, pw = base64.b64decode(header[6:]).partition(b":")
+            except binascii.Error:
+                user = pw = b""
+            # As bytes: compare_digest refuses text outside ASCII.
+            if secrets.compare_digest(user, os.fsencode(USERNAME)) and secrets.compare_digest(pw, os.fsencode(PASSWORD)):
+                return await self.app(scope, receive, send)
+        response = PlainTextResponse("Sign in required", 401,
+                                     headers={"WWW-Authenticate": 'Basic realm="Concordance", charset="UTF-8"'})
         await response(scope, receive, send)
+
+
+def auth_warning(username: str, password: str) -> str:
+    if bool(username) == bool(password):
+        return ""
+    return (f"{'WEB_USERNAME' if username else 'WEB_PASSWORD'} is set, but not "
+            f"{'WEB_PASSWORD' if username else 'WEB_USERNAME'}: anyone can open these pages. Set both to require a login.")
+
+
+class SecurityHeaders:
+    """On every response: no guessing of types, no showing it in another site's frame."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        async def send_with(message):
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", []), (b"x-content-type-options", b"nosniff"),
+                                                  (b"x-frame-options", b"DENY")]}
+            await send(message)
+        await self.app(scope, receive, send_with if scope["type"] == "http" else send)
 
 
 @asynccontextmanager
 async def lifespan(app):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    warning = auth_warning(USERNAME, PASSWORD)
+    if warning:
+        log.warning(warning)
     syncer.start()
     catalog = asyncio.create_task(catalog_loop())
     yield
@@ -755,6 +833,6 @@ app = Starlette(
         Route("/health", health),
         Mount("/static", StaticFiles(directory=str(HERE / "static")), name="static"),
     ],
-    middleware=[Middleware(BasicAuth), Middleware(SameOrigin)],
+    middleware=[Middleware(SecurityHeaders), Middleware(BasicAuth), Middleware(SameOrigin)],
     lifespan=lifespan,
 )

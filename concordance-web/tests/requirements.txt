@@ -1,0 +1,2 @@
+# For test_app.py, besides the app's own requirements.txt.
+httpx==0.29.0

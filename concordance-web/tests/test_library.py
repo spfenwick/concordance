@@ -16,11 +16,13 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(repo / "concordance-web"))
+sys.path[:0] = [str(repo / "concordance-web"), str(repo / "concordance-web/tests")]
 
+import sample_data  # noqa: E402
 from app import library  # noqa: E402
 from app.formatting import format_index  # noqa: E402
 
@@ -100,6 +102,31 @@ check(b.progress == 0.55 and b.progress_synced, "synced progress: the newest fro
 e1.synced_progress = R(30, "dev1", True, "", None)
 check(b.progress is None and not b.progress_synced, "cleared (marked unread): no progress")
 check(book_with(e1, e2, status="complete").progress == 1.0, "finished: 100%")
+
+# Files joined by title ----------------------------------------------------------------------
+
+A, B, C = "a" * 32, "b" * 32, "c" * 32
+with tempfile.TemporaryDirectory() as tmp:
+    lib = library.Library(Path(tmp))
+
+    def load(**data) -> library.Library:
+        sample_data.write(Path(tmp), **data)
+        lib.reload()
+        return lib
+
+    pair = [(A, "Dune", "Frank Herbert"), (B, "Dune", "Frank Herbert")]
+    load(books=pair, props=[(A, "status", 5, "reading"), (B, "status", 9, "complete"), (A, "rating", 5, 4)])
+    b = lib.by_md5.get(A)
+    check(b is not None and b is lib.by_md5.get(B), "two files without records, with the same title: one book, listed")
+    check(b and b.status == "complete" and b.rating == 4, "with the newest book data of both")
+    # With a recorded file, the other's book data and progress stay its own.
+    load(books=pair, recorded=[A], props=[(A, "status", 5, "reading"), (B, "status", 9, "complete"),
+                                          (A, "progress", 5, 0.25), (B, "progress", 9, 0.75)])
+    b = lib.by_md5.get(A)
+    check(b is lib.by_md5.get(B) and b.status == "reading", "joined to a recorded file: only that one's book data")
+    check(b.progress == 0.25, f"and only its progress (got {b.progress})")
+    load(books=pair, props=[(A, "rating", 5, 4), (A, "progress", 5, 0.25), (B, "progress", 9, 0.75)])
+    check(lib.by_md5[A].progress == 0.75, "neither recorded: the newest progress of both")
 
 # format_index ---------------------------------------------------------------------------
 

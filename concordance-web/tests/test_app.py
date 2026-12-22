@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Requests to the web app: signing in, forms, the settings page and what it
+sends to a Calibre-Web server, and pages with unusual dates and titles.
+
+    pip install -r requirements.txt -r tests/requirements.txt
+    python3 concordance-web/tests/test_app.py
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import re
+import stat
+import sys
+import tempfile
+import threading
+import warnings
+from datetime import date, datetime, timedelta
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent), str(HERE)]
+tmp = tempfile.TemporaryDirectory()
+DATA = Path(tmp.name) / "data"
+os.environ.update(CONCORDANCE_DATA_DIR=str(DATA), CONCORDANCE_READING_DIR=tmp.name, WEB_USERNAME="", WEB_PASSWORD="")
+warnings.filterwarnings("ignore", message="Using `httpx`")
+logging.disable(logging.CRITICAL)
+
+import fake_cwa  # noqa: E402
+import sample_data  # noqa: E402
+
+A, B = "a" * 32, "b" * 32
+TODAY = date.today()
+NOON = int(datetime(TODAY.year, TODAY.month, TODAY.day).timestamp()) + 60
+sample_data.write(DATA, books=[(A, "戦争と平和", "Лев Толстой"), (B, 'Say "Émile"', "Rousseau")],
+                  readings=[(A, 1, NOON, 60), (B, 1, NOON - 400 * 86400, 60)])
+
+from starlette.testclient import TestClient  # noqa: E402
+
+from app import main  # noqa: E402
+from app.cwa import CWAError, Client  # noqa: E402
+
+main.library.reload()
+failures = checks = 0
+
+
+def check(cond, msg: str) -> None:
+    global failures, checks
+    checks += 1
+    if not cond:
+        failures += 1
+        print("FAIL:", msg)
+
+
+def browser() -> TestClient:
+    return TestClient(main.app, raise_server_exceptions=False, follow_redirects=False)
+
+
+def token(c: TestClient, page: str = "/settings") -> str:
+    m = re.search(r'name="form_token" value="([^"]+)"', c.get(page).text)
+    return m.group(1) if m else ""
+
+
+def server() -> tuple[ThreadingHTTPServer, str]:
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fake_cwa.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_port}"
+
+
+def login(user: str, password: str, encoding: str = "utf-8") -> str:
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode(encoding)).decode()
+
+
+# Forms: only from this app's own pages ----------------------------------------------------
+
+c = browser()
+good = token(c)
+check(good, "the settings form has a token")
+check(token(c, "/") == good, "every page of a browser has the same token")
+check(token(browser()) != good, "another browser has another")
+main.settings.update(cwa_username="kept")
+for what, headers, data in [
+    ("no token", {}, {}),
+    ("a wrong token", {}, {"form_token": "x" * len(good)}),
+    ("a token outside ASCII", {}, {"form_token": "é"}),
+    ("another site's Origin, no token", {"Origin": "https://evil.example"}, {}),
+    ("another browser's token", {}, {"form_token": token(browser())}),
+    ("the token, but another site", {"Sec-Fetch-Site": "cross-site"}, {"form_token": good}),
+]:
+    for path in ("/settings", "/sync"):
+        r = c.post(path, data={"action": "remove", **data}, headers=headers)
+        check(r.status_code == 403, f"{path}: {what}: refused (got {r.status_code})")
+check(browser().post("/settings", data={"action": "remove", "form_token": good}).status_code == 403,
+      "the token without its cookie: refused")
+check(main.settings.get("cwa_username") == "kept", "nothing changed by the refused ones")
+check(not main.syncer._wake.is_set(), "and no import asked for")
+r = c.post("/sync", data={"form_token": good, "next": "/books"}, headers={"Origin": "https://proxy.example"})
+check(r.status_code == 303 and r.headers["location"] == "/books", "with the token: accepted, whatever a proxy does to Host")
+check(main.FORM_COOKIE in c.cookies and "httponly" in browser().get("/").headers["set-cookie"].lower(), "the cookie isn't for scripts")
+check("secure" in TestClient(main.app, base_url="https://testserver").get("/").headers["set-cookie"].lower(), "Secure over HTTPS")
+check(main.Settings(DATA / "settings.json").form_key() == main.settings.form_key(), "tokens outlive a restart")
+main.settings.update(cwa_username="")
+
+# Settings: the login only goes to the server it was given for --------------------------------
+
+(srv, base), (other, other_base) = server(), server()
+hits = fake_cwa.Handler.hits
+opds = base + "/opds"
+
+
+def save(**form):
+    hits.clear()
+    return c.post("/settings", data={"form_token": good, "action": "save", **form})
+
+
+r = save(cwa_url=opds, cwa_username="reader", cwa_password="wrong")
+check("refused the username or password" in r.text and "Nothing was saved" in r.text, "a wrong password is reported")
+check(main.settings.get("cwa_url") == "" and main.settings.get("cwa_password") == "", "and not saved")
+check(f'value="{opds}"' in r.text and 'value="reader"' in r.text and "wrong" not in r.text, "the form keeps what was typed, not the password")
+r = save(cwa_url=opds, cwa_username="reader", cwa_password="secret")
+check("notice=Connected" in r.headers.get("location", ""), "the right one is saved")
+check(main.settings.get("cwa_password") == "secret", "with its password")
+r = save(cwa_url=base + "/opds/", cwa_username="reader", cwa_password="")
+check("notice=Connected" in r.headers.get("location", ""), "the same server, password left empty: the saved one is used")
+main.settings.update(cwa_url=opds)
+r = save(cwa_url=other_base + "/opds", cwa_username="reader", cwa_password="")
+check(hits and not any(a == login("reader", "secret") for _, a in hits), "another server isn't sent the saved password")
+check("enter the password" in r.text, "and the page says to enter it")
+check(main.settings.get("cwa_url") == opds and main.settings.get("cwa_password") == "secret", "the saved settings stay")
+for bad in ("http://h:notaport/x", "http://[bad/", "http://" + "a" * 70 + ".com/", "http://127.0.0.1:1/", "ftp://x/"):
+    r = save(cwa_url=bad, cwa_username="reader", cwa_password="x")
+    check(r.status_code == 200 and "didn't work" in r.text, f"{bad}: reported (got {r.status_code})")
+check(main.settings.get("cwa_url") == opds, "bad addresses aren't saved")
+mode = stat.S_IMODE((DATA / "settings.json").stat().st_mode)
+check(mode == 0o600, f"settings.json is private ({mode:o})")
+left = DATA / "settings.tmp"
+left.write_text("")
+left.chmod(0o644)
+main.settings.update(cwa_url=opds)
+check(stat.S_IMODE((DATA / "settings.json").stat().st_mode) == 0o600, "though a temporary file was left behind")
+
+# The client: only HTTP(S), only the configured server ---------------------------------------
+
+client = Client(opds, "reader", "secret")
+
+
+def refused(url: str, cl: Client = client) -> str:
+    hits.clear()
+    try:
+        cl.get(url)
+    except CWAError as e:
+        return str(e)
+    except Exception as e:  # noqa: BLE001
+        return check(False, f"{url}: {type(e).__name__} instead of CWAError") or ""
+    return ""
+
+
+secret = Path(tmp.name) / "local.txt"
+secret.write_text("local")
+check(refused(f"file://{secret}"), "file:// refused")
+check(refused("data:text/plain,x") and refused("ftp://127.0.0.1/x"), "data: and ftp: refused")
+check(refused(other_base + "/opds") and not hits, "a link to another server isn't followed")
+check("another server" in refused("http://books.example.com/x", Client("https://books.example.com/opds", "u", "p")),
+      "nor one from HTTPS to HTTP")
+fake_cwa.EXTRA["/away"] = (302, b"", "text/plain", {"Location": other_base + "/opds"})
+refused(base + "/away")
+check([p for p, _ in hits] == ["/away", "/opds"] and hits[0][1] and hits[1][1] is None,
+      f"a redirect to another server doesn't take the login along: {hits}")
+fake_cwa.EXTRA["/near"] = (302, b"", "text/plain", {"Location": "/opds"})
+hits.clear()
+check(client.get(base + "/near")[0] == 200 and hits[1][1] == login("reader", "secret"), "a redirect on the same server does")
+fake_cwa.EXTRA["/file"] = (302, b"", "text/plain", {"Location": f"file://{secret}"})
+check(refused(base + "/file"), "a redirect to a file refused")
+fake_cwa.EXTRA["/short"] = (200, b"x", "text/plain", {"Content-Length": "100"})
+check(refused(base + "/short"), "a reply cut short is reported")
+
+# A catalog with covers and links elsewhere.
+main.cwa.refresh_catalog()
+check(main.cwa.last_error == "" and len(main.cwa.by_uuid) == 4, f"the catalog is read: {main.cwa.last_error}")
+page = fake_cwa.feed("All", [fake_cwa.book(11, fake_cwa.BOOKS[0][1], "P").replace("/opds/cover/11", f"file://{secret}"),
+                             fake_cwa.book(12, fake_cwa.BOOKS[1][1], "M")])
+fake_cwa.EXTRA["/opds/books/letter/00"] = (200, page)
+main.cwa.refresh_catalog()
+check(list(main.cwa.by_uuid) == [fake_cwa.BOOKS[1][1]], "a cover that isn't on the server is left out")
+fake_cwa.EXTRA["/opds/books/letter/00"] = (200, fake_cwa.feed("All", [], other_base + "/more"))
+main.cwa.refresh_catalog()
+check("another server" in main.cwa.last_error, f"a next page elsewhere is a problem to report: {main.cwa.last_error}")
+fake_cwa.EXTRA["/opds/books/letter/00"] = (200, fake_cwa.feed("All", [], "http://[bad"))
+main.cwa.refresh_catalog()
+check(main.cwa.last_error and "failed:" not in main.cwa.last_error, f"so is a broken link: {main.cwa.last_error}")
+fake_cwa.EXTRA.clear()
+
+# Dates --------------------------------------------------------------------------------------
+
+last_year = TODAY - timedelta(days=400)
+for path, want in [
+    ("/stats", 200), ("/stats?year=all", 200), (f"/stats?year={TODAY.year}", 200), (f"/stats?year={last_year.year}", 200),
+    ("/stats?year=0", 404), ("/stats?year=1", 404), ("/stats?year=9999", 404), ("/stats?year=10000", 404),
+    ("/stats?year=-5", 404), (f"/stats?year={TODAY.year + 4}", 404), ("/stats?year=x", 200), ("/stats?year=" + "9" * 5000, 200),
+    (f"/day/{TODAY}", 200), (f"/day/{last_year}", 200), ("/day/1970-01-01", 200), ("/day/1969-12-31", 200),
+    ("/day/0001-01-01", 404), ("/day/9999-12-31", 404), (f"/day/{TODAY + timedelta(days=2)}", 404), ("/day/x", 404),
+    ("/?month=0001-01", 200), ("/?month=1969-12", 200), ("/?month=9999-12", 200), ("/?month=x", 200),
+]:
+    r = c.get(path)
+    check(r.status_code == want, f"{path[:40]}: {want} (got {r.status_code})")
+    check(not re.search(r'viewBox="[^"]*-\d', r.text), f"{path[:40]}: no chart with a negative size")
+check(f"/day/{TODAY + timedelta(days=1)}" not in c.get(f"/day/{TODAY}").text, "today's page has no next day")
+check("month=1969-11" not in c.get("/?month=1969-12").text, "the first month has no month before it")
+
+# Titles in a download's name ------------------------------------------------------------------
+
+r = c.get(f"/book/{A}/highlights.md")
+check(r.status_code == 200, f"highlights of a book with a title outside Latin-1 (got {r.status_code})")
+cd = r.headers.get("content-disposition", "")
+check("filename*=UTF-8''%E6%88%A6%E4%BA%89%E3%81%A8%E5%B9%B3%E5%92%8C.md" in cd and 'filename="highlights.md"' in cd, f"named after it: {cd}")
+cd = c.get(f"/book/{B}/highlights.md").headers.get("content-disposition", "")
+check('filename="Say __mile_.md"' in cd, f"a plain name for old browsers: {cd}")
+check(cd.isascii() and "filename*=UTF-8''Say%20_%C3%89mile_.md" in cd, f"and the full one: {cd}")
+
+# Signing in, and headers ----------------------------------------------------------------------
+
+for path in ("/", "/static/app.js", "/nowhere"):
+    h = c.get(path).headers
+    check(h.get("x-content-type-options") == "nosniff" and h.get("x-frame-options") == "DENY", f"{path}: headers")
+main.USERNAME, main.PASSWORD = "ü", "pässword"
+for what, value, want in [
+    ("right", login("ü", "pässword").encode(), 200),
+    ("wrong password", login("ü", "password").encode(), 401),
+    ("not UTF-8 inside", login("ü", "pässword", "latin-1").encode(), 401),
+    ("not UTF-8", b"Basic \xff\xfe", 401),
+    ("not base64", b"Basic !", 401),
+    ("another scheme", b"Bearer x", 401),
+]:
+    r = c.get("/", headers=[(b"authorization", value)])
+    check(r.status_code == want, f"login, {what}: {want} (got {r.status_code})")
+r = c.get("/")
+check(r.status_code == 401 and r.headers.get("x-frame-options") == "DENY", "no login: refused, with the headers")
+check(c.get("/health").status_code == 200, "/health is open")
+main.USERNAME = main.PASSWORD = ""
+check(main.auth_warning("u", "") and main.auth_warning("", "p") and not main.auth_warning("u", "p")
+      and not main.auth_warning("", ""), "a warning when only one of the two is set")
+
+srv.shutdown()
+other.shutdown()
+print(f"concordance-web app tests: {checks} checks, {failures} failures")
+sys.exit(1 if failures else 0)

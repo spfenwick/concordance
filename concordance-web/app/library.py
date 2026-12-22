@@ -8,7 +8,8 @@ and are queried per page.
 A "book" here is a work: every file the plugin's book identity joined (the
 same UUID) is one book, with each file an edition. A file no device has an
 identity record for joins the book with exactly its title and authors, as
-the plugin does for statistics (title_key); its book data stays its own. Book data that applies to
+the plugin does for statistics (title_key); its book data stays its own,
+unless none of the book's files has a record. Book data that applies to
 every version (status, rating, review, custom metadata, collections, when it
 was last opened) is merged across editions the way the plugin does: the
 record with the highest (updated, device, hash) wins. Highlights and readings
@@ -384,7 +385,10 @@ class Book:
     @property
     def _synced_progress(self) -> Record | None:
         best = None
+        alone = all(e.by_title for e in self.editions)
         for e in self.editions:
+            if e.by_title and not alone:
+                continue  # its book data stays its own (see Library._load)
             if e.synced_progress is not None and e.synced_progress.beats(best):
                 best = e.synced_progress
         return best
@@ -624,9 +628,12 @@ class Library:
             files = [e for e in eds if not e.cloud]
             file_md5s = [m for m in md5s if not editions[m].cloud]
             merged: dict[str, Record] = {}
+            # Joined to a recorded file by title: for statistics only. With no
+            # recorded file, the files' book data is all there is of the book.
+            alone = all(m in by_title for m in md5s)
             for m in md5s:
-                if m in by_title:
-                    continue  # joined for statistics only
+                if m in by_title and not alone:
+                    continue
                 for prop, rec in props.get(m, {}).items():
                     if not is_group_prop(prop):
                         continue

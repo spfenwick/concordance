@@ -276,7 +276,7 @@ H15 in parts:
 | **M4** | Valid | Reproduced | 1 | A bad port, a bad IPv6 address and an over-long host name each escape as other exceptions. |
 | **M5** | Valid | Read | 3 | Slow pages rather than wrong ones, for one user. |
 | **M6** | Valid | Read | 2 | The groups stay out of date until another identity segment arrives. |
-| **M7** | 1: practically no; 2: valid | 1: tried; 2: read | 2 | Tables with gaps encoded correctly (`"~lua"` form). Negative times are real, and would keep a device's own uploads from ever clearing. |
+| **M7** | Valid | 1: reproduced; 2: read | 1: 3; 2: 2 | (1) Most tables with gaps encode correctly (`"~lua"` form), but one whose length happens to equal its count, such as `{1, 2, 4, 100}`, raises `can't sync a nil`. (2) Negative times are real, and would keep a device's own uploads from ever clearing. |
 | **M8** | Mostly valid | Read | 2 | The flags that stay set are the part that matters: that work then stops until a restart. The lost `pageno` is probably harmless, as KOReader works it out again. |
 | **M9** | Partly valid | Read | 3 | The hook's crash needs a reply that isn't a table. The `usedFacts` point looks intended. Dropping links with over-long titles is real, and rare. |
 | **M10** | Partly valid | Read | 3 | Single quotes, entities and comments: valid. `href` percent-encoding **is** handled, and `entry.size` is never nil in KOReader's reader. |
@@ -307,6 +307,8 @@ H15 in parts:
 Each phase can be released on its own. In every phase, write the failing test first (the reproductions above are the starting point), then the fix. Run `scripts/test.sh` and `scripts/test-concordance.sh` before each merge. Sizes: S is a few lines, M is one module, L touches the data rules or several modules.
 
 ### Phase 1: web security and errors
+
+**Status:** done, with part 2 of H16 from phase 5.
 
 Small, separate from the plugin, and the only findings someone else could use.
 

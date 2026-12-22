@@ -80,7 +80,8 @@ The container runs as UID 1000, which needs read access to `READING_DIR`
 and write access to `/cache`. A named volume (as in `compose.yaml`) is set up
 that way; a host folder needs `chown -R 1000:1000` first.
 Without a password, put it behind a reverse proxy that handles sign-in, or
-keep it on your own network. `/health` is open, for monitoring.
+keep it on your own network. `/health` is open, for monitoring. With only
+one of the two set there's no password, and the log says so at start.
 
 The image fetches a few KOReader files (lua-ljsqlite3, FFI headers, sha2,
 the statistics plugin's schema) at the commits the plugin is tested
@@ -151,8 +152,15 @@ KOReader (custom metadata) come first.
   later, "Highlights and books" on). PDFs carry no UUID, so they match only
   through Athenæum's links.
 - The login is kept in `/cache/settings.json`, readable only by the app's
-  user. Anyone who can use the web interface can change the server it
-  fetches from, so protect the interface (password or proxy).
+  user, and sent only to the server it was entered for (the same scheme,
+  host and port): enter the password again when the address changes. If the
+  server redirects to another address, from `http://` to `https://` say, use
+  that one here.
+- Settings are tested before they're saved. Links in the catalog to other
+  servers aren't followed.
+- Anyone who can use the web interface can change these settings, so protect
+  it (password or proxy). Other sites can't: the forms only work from the
+  app's own pages.
 
 ## Publishing the image
 
@@ -161,6 +169,11 @@ The image is released with the plugin (`.github/workflows/release.yml`; see
 it (`tests/smoke.sh`: sample data, every page) and pushes it for amd64 and
 arm64, tagged with the release's version. `.github/workflows/ci.yml` builds
 and tests it on every push and pull request without pushing it.
+
+`tests/test_app.py` checks requests without an image (signing in, forms,
+what's sent to a Calibre-Web server, unusual dates and titles):
+`pip install -r requirements.txt -r tests/requirements.txt`, then
+`python3 tests/test_app.py`. CI runs it too.
 
 Test a local build the same way: `docker build -f concordance-web/Dockerfile -t
 concordance-web .` from the repository root, then `concordance-web/tests/smoke.sh`.
