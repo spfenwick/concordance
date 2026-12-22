@@ -57,6 +57,7 @@ local function run(seed)
     local clock = 1800000000
     local seg_n, item_n = 0, 0
     local used_times = {}
+    local made, removed = {}, {} -- by text: { time, device }, and those removed by anyone
     -- What's on the server: { from, name, path, size, stream }.
     local server = {}
 
@@ -80,12 +81,16 @@ local function run(seed)
 
     -- Local changes ---------------------------------------------------------------
     local function add(d)
-        -- Creation times are the keys: two devices making different
-        -- highlights in the same second is a known limit, kept out of this.
+        -- Some share a second with an earlier one, made here or elsewhere
+        -- (what merging highlight files can do).
         local t = now(d)
-        while used_times[t] do t = t + 1 end
-        used_times[t] = true
+        if #used_times > 0 and math.random(3) == 1 then
+            t = used_times[math.random(math.max(1, #used_times - 3), #used_times)]
+        else
+            used_times[#used_times + 1] = t
+        end
         item_n = item_n + 1
+        made["text " .. item_n] = { time = t, device = d }
         table.insert(d.items, {
             datetime = stamp(t), drawer = "lighten", color = "yellow", text = "text " .. item_n,
             page = xp(item_n), pos0 = xp(item_n), pos1 = xp(item_n + 1), chapter = "Chapter",
@@ -99,7 +104,7 @@ local function run(seed)
     end
     local function remove(d)
         if #d.items == 0 then return end
-        table.remove(d.items, math.random(#d.items))
+        removed[table.remove(d.items, math.random(#d.items)).text] = true
     end
     local function rate(d)
         d.values.rating = math.random(4) == 1 and false or math.random(5)
@@ -197,6 +202,32 @@ local function run(seed)
             same = false
             print("seed " .. seed .. ": " .. devices[i].name .. " differs from dev1")
             print("--- dev1\n" .. first .. "\n--- " .. devices[i].name .. "\n" .. state(devices[i]))
+        end
+    end
+    -- No highlight twice.
+    local seen = {}
+    for _, item in ipairs(devices[1].items) do
+        local json = AnnFormat.fieldsJson(item)
+        if seen[json] then
+            same = false
+            print("seed " .. seed .. ": the same highlight twice: " .. json)
+        end
+        seen[json] = true
+    end
+    -- And none lost. (Two devices each making one in the same second is a
+    -- known limit: only one is kept.)
+    local there = {}
+    for _, item in ipairs(devices[1].items) do there[item.text] = true end
+    for text, m in pairs(made) do
+        if not there[text] and not removed[text] then
+            local clash = false
+            for _, other in pairs(made) do
+                if other.time == m.time and other.device ~= m.device then clash = true end
+            end
+            if not clash then
+                same = false
+                print("seed " .. seed .. ": lost: " .. text)
+            end
         end
     end
     -- And nothing is left to send or apply.

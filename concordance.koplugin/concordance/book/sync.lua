@@ -577,7 +577,29 @@ function BookSync:writeClosed(path)
     return n
 end
 
---- Runs fn(path, known) for each book file, a chunk per UI tick, then done().
+--- The open book's file, or nil. Asked for again before each closed book is
+-- read or written: that's done over many UI ticks, and one of them can be
+-- opened in between. KOReader then has its settings in memory and saves
+-- those over what was written.
+function BookSync:_openFile()
+    local ui = self:_readerUI()
+    return ui and ui.document and ui.document.file
+end
+
+--- Starts work that takes many UI ticks: sets self[flag], and clears it
+-- again if fn fails (left set, the work would be refused until a restart).
+-- Returns fn's result, or nil if it failed.
+function BookSync:_start(flag, fn, id, what)
+    self[flag] = true
+    local ok, res = pcall(fn)
+    if ok then return res end
+    self[flag] = false
+    self.log.warn("Concordance:", what, "-", res)
+    Problems.report(id, what, res)
+end
+
+--- Runs fn(path) for each book file that isn't open, a chunk per UI tick,
+-- then done().
 function BookSync:_eachFile(paths, fn, done)
     local i = 0
     local function step()
@@ -588,7 +610,9 @@ function BookSync:_eachFile(paths, fn, done)
                 if done then done() end
                 return
             end
-            local ok, err = pcall(fn, p)
+            local ok, err = pcall(function()
+                if p ~= self:_openFile() then fn(p) end
+            end)
             if not ok then
                 self.log.warn("Concordance: book data of", p, "failed:", err)
                 Problems.report("book:write", "Writing book status and details into a book that isn't open failed", err)
@@ -608,11 +632,14 @@ end
 -- running.
 function BookSync:refresh(done)
     if self.refreshing then return false end
-    self.refreshing = true
     local store = self.deps.store
     local lfs = self:_lfs()
-    local known = store:files()
-    local hist = (self.deps.readhistory or require("readhistory")).hist or {}
+    local known, hist
+    if not self:_start("refreshing", function()
+        known = store:files()
+        hist = (self.deps.readhistory or require("readhistory")).hist or {}
+        return true
+    end, "book:refresh-start", "Reading the status and details of books that aren't open couldn't start") then return false end
     local paths, listed = {}, {}
     for _, h in ipairs(hist) do
         if type(h.file) == "string" and not listed[h.file] then
@@ -636,11 +663,8 @@ function BookSync:refresh(done)
             end
         end
     end
-    local ui = self:_readerUI()
-    local open_file = ui and ui.document and ui.document.file
     local stats = { read = 0, gone = 0 }
     self:_eachFile(paths, function(path)
-        if path == open_file then return end
         if lfs.attributes(path, "mode") ~= "file" then
             if known[path] then
                 store:forgetFile(path)
@@ -665,18 +689,17 @@ function BookSync:writeAll(done)
     -- (the changes stay to do; the next sync writes them).
     if self:_incognito() then return false end
     if self.writing then return false end
-    self.writing = true
-    local ui = self:_readerUI()
-    local open_file = ui and ui.document and ui.document.file
-    local lfs = self:_lfs()
-    local DocSettings = self:_DocSettings()
-    local list = self.deps.store:toWrite()
-    local paths = {}
-    for _, w in ipairs(list) do
-        if w.path ~= open_file then paths[#paths + 1] = w.path end
-    end
+    local lfs, DocSettings
+    local paths = self:_start("writing", function()
+        lfs, DocSettings = self:_lfs(), self:_DocSettings()
+        local list = {}
+        for _, w in ipairs(self.deps.store:toWrite()) do list[#list + 1] = w.path end
+        return list
+    end, "book:write-start", "Writing book status and details into books that aren't open couldn't start")
+    if not paths then return false end
     local total = 0
     self:_eachFile(paths, function(path)
+        if self:_incognito() then return end -- turned on since: left to do
         if lfs.attributes(path, "mode") ~= "file" then
             self.deps.store:forgetFile(path)
         elseif DocSettings:hasSidecarFile(path) then

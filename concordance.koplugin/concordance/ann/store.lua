@@ -31,6 +31,7 @@ server changes and devices without the groups carry on as before.
 --]]
 
 local AnnFormat = require("concordance/ann/format")
+local Keys = require("concordance/ann/keys")
 local Schema = require("concordance/core/schema")
 local SqlStore = require("concordance/core/sqlstore")
 
@@ -205,29 +206,28 @@ local function putOutbox(conn, md5, kind, key, updated)
         :bind(md5, kind, key, updated):step()
 end
 
---- Snapshot of a list: key -> { hash, upd, fields, item }, plus the count.
--- Items that can't be encoded are left out (and reported in `skipped`).
-function AnnStore:snapshot(items, kind)
-    local keys = AnnFormat.keys(items, kind)
-    local snap, n, skipped = {}, 0, 0
-    for i, item in ipairs(items) do
-        -- Only items whose position fits the list's kind: anything else
-        -- would make a segment every other device rejects.
-        local json = AnnFormat.validItem(item, kind) and AnnFormat.fieldsJson(item)
-        if json then
-            snap[keys[i]] = { hash = self.md5(json), fields = json, upd = AnnFormat.itemTime(item), index = i }
-            n = n + 1
-        else
-            skipped = skipped + 1
-        end
-    end
-    return snap, n, skipped
+-- The records that apply to this book, as items (see ann/keys.lua). Also
+-- returns the other keys of those items, the records themselves and the
+-- book's own.
+local function loadView(conn, md5, kind)
+    local merged, own = loadEffective(conn, md5, kind)
+    local view, alias = Keys.view(merged, kind, AnnStore.wins)
+    return view, alias, merged, own
 end
 
--- Does the merged state differ from the snapshot (held keys aside)?
-local function differs(merged, snap, held)
-    for key, m in pairs(merged) do
-        if not held[key] then
+-- Does this item have a deletion waiting for the user (under any of its keys)?
+local function isHeld(held, key, m)
+    if held[key] then return true end
+    for _, k in ipairs(m.keys or {}) do
+        if held[k] then return true end
+    end
+    return false
+end
+
+-- Does the merged state (as items) differ from the snapshot (held keys aside)?
+local function differs(view, snap, held)
+    for key, m in pairs(view) do
+        if not isHeld(held, key, m) then
             local s = snap[key]
             if m.deleted then
                 if s then return true end
@@ -266,35 +266,59 @@ end
 -- (merged state differs from the list), skipped }.
 function AnnStore:observe(opts)
     local md5, kind, now, device = opts.md5, opts.kind, opts.now, opts.device
-    local snap, ncur, skipped = self:snapshot(opts.items, kind)
+    local entries, skipped = Keys.encode(opts.items, kind, self.md5)
     return self:_tx(function(conn)
         ensureBook(conn, md5, kind, opts)
         local book = loadBook(conn, md5, kind)
         -- Recorded under this book's own MD5 (own); compared with what
         -- applies to it (its versions' records too) to tell what changed.
-        local merged, own = loadEffective(conn, md5, kind)
+        local view, alias, merged, own = loadView(conn, md5, kind)
         local prev = loadLocal(conn, md5, kind)
         local held = loadHeld(conn, md5, kind)
+        local snap, copies = Keys.assign(entries, view, alias, prev, book.observed, kind)
         local res = { added = 0, changed = 0, deleted = 0, held = 0, skipped = skipped }
 
+        local recorded = false
         local function record(key, rec)
             if AnnStore.wins(rec, own[key]) then
                 putMerged(conn, md5, kind, key, rec)
                 putOutbox(conn, md5, kind, key, rec.updated)
                 own[key] = rec
                 if AnnStore.wins(rec, merged[key]) then merged[key] = rec end
+                recorded = true
                 return true
             end
         end
+        -- Deletes an item: every record of it, or one of the others would
+        -- bring it back. `keep`: except this one.
+        local function remove(key, upd, keep)
+            local m, done = view[key], false
+            for _, k in ipairs(m and m.keys or { key }) do
+                if k ~= keep and record(k, { updated = upd, device = device, deleted = true, hash = "" }) then
+                    done = true
+                end
+            end
+            return done
+        end
 
+        -- This device's copy as last seen, by the items' keys now.
+        local before = {}
+        for key, p in pairs(prev) do
+            local to = alias[key] or key
+            if not before[to] or key == to or (snap[to] and p.hash == snap[to].hash) then before[to] = p end
+        end
+
+        local here, new = {}, {} -- the items here by content, and how many new keys each time has
         for key, s in pairs(snap) do
-            local p = prev[key]
+            here[s.hash] = true
+            local p = before[key]
+            if not p then new[s.time] = (new[s.time] or 0) + 1 end
+            local m = view[key]
             if not (book.observed and p and p.hash == s.hash) then
                 local upd = s.upd or now
                 -- Changed without its own timestamp moving on (an outside
                 -- edit): it happened since we last looked, so now.
                 if book.observed and p and (s.upd == nil or (p.upd and s.upd <= p.upd)) then upd = now end
-                local m = merged[key]
                 if not (m and m.hash == s.hash) then
                     -- Made from the merged record (this device had it): it's
                     -- later than it, whatever the clocks say. Otherwise a
@@ -305,22 +329,39 @@ function AnnStore:observe(opts)
                     end
                     if record(key, { updated = upd, device = device, deleted = false, hash = s.hash, fields = s.fields }) then
                         if m and not m.deleted then res.changed = res.changed + 1 else res.added = res.added + 1 end
+                        -- Its other records hold the old version, which
+                        -- would now be another item.
+                        if m and m.keys then remove(key, upd, key) end
                     end
                 end
             end
-            if held[key] then
+            if next(held) and isHeld(held, key, m or {}) then
                 -- Back again (undone, or restored by hand): no longer held.
                 local stmt = conn:prepare("DELETE FROM ann_held WHERE md5 = ? AND kind = ? AND key = ?;")
-                stmt:bind(md5, kind, key):step()
+                for _, k in ipairs(m and m.keys or { key }) do
+                    stmt:reset():bind(md5, kind, k):step()
+                    held[k] = nil
+                end
                 stmt:close()
-                held[key] = nil
             end
         end
 
         if book.observed then
             local gone = {}
-            for key in pairs(prev) do
-                if not snap[key] and not held[key] then gone[#gone + 1] = key end
+            for key, p in pairs(before) do
+                local m = view[key]
+                -- Nothing to delete unless there's a record of it.
+                if not snap[key] and m and not m.deleted and not isHeld(held, key, m) and not here[p.hash] then
+                    -- The record was changed elsewhere, to another item
+                    -- with the same time, and the one here has a new key:
+                    -- it isn't gone, and the other one is still to come.
+                    local time = key:match("^[^|]*")
+                    if p.hash ~= m.hash and (new[time] or 0) > 0 then
+                        new[time] = new[time] - 1
+                    else
+                        gone[#gone + 1] = key
+                    end
+                end
             end
             local mass = #gone > AnnStore.MASS_MIN
             if mass then
@@ -336,20 +377,23 @@ function AnnStore:observe(opts)
                 for _, key in ipairs(gone) do
                     -- As for an edit: removing what the merged record
                     -- holds is later than it.
-                    local m, upd = merged[key], now
-                    if m and prev[key].hash == m.hash and upd <= m.updated then upd = m.updated + 1 end
-                    if record(key, { updated = upd, device = device, deleted = true, hash = "" }) then
-                        res.deleted = res.deleted + 1
-                    end
+                    local m, upd = view[key], now
+                    if before[key].hash == m.hash and upd <= m.updated then upd = m.updated + 1 end
+                    if remove(key, upd) then res.deleted = res.deleted + 1 end
                 end
             end
         end
 
+        if recorded then
+            -- The keys as they are with the new records.
+            view, alias = Keys.view(merged, kind, AnnStore.wins)
+            snap, copies = Keys.assign(entries, view, alias, snap, true, kind)
+        end
         writeLocal(conn, md5, kind, snap)
         local up = conn:prepare([[UPDATE ann_books SET observed = 1, pending = ?,
             title = coalesce(?, title), authors = coalesce(?, authors), path = coalesce(?, path)
             WHERE md5 = ? AND kind = ?;]])
-        res.pending = differs(merged, snap, held)
+        res.pending = #copies > 0 or differs(view, snap, held)
         up:bind(res.pending and 1 or 0, opts.title, opts.authors, opts.path, md5, kind):step()
         up:close()
         if not next(held) then setBook(conn, md5, kind, "held_at", nil) end
@@ -363,13 +407,14 @@ end
 -- deletions aside). `items` is the current list. Returns a list of
 -- { op = "add"|"replace"|"remove", key, index (replace/remove), item (add/replace) }.
 function AnnStore:plan(md5, kind, items)
-    local snap = self:snapshot(items, kind)
+    local entries = Keys.encode(items, kind, self.md5)
     return self:_read(function(conn)
-        local merged = loadEffective(conn, md5, kind)
+        local view, alias = loadView(conn, md5, kind)
         local held = loadHeld(conn, md5, kind)
+        local snap, copies = Keys.assign(entries, view, alias, loadLocal(conn, md5, kind), true, kind)
         local ops = {}
-        for key, m in pairs(merged) do
-            if not held[key] then
+        for key, m in pairs(view) do
+            if not isHeld(held, key, m) then
                 local s = snap[key]
                 if m.deleted then
                     if s then ops[#ops + 1] = { op = "remove", key = key, index = s.index } end
@@ -383,6 +428,7 @@ function AnnStore:plan(md5, kind, items)
             end
         end
         table.sort(ops, function(a, b) return a.key < b.key end)
+        for _, e in ipairs(copies) do ops[#ops + 1] = { op = "remove", key = e.time, index = e.index } end
         return ops
     end)
 end
@@ -390,11 +436,13 @@ end
 --- Records the list as this device's copy after applying (so the applied
 -- changes aren't taken for local ones), and whether anything's left to apply.
 function AnnStore:applied(md5, kind, items)
-    local snap = self:snapshot(items, kind)
+    local entries = Keys.encode(items, kind, self.md5)
     return self:_tx(function(conn)
         ensureBook(conn, md5, kind)
+        local view, alias = loadView(conn, md5, kind)
+        local snap, copies = Keys.assign(entries, view, alias, loadLocal(conn, md5, kind), true, kind)
         writeLocal(conn, md5, kind, snap)
-        local pending = differs((loadEffective(conn, md5, kind)), snap, loadHeld(conn, md5, kind))
+        local pending = #copies > 0 or differs(view, snap, loadHeld(conn, md5, kind))
         local stmt = conn:prepare("UPDATE ann_books SET observed = 1, pending = ? WHERE md5 = ? AND kind = ?;")
         stmt:bind(pending and 1 or 0, md5, kind):step()
         stmt:close()
@@ -448,8 +496,10 @@ function AnnStore:regroup(md5s)
             local r = stmt:step()
             while r do kinds[#kinds + 1] = r[1]; r = stmt:step() end
             for _, kind in ipairs(kinds) do
-                local pending = differs((loadEffective(conn, md5, kind)), loadLocal(conn, md5, kind),
-                    loadHeld(conn, md5, kind))
+                local view, alias = loadView(conn, md5, kind)
+                local snap = {}
+                for key, p in pairs(loadLocal(conn, md5, kind)) do snap[alias[key] or key] = p end
+                local pending = differs(view, snap, loadHeld(conn, md5, kind))
                 setBook(conn, md5, kind, "pending", pending and 1 or 0)
                 if pending then out[md5 .. "\0" .. kind] = { md5 = md5, kind = kind } end
             end
@@ -483,16 +533,34 @@ end
 function AnnStore:resolveHeld(md5, kind, answer, now, device)
     return self:_tx(function(conn)
         local held = loadHeld(conn, md5, kind)
-        local merged = loadMerged(conn, md5, kind)
+        -- What applies to the book, as in observe(): an annotation may have
+        -- been recorded under another version of it.
+        local view, alias, _, own = loadView(conn, md5, kind)
         local n = 0
         if answer == "remove" then
-            for key in pairs(held) do
-                local rec = { updated = now, device = device, deleted = true, hash = "" }
-                if AnnStore.wins(rec, merged[key]) then
-                    putMerged(conn, md5, kind, key, rec)
-                    putOutbox(conn, md5, kind, key, now)
+            local done = {}
+            for held_key in pairs(held) do
+                local key = alias[held_key] or held_key
+                local m = view[key]
+                if m and not m.deleted and not done[key] then
+                    done[key] = true
+                    -- Later than what it removes, whatever the clocks say:
+                    -- the user has just said so.
+                    local rec = { updated = math.max(now, m.updated + 1), device = device, deleted = true, hash = "" }
+                    for _, k in ipairs(m.keys or { key }) do
+                        if AnnStore.wins(rec, own[k]) then
+                            putMerged(conn, md5, kind, k, rec)
+                            putOutbox(conn, md5, kind, k, rec.updated)
+                        end
+                    end
                     n = n + 1
                 end
+            end
+            -- The other versions of the book here lose them too.
+            if n > 0 then
+                local seen = conn:prepare("UPDATE ann_books SET pending = 1 WHERE md5 = ? AND kind = ? AND observed = 1;")
+                for _, peer in ipairs(peersOf(conn, md5)) do seen:reset():bind(peer, kind):step() end
+                seen:close()
             end
         end
         local del = conn:prepare("DELETE FROM ann_held WHERE md5 = ? AND kind = ?;")

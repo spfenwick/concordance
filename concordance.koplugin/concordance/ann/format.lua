@@ -5,7 +5,7 @@ An annotation is one item of KOReader's `annotations` list (a page
 bookmark, a highlight or a note). Here it's identified by
 (md5, kind, key): the book's partial MD5, "rolling" (CREngine, positions are
 XPointers) or "paging" (PDF/DjVu, page coordinates), and a key made from its
-creation time (see AnnFormat.keys). Its content is every field except the
+creation time (see ann/keys.lua). Its content is every field except the
 ones that depend on this device's layout (pageno, pageref).
 
 A segment is JSON Lines, compressed like the statistics segments:
@@ -173,7 +173,7 @@ function AnnFormat.itemTime(item)
     return AnnFormat.parseTime(item.datetime_updated) or AnnFormat.parseTime(item.datetime)
 end
 
--- Keys --------------------------------------------------------------------------
+-- Positions --------------------------------------------------------------------------
 
 local function posText(p)
     if type(p) == "table" then
@@ -182,36 +182,13 @@ local function posText(p)
     return p == nil and "" or tostring(p)
 end
 
-local function positionKey(item, kind)
+--- An item's position as text (KOReader's own match rule: both ends, and
+-- the page in a PDF).
+function AnnFormat.positionKey(item, kind)
     if kind == "paging" then
         return tostring(item.page) .. "|" .. posText(item.pos0) .. "|" .. posText(item.pos1)
     end
     return posText(item.pos0 or item.page) .. "|" .. posText(item.pos1)
-end
-
---- Keys for the items of one list (same order). An item's key is its
--- creation time; items sharing a creation time get their position added
--- (KOReader's own match rule), and exact duplicates a counter.
-function AnnFormat.keys(items, kind)
-    local per_time = {}
-    for _, item in ipairs(items) do
-        local dt = type(item.datetime) == "string" and item.datetime or ""
-        per_time[dt] = (per_time[dt] or 0) + 1
-    end
-    local keys, used = {}, {}
-    for i, item in ipairs(items) do
-        local dt = type(item.datetime) == "string" and item.datetime or ""
-        local key = dt
-        if per_time[dt] > 1 or dt == "" then key = dt .. "|" .. positionKey(item, kind) end
-        if used[key] then
-            local n = 2
-            while used[key .. "#" .. n] do n = n + 1 end
-            key = key .. "#" .. n
-        end
-        used[key] = true
-        keys[i] = key
-    end
-    return keys
 end
 
 --- "rolling" or "paging" for a non-empty list from a sidecar, by its items.

@@ -323,6 +323,12 @@ The web app has no request tests yet. Add `tests/test_app.py` with Starlette's t
 
 ### Phase 2: plugin data loss and runaway growth
 
+**Status:** done. Three choices made on the way:
+
+- **C3:** the highlight's style (`drawer`) must be the same too for a copy to be removed, as it can be seen.
+- **C1 repair:** this device's own packs aren't fetched again, as it made them from what it has. A device restored from a backup, whose first sync was cut short by the old version, needs **Rebuild from server**.
+- **H13:** nothing tells a device that its record is behind, so `meta.json` is read before every upload in an ordinary sync: one more small request.
+
 | Fix | Size | What to do | Test |
 | --- | --- | --- | --- |
 | C3 | L | Keep the key format, as other versions read it. When comparing a list with the records, match an item to an existing plain-time key by its position before giving it a time-and-position key. If both keys are live for one position, treat them as one item. Remove exact copies (same time, position and content) already made. | Both triggers in the finding. Let `test_concordance_converge.lua` make items with the same time, which it avoids today. |

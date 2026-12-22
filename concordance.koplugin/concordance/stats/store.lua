@@ -347,6 +347,27 @@ function Store:markSeen(device_id, items, now)
     end)
 end
 
+--- Forgets that these segments were imported, so they are again.
+-- by_device: { [device_id] = { name, … } }.
+function Store:forgetSegments(by_device)
+    local conn = self:openState()
+    return withConn(conn, function()
+        conn:exec("BEGIN;")
+        local ok, err = pcall(function()
+            local del = conn:prepare("DELETE FROM seen_segments WHERE device_id = ? AND name = ?;")
+            for device_id, names in pairs(by_device) do
+                for _, name in ipairs(names) do del:reset():bind(device_id, name):step() end
+            end
+            del:close()
+        end)
+        if not ok then
+            rollback(conn)
+            error(err, 0)
+        end
+        conn:exec("COMMIT;")
+    end)
+end
+
 --- { [device_id] = { [name] = { size=, etag= } } } of imported segments.
 function Store:seenSegments()
     local conn = self:openState()
@@ -725,6 +746,36 @@ function Store.recomputeTotals(conn, ids)
     up:close()
 end
 
+--- Recomputes the totals of every book: once after an update, as an import
+-- stopped part way used to leave some behind. Returns { [id] = true } of
+-- those that were wrong, or nil and an error.
+function Store:recomputeAllTotals()
+    local stats = self:openStats()
+    if not stats then return {} end -- statistics not in use
+    local wrong = {}
+    local ok, err = pcall(function()
+        stats:exec("BEGIN IMMEDIATE;")
+        local before = {}
+        local q = stats:prepare("SELECT id, total_read_time, total_read_pages FROM book;")
+        local r = q:step()
+        while r do
+            before[num(r[1])] = { num(r[2]) or 0, num(r[3]) or 0 }
+            r = q:step()
+        end
+        q:close()
+        for id, b in pairs(before) do
+            local pages, time = stats:rowexec(string.format(Store.BOOK_TOTALS_QUERY, id))
+            if (num(time) or 0) ~= b[1] or (num(pages) or 0) ~= b[2] then wrong[id] = true end
+        end
+        Store.recomputeTotals(stats, wrong)
+        stats:exec("COMMIT;")
+    end)
+    if not ok then rollback(stats) end
+    stats:close()
+    if not ok then return nil, tostring(err) end
+    return wrong
+end
+
 -- Merges one parsed segment into the open stats and state connections,
 -- inside transactions the caller opened. Returns the summary, or raises.
 -- opts.cursor (a table kept between calls) and opts.stop() (asked as it
@@ -732,6 +783,9 @@ end
 -- (see importSegments). Returns the summary, and "partial" when it stopped
 -- before the end: the next call with that cursor carries on, and the last
 -- one's summary covers the whole segment.
+-- opts.keep_deleted: a segment that may have been imported before. Readings
+-- that were here (they're in `exported`) and aren't any more were deleted
+-- by the user, and stay deleted.
 local function mergeSegment(stats, state, path, opts)
     opts = opts or {}
     local cursor = opts.cursor
@@ -757,6 +811,8 @@ local function mergeSegment(stats, state, path, opts)
     local ins_event = stats:prepare("INSERT INTO page_stat_data (id_book, page, start_time, duration, total_pages) VALUES (?, ?, ?, ?, ?);")
     local upd_event = stats:prepare("UPDATE page_stat_data SET duration = ?, total_pages = ? WHERE id_book = ? AND page = ? AND start_time = ?;")
     local up_exported = state:prepare(UPSERT_EXPORTED)
+    local q_exported = opts.keep_deleted
+        and state:prepare("SELECT 1 FROM exported WHERE md5 = ? AND page = ? AND start_time = ?;")
 
     -- md5 -> { target = id, ids = { id, … } }
     local books = {}
@@ -818,6 +874,10 @@ local function mergeSegment(stats, state, path, opts)
             books[md5] = { target = id, ids = { id } }
             now_foreign[id] = { md5 = md5, last_open = rec.last_open }
             if not replaying then summary.books_new = summary.books_new + 1 end
+            if q_exported then
+                summary.rows_made = summary.rows_made or {}
+                summary.rows_made[id] = false -- true: readings left out
+            end
             summary.affected[id] = true
             return
         end
@@ -861,6 +921,10 @@ local function mergeSegment(stats, state, path, opts)
             if r and (not found_id or num(r[1]) > found_dur) then
                 found_id, found_dur, found_tp = id, num(r[1]), num(r[2])
             end
+        end
+        if not found_id and q_exported and q_exported:reset():bind(e.md5, e.page, e.start):step() then
+            if summary.rows_made and summary.rows_made[b.target] ~= nil then summary.rows_made[b.target] = true end
+            return
         end
         if not found_id then
             ins_event:reset():bind(b.target, e.page, e.start, e.dur, e.tp):step()
@@ -920,6 +984,18 @@ local function mergeSegment(stats, state, path, opts)
                          q_event, ins_event, upd_event, up_exported }) do
         s:close()
     end
+    if q_exported then q_exported:close() end
+    -- Nor does the row of a book come back when all of it was deleted.
+    if header and summary.rows_made then
+        for id, left_out in pairs(summary.rows_made) do
+            if left_out and not stats:rowexec("SELECT 1 FROM page_stat_data WHERE id_book = " .. id .. " LIMIT 1;") then
+                stats:exec("DELETE FROM book WHERE id = " .. id .. ";")
+                state:exec("DELETE FROM foreign_books WHERE id_book = " .. id .. ";")
+                now_foreign[id], summary.affected[id] = nil, nil
+                summary.books_new = summary.books_new - 1
+            end
+        end
+    end
     if header or stopped then
         for id, f in pairs(now_foreign) do
             set_foreign:reset():bind(id, f.md5, f.last_open):step()
@@ -977,7 +1053,8 @@ end
 -- before and once after, not for every segment.
 --
 -- nextItem() gives the segments, { path, device, name, size, etag,
--- cursor }, and nil when there are no more for this batch. Returns a list
+-- cursor, keep_deleted (see mergeSegment) }, and nil when there are no
+-- more for this batch. Returns a list
 -- with each item's result, in order: { item, summary } or { item, err,
 -- kind = "format" } (the file is bad, and left unseen). Or nil, an error
 -- and "db" (database trouble): then nothing of the batch is in, and the
@@ -1045,7 +1122,22 @@ function Store:importSegments(nextItem, now, opts)
             stats:exec("SAVEPOINT segment;")
             state:exec("SAVEPOINT segment;")
             merge_opts.cursor, merge_opts.stop = item.cursor, item.cursor and opts.stop or nil
+            merge_opts.keep_deleted = item.keep_deleted
+            -- The book rows changed by the parts before this one.
+            local so_far = item.cursor and item.cursor.summary
+            local earlier = so_far and so_far.affected or {}
+            if so_far then so_far.affected = {} end
             local s, e = mergeSegment(stats, state, item.path, merge_opts)
+            if s and e == "partial" then
+                -- This part is committed, and may be the last for now: done
+                -- again from the start later, its readings are there and
+                -- change nothing, so their books' totals wouldn't be looked
+                -- at again.
+                Store.recomputeTotals(stats, s.affected)
+            end
+            if s then
+                for id in pairs(earlier) do s.affected[id] = true end
+            end
             if s and e == "partial" then
                 stats:exec("RELEASE segment;")
                 state:exec("RELEASE segment;")

@@ -225,9 +225,12 @@ identity in IDENTITY.md.
   committed, and the next step carries on from that place in the file
   (`Segment.read`'s cursor), its book rows kept (found again from its book
   records if versions were joined or a row went in between). Consolidating
-  and totals wait for the last part; the segment is seen only then.
-  Merging is idempotent, so a sync stopped between parts just does it again
-  next time. Two per-batch costs grew with the number of batches: the
+  waits for the last part; the segment is seen only then. The totals of the
+  books a part changed are worked out with that part: merging is
+  idempotent, so a sync stopped between parts just does it again next time,
+  but then finds those readings there and leaves their books alone. (They
+  waited for the last part up to 0.92.1, which could leave a book at 0, so
+  every book's totals are checked once after the update.) Two per-batch costs grew with the number of batches: the
   fingerprint (a sync with more than 20 statistics segments, or one in
   parts, drops the clean mark instead, so the next export makes one full
   look in the background), and reading the version groups (kept between
@@ -432,7 +435,10 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   next number, they make one pack of the next tier (several, if one would
   go over the record limit), holding its span: from the oldest one's first
   number to the newest one's own, those packs and anything else there not
-  in one of them. Only when that at least halves the number of files,
+  in one of them. A pack is said to hold every number in its range, so when
+  one step makes several, none ends where a later file holds numbers before
+  that: packs made in one go (1-20 as 61, 21-40 as 62) go into the same
+  one, or stay as they are if they don't fit. Only when that at least halves the number of files,
   going by the records in each (`n` in `status.packs`): packs near the
   record limit don't fit together, and each would only be copied into the
   next tier, then the one after, up to the last. They stay as they are.
@@ -456,6 +462,16 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
 - **Skipping:** on a full listing (a first sync, and daily), a reader skips
   a segment a listed marker covers when that pack, or a later pack it went
   into, is to be downloaded too (not known bad), or was imported before.
+  Versions up to 0.92.1 could make a pack of packs whose range took in
+  numbers that are in the next one, so a range alone isn't believed: the
+  first pack with a number in its range holds it, then a pack holding that
+  pack, and so on. As those versions also counted such segments seen, each
+  device once forgets (at its first full listing after the update) which
+  packs it has imported from others, and which segments they're said to
+  hold, and imports them again, which changes nothing it already has.
+  Statistics deleted on the device stay deleted: readings in `exported`
+  that aren't in the statistics any more are left out of these imports
+  (`status.packs_again`).
   The skipped segments count as seen once the pack is imported; if it
   isn't (it failed, or the run stopped first), nothing is marked, and the
   next sync gets what it needs. A pack all of whose range was imported
@@ -467,7 +483,10 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   have imported its segment: a device writes the first free number above
   the highest it has used itself (its seen segments, or for a copy restored
   from an old backup, the highest pack its `meta.json` gives: `"packed"`,
-  per stream). Free numbers below that are gaps, not to be filled. A
+  per stream). It reads that before any upload, one small request, as it
+  can't tell that its own record is behind. If there's none (a 404), it's a
+  new device; if it can't be read, nothing is uploaded in that sync. Free
+  numbers below that are gaps, not to be filled. A
   device about to upload with no record of its own segments lists its
   folder first. Readers asking for the next number by name carry on once
   past a gap, after the highest number they have. A gap above that looks

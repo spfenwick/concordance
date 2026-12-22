@@ -837,6 +837,100 @@ do
     check(r.ok == false and r.error:find("refused"), "offline server reported")
 end
 
+-- A big segment merged in parts: totals are right after each -----------------------------------
+do
+    local d = device("Parts")
+    local X, Y = string.rep("d", 32), string.rep("e", 32)
+    local lines = { Codec.headerLine("dev9", 1700000000),
+        Codec.bookLine{ md5 = X, title = "First", authors = "A", pages = 100, last_open = 5 },
+        Codec.bookLine{ md5 = Y, title = "Second", authors = "A", pages = 3000, last_open = 5 } }
+    for i = 1, 10 do lines[#lines + 1] = Codec.eventLine(X, i, 1000 + i, 10, 100) end
+    for i = 1, 3000 do lines[#lines + 1] = Codec.eventLine(Y, i, 5000 + i, 10, 3000) end
+    lines[#lines + 1] = Codec.trailerLine(2, 3010)
+    local path = TMP .. "/parts.jsonl"
+    S.writeFile(path, table.concat(lines, "\n") .. "\n")
+    local cursor = {}
+    local function part()
+        local given = false
+        return assert(d.store:importSegments(function()
+            if given then return nil end
+            given = true
+            return { path = path, device = "dev9", name = "seg-1", size = 1, cursor = cursor }
+        end, 1, { stop = function() return true end }))[1]
+    end
+    local r = part()
+    check(r.partial, "stopped part way")
+    local ok, why = d:totalsMatch()
+    check(ok, "totals right after a part: " .. tostring(why))
+    local parts = 1
+    while r.partial and parts < 1000 do r = part(); parts = parts + 1 end
+    check(r.summary and parts > 1, "carried on to the end, in " .. parts .. " parts")
+    ok, why = d:totalsMatch()
+    check(ok, "totals right at the end: " .. tostring(why))
+    local n = 0
+    for _ in pairs(r.summary and r.summary.affected or {}) do n = n + 1 end
+    check(n == 2, "both books reported as changed (" .. n .. ")")
+
+    -- Stopped, then done again from the start after a restart.
+    d = device("Restarted")
+    cursor = {}
+    part()
+    assert(d.store:importSegment(path, "dev9", "seg-1", 1, nil, 1))
+    ok, why = d:totalsMatch()
+    check(ok, "stopped, then imported again after a restart: totals right: " .. tostring(why))
+
+    -- Totals an earlier version left wrong.
+    local c = d:open()
+    c:exec("UPDATE book SET total_read_time = 0, total_read_pages = 0 WHERE md5 = '" .. X .. "';")
+    c:close()
+    local wrong = d.store:recomputeAllTotals()
+    n = 0
+    for _ in pairs(wrong) do n = n + 1 end
+    check(n == 1 and d:totalsMatch(), "wrong totals found and put right (" .. n .. ")")
+    check(next(d.store:recomputeAllTotals()) == nil, "and only those")
+end
+
+-- A pack imported again (see NetJob.maybePacked): what was missed comes in,
+-- what the user deleted here since stays deleted.
+do
+    local X, Y = string.rep("d", 32), string.rep("e", 32)
+    local function pack(name, x_pages)
+        local lines = { Codec.headerLine("dev9", 1700000000),
+            Codec.bookLine{ md5 = X, title = "Kept", authors = "A", pages = 100, last_open = 5 },
+            Codec.bookLine{ md5 = Y, title = "Deleted", authors = "A", pages = 100, last_open = 5 } }
+        for i = 1, x_pages do lines[#lines + 1] = Codec.eventLine(X, i, 1000 + i, 10, 100) end
+        for i = 1, 200 do lines[#lines + 1] = Codec.eventLine(Y, i, 5000 + i, 10, 100) end
+        lines[#lines + 1] = Codec.trailerLine(2, x_pages + 200)
+        S.writeFile(TMP .. "/" .. name, table.concat(lines, "\n") .. "\n")
+        return TMP .. "/" .. name
+    end
+    local before, after = pack("again-1.jsonl", 4), pack("again-2.jsonl", 9)
+    for _, in_parts in ipairs({ false, true }) do
+        local d = device("Again" .. tostring(in_parts))
+        assert(d.store:importSegment(before, "dev9", "seg-1", 1, nil, 1))
+        local c = d:open()
+        c:exec("DELETE FROM page_stat_data WHERE id_book = (SELECT id FROM book WHERE md5 = '" .. Y .. "');"
+            .. " DELETE FROM book WHERE md5 = '" .. Y .. "';")
+        c:exec("DELETE FROM page_stat_data WHERE page = 2;")
+        c:close()
+        local cursor, r = {}, nil
+        repeat
+            local given = false
+            r = assert(d.store:importSegments(function()
+                if given then return nil end
+                given = true
+                return { path = after, device = "dev9", name = "seg-2", size = 1, cursor = cursor, keep_deleted = true }
+            end, 1, { stop = function() return in_parts end }))[1]
+        until not r.partial
+        local what = in_parts and " (in parts)" or ""
+        check(d:count("SELECT count(*) FROM page_stat_data;") == 8, "imported again: the 5 missed come in, the deleted don't" .. what
+            .. " (" .. d:count("SELECT count(*) FROM page_stat_data;") .. ")")
+        check(d:count("SELECT count(*) FROM book WHERE md5 = '" .. Y .. "';") == 0, "nor the deleted book's row" .. what)
+        assert(d.store:importSegment(after, "dev9", "seg-3", 1, nil, 1))
+        check(d:count("SELECT count(*) FROM page_stat_data;") == 209, "an ordinary import (a rebuild) brings all of it back" .. what)
+    end
+end
+
 -- Engine: one sync at a time, one more if asked meanwhile -----------------------------------
 
 do
@@ -1120,6 +1214,43 @@ do -- collecting a stream's changes fails: reported, and the sync carries on
         check(Problems.has(s.collect), s.id .. ": the failed collect is reported (" .. s.collect .. ")")
         check(run and run[s.id .. "_uploaded"], s.id .. ": what was recorded before is still sent")
     end
+end
+
+do -- once after an update, packs counted seen by mistake are imported again
+    local transport = memTransport()
+    transport.files["devices"], transport.files["devices/dev1"], transport.files["devices/dev2"] = true, true, true
+    transport.files["devices/dev2/" .. AnnFormat.segmentName(9)] = Zstd.compress("anything\n") -- 1 to 8 are gone
+    local ann = fakeStream(nil)
+    local forgot, fails = {}, true
+    local seen = { dev2 = { [AnnFormat.segmentName(9)] = {}, [AnnFormat.segmentName(3)] = {} } }
+    local deps = { ann = ann.dep, makeTransport = function() return transport end }
+    deps.store = {
+        export = function() return nil end,
+        seenSegments = function() return seen end,
+        badSegments = function() return {} end,
+        recordBad = function() end,
+        markSeen = function() end,
+        forgetSegments = function(_, by_device)
+            if fails then error("state database is read-only") end
+            forgot[#forgot + 1] = by_device
+            for id, names in pairs(by_device) do for _, n in ipairs(names) do seen[id][n] = nil end end
+        end,
+    }
+    local e, out = streamEngine("engine-recheck", deps)
+    e.status.folders = { dev2 = { modified = "x", streams = { ann = true } } }
+    out.sync()
+    check(Problems.has("engine:recheck") and not e.status.packs_rechecked, "forgetting them fails: reported, and tried again")
+    fails = false
+    e.status.ann_last_full_list, e.status.last_full_list = nil, nil
+    out.sync()
+    check(#forgot == 1 and #forgot[1].dev2 == 1 and forgot[1].dev2[1] == AnnFormat.segmentName(9),
+        "the pack above the gap is forgotten")
+    check(ann.imported >= 1 and e.status.packs_rechecked, "and imported again")
+    check(e.status.packs_again == nil, "nothing left to import again")
+    check(not (e.status.folders and e.status.folders.dev2), "its folder isn't skipped by date meanwhile")
+    e.status.ann_last_full_list, e.status.last_full_list = nil, nil
+    out.sync()
+    check(#forgot == 1, "once only")
 end
 
 do -- an upload that can't be recorded: reported, not counted, and not a failed sync
@@ -1830,6 +1961,287 @@ math.randomseed(11)
 seen = tiers("1 to 5 a round", 60, function() return math.random(1, 5) end)
 check((seen[2] or 0) >= 3, string.format("1 to 5 a round: packs of tiers 1, 2 and 3: %d, %d, %d", seen[1] or 0, seen[2] or 0, seen[3] or 0))
 Pack.MIN = PACK_MIN
+
+-- Packs of packs hold what their ranges say, so a reader stopped part way
+-- through a first sync misses nothing; and what earlier versions made is
+-- read right.
+do
+    Pack.MIN = 3
+    local tmp = TMP .. "/ranges"
+    S.mkdirp(tmp)
+    local A32 = string.rep("a", 32)
+    local meta = tmp .. "/meta.json"
+    S.writeFile(meta, "{}")
+    local function path(i) return "devices/dev1/" .. Codec.segmentName(i) end
+    --- A segment with these readings (numbers).
+    local function segment(readings)
+        local lines = { Codec.headerLine("dev1", 1700000000),
+            Codec.bookLine{ md5 = A32, title = "T", authors = "A", pages = 9000, last_open = 1 } }
+        for _, i in ipairs(readings) do lines[#lines + 1] = Codec.eventLine(A32, i, 5000 + i, 30, 9000) end
+        lines[#lines + 1] = Codec.trailerLine(1, #readings)
+        return assert(Zstd.compress(table.concat(lines, "\n") .. "\n"))
+    end
+    local function readings(data, into)
+        S.writeFile(tmp .. "/r.jsonl", assert(Zstd.decompress(data)))
+        assert(Codec.readSegment(tmp .. "/r.jsonl", { event = function(e) into[e.page] = true end }))
+    end
+    local function newServer()
+        local t = memTransport()
+        t.files["devices"], t.files["devices/dev1"] = true, true
+        return t
+    end
+    --- A packing device: status and top as the engine keeps them.
+    local function writer(t, cap)
+        local w = { t = t, status = {}, top = 0, gets = 0 }
+        function w:add(n)
+            for _ = 1, n do
+                self.top = self.top + 1
+                t.files[path(self.top)] = segment({ self.top })
+            end
+        end
+        function w:pack(forget)
+            local after, known, delete = 0, {}, {}
+            for name, p in pairs(self.status) do
+                after = math.max(after, p.last)
+                known[#known + 1] = { name = name, first = p.first, last = p.last, tier = p.tier, n = not forget and p.n or nil }
+            end
+            local r = { packed = {}, deleted = {}, left = {}, segment_errors = {} }
+            local get = t.get
+            t.get = function(...) self.gets = self.gets + 1; return get(...) end
+            NetJob.pack({ device_id = "dev1", tmp_dir = tmp, pack = { after = { stats = after }, packs = { stats = known },
+                    delete = delete, caps = { stats = cap }, zstd = Zstd } }, t, r,
+                { { id = "stats", def = NetJob.STREAMS.stats } }, t:list("devices/dev1"), function() end,
+                function() return self.top end)
+            t.get = get
+            for _, p in ipairs(r.packed) do
+                self.status[p.name] = p
+                self.top = math.max(self.top, Codec.segmentSeq(p.name))
+            end
+            for _, p in ipairs(r.pack_records) do self.status[p.name].n = p.n end
+            return #r.packed
+        end
+        return w
+    end
+    --- What a new device has after a first sync stopped after `cut`
+    -- downloads and a few more syncs; seen and extra as the engine keeps them.
+    local function reader(t, cut, seen, have, recheck)
+        seen, have = seen or { dev1 = {} }, have or {}
+        local get = t.get
+        for sync = 1, 3 do
+            local n = 0
+            t.get = function(self, p, lp)
+                if p:find("seg%-") then
+                    n = n + 1
+                    if sync == 1 and n > cut then return nil, "timeout" end
+                end
+                return get(self, p, lp)
+            end
+            local r = NetJob.run({ device_id = "dev2", meta_path = meta, seen = seen, tmp_dir = tmp, full_list = true,
+                                   recheck_packs = recheck }, t)
+            t.get = get
+            if recheck then
+                check(r.packs_rechecked, "packs looked at again")
+                for id, names in pairs(r.forget or {}) do
+                    for _, name in ipairs(names) do seen[id][name] = nil end
+                end
+                recheck = nil
+            end
+            for _, d in ipairs(r.downloads) do
+                readings(S.readFile(d.path), have)
+                seen.dev1[d.name] = { size = d.size }
+                for _, c in ipairs(d.covers or {}) do seen.dev1[c.name] = { size = c.size } end
+            end
+            for _, c in ipairs(r.covered_seen or {}) do seen.dev1[c.name] = { size = c.size } end
+        end
+        return have, seen
+    end
+    local function all(t)
+        local want = {}
+        for p, data in pairs(t.files) do
+            if type(data) == "string" and Codec.segmentSeq(p:match("[^/]+$")) then readings(data, want) end
+        end
+        return want
+    end
+    local function missing(want, have)
+        local n = 0
+        for i in pairs(want) do if not have[i] then n = n + 1 end end
+        return n
+    end
+
+    -- 60 at once with room for 20 in a pack: packs 61, 62 and 63.
+    local t = newServer()
+    local w = writer(t, 20)
+    w:add(60)
+    w:pack()
+    for _ = 1, 6 do w:add(3); w:pack() end
+    local bad = 0
+    for cut = 1, 8 do bad = bad + missing(all(t), (reader(t, cut))) end
+    check(bad == 0, "a first sync stopped after any download: nothing missed later (" .. bad .. ")")
+
+    -- Every range holds what it says, whatever the sizes; deleting the
+    -- packed segments leaves every reading.
+    math.randomseed(1223)
+    local wrong, lost, higher = 0, 0, 0
+    for _ = 1, 25 do
+        t = newServer()
+        w = writer(t, math.random(4, 30))
+        for _ = 1, 12 do
+            w:add(math.random(1, 12))
+            w:pack(math.random(4) == 1)
+        end
+        for name, p in pairs(w.status) do
+            if p.tier > 1 then higher = higher + 1 end
+            local holds = {}
+            readings(t.files["devices/dev1/" .. name], holds)
+            for i = p.first, p.last do
+                if t.files[path(i)] then
+                    local these = {}
+                    readings(t.files[path(i)], these)
+                    if missing(these, holds) > 0 then wrong = wrong + 1 end
+                end
+            end
+        end
+        lost = lost + missing(all(t), (reader(t, math.random(1, 6))))
+    end
+    check(wrong == 0, "packs hold everything in their ranges (" .. wrong .. " don't)")
+    check(lost == 0, "and readers miss nothing (" .. lost .. ")")
+    check(higher > 10, "with packs of packs among them (" .. higher .. ")")
+
+    -- A group too big for one pack isn't downloaded every day to find out.
+    t = newServer()
+    w = writer(t, 20)
+    w:add(60)
+    w:pack(true)
+    w.gets = 0
+    for name in pairs(w.status) do w.status[name].n = nil end
+    w:pack()
+    local first_time = w.gets
+    w.gets = 0
+    check(w:pack() == 0 and first_time > 0 and w.gets == 0, "a group too big for one pack: its size is remembered ("
+        .. first_time .. ", then " .. w.gets .. " downloads)")
+
+    -- Made by an earlier version: 64 is said to hold 1-61, but holds 61
+    -- (1-20) only; 21-60 are in 62 and 63, which are in 65 and 66.
+    local function old(deleted)
+        local o = newServer()
+        local function span(a, b) local out = {} for i = a, b do out[#out + 1] = i end return out end
+        if not deleted then
+            for i = 1, 60 do o.files[path(i)] = segment({ i }) end
+        end
+        for k, range in pairs({ [61] = { 1, 20 }, [62] = { 21, 40 }, [63] = { 41, 60 } }) do
+            local data = segment(span(range[1], range[2]))
+            if not deleted then
+                o.files[path(k)] = data
+                o.files["devices/dev1/" .. NetJob.markerName(Codec.segmentName(k), range[1], range[2])] = ""
+            end
+            o.files[path(k + 3)] = data
+        end
+        if not deleted then
+            o.files["devices/dev1/" .. NetJob.markerName(Codec.segmentName(64), 1, 61)] = ""
+            o.files["devices/dev1/" .. NetJob.markerName(Codec.segmentName(65), 62, 62)] = ""
+            o.files["devices/dev1/" .. NetJob.markerName(Codec.segmentName(66), 63, 63)] = ""
+        end
+        return o
+    end
+    t = old()
+    bad = 0
+    for cut = 1, 4 do bad = bad + missing(all(t), (reader(t, cut))) end
+    check(bad == 0, "packs an earlier version made: nothing missed (" .. bad .. ")")
+
+    -- A device that counted them seen by mistake: put right once.
+    for _, deleted in ipairs({ false, true }) do
+        t = old(deleted)
+        local seen, have = { dev1 = {} }, {}
+        for i = 1, 66 do seen.dev1[Codec.segmentName(i)] = { size = t.files[path(i)] and #t.files[path(i)] } end
+        for i = 1, 20 do have[i] = true end
+        local what = deleted and "their segments deleted since" or "their segments still there"
+        reader(t, 99, seen, have)
+        check(missing(all(t), have) == 40, "40 missed before, " .. what)
+        reader(t, 99, seen, have, true)
+        check(missing(all(t), have) == 0, "found again once the packs are looked at again, " .. what)
+    end
+    -- A first sync's segments, before any gap, aren't fetched again.
+    t = newServer()
+    for i = 1, 5 do t.files[path(i)] = segment({ i }) end
+    local seen5 = { dev1 = {} }
+    for i = 1, 5 do seen5.dev1[Codec.segmentName(i)] = { size = #t.files[path(i)] } end
+    local r5 = NetJob.run({ device_id = "dev2", meta_path = meta, seen = seen5, tmp_dir = tmp, full_list = true, recheck_packs = true }, t)
+    check(r5.packs_rechecked and not r5.forget and #r5.downloads == 0, "nothing packed: nothing fetched again")
+
+    -- Reading this device's own meta.json before an upload -----------------------------
+    -- Restored from a backup: it knows 1-6; 7-20 were packed into 21 and
+    -- deleted, and 22 came after.
+    local pend = tmp .. "/pending.zst"
+    S.writeFile(pend, "x")
+    local seen6 = { dev1 = {} }
+    for i = 1, 6 do seen6.dev1[Codec.segmentName(i)] = { size = 1 } end
+    local function upload(extra, change)
+        local u = newServer()
+        for _, i in ipairs({ 1, 2, 3, 4, 5, 6, 21, 22 }) do u.files[path(i)] = "x" end
+        u.files["devices/dev1/meta.json"] = '{"deviceName":"O","packed":{"stats":21}}'
+        if change then change(u) end
+        local params = { device_id = "dev1", meta_path = meta, seen = seen6, tmp_dir = tmp, pending = { path = pend, size = 1 } }
+        for k, v in pairs(extra or {}) do params[k] = v end
+        return NetJob.run(params, u), u
+    end
+    local n23 = Codec.segmentName(23)
+    local function fail(u, op, what, code)
+        local real = u[op]
+        u[op] = function(self, p, ...)
+            if p == what then return nil, code and "HTTP " .. code or "timeout", code end
+            return real(self, p, ...)
+        end
+    end
+    local r = upload({ full_list = true })
+    check(r.uploaded and r.uploaded.name == n23, "restored, full listing: uploaded above its packs")
+    r = upload()
+    check(r.uploaded and r.uploaded.name == n23, "restored, ordinary sync: the same (" .. tostring(r.uploaded and r.uploaded.name) .. ")")
+    r = upload({ full_list = true }, function(sv) fail(sv, "list", "devices/dev1") end)
+    check(not r.uploaded and r.upload_error, "its own folder can't be listed: 22 is taken, so nothing uploaded")
+    r = upload({ full_list = true }, function(sv)
+        local list, failed = sv.list, false
+        sv.list = function(self, p)
+            if p == "devices/dev1" and not failed then failed = true; return nil, "timeout" end
+            return list(self, p)
+        end
+    end)
+    check(r.uploaded and r.uploaded.name == n23, "it fails once: the same (" .. tostring(r.uploaded and r.uploaded.name) .. ")")
+    for _, code in ipairs({ 0, 500, 503 }) do
+        for _, full in ipairs({ false, true }) do
+            local u
+            r, u = upload({ full_list = full, rewrite_meta = true }, function(sv)
+                fail(sv, "get", "devices/dev1/meta.json", code ~= 0 and code or nil)
+            end)
+            check(not r.uploaded and r.upload_error and r.upload_error:find("meta.json", 1, true),
+                "meta.json can't be read: nothing uploaded (" .. code .. ", " .. tostring(full) .. ")")
+            check(u.files["devices/dev1/meta.json"]:find("21", 1, true) and not r.meta_written, "nor meta.json written over")
+        end
+    end
+    r = upload(nil, function(u)
+        for _, i in ipairs({ 21, 22 }) do u.files[path(i)] = nil end
+        u.files["devices/dev1/meta.json"] = nil
+    end)
+    check(r.uploaded and r.uploaded.name == Codec.segmentName(7), "no meta.json (404): the next number")
+    local u
+    r, u = upload({ pending = false })
+    local asked = false
+    for _, l in ipairs(u.log) do if l == "get devices/dev1/meta.json" then asked = true end end
+    check(not asked, "nothing to upload: meta.json isn't asked for")
+    -- The next number is taken: the packs may be newer too.
+    r = upload(nil, function(sv)
+        sv.files[path(7)] = "x"
+        sv.files["devices/dev1/meta.json"] = '{"packed":{}}'
+        local put_new = sv.put_new
+        sv.put_new = function(self, ...)
+            sv.files["devices/dev1/meta.json"] = '{"packed":{"stats":30}}'
+            return put_new(self, ...)
+        end
+    end)
+    check(r.uploaded and r.uploaded.name == Codec.segmentName(31), "a number taken: its packs looked up again ("
+        .. tostring(r.uploaded and r.uploaded.name) .. ")")
+    S.rmrf(tmp)
+    Pack.MIN = PACK_MIN
+end
 
 -- A full listing skips segments a listed pack holds, by the markers beside
 -- packs, and packs holding only what was imported.

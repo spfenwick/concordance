@@ -562,6 +562,7 @@ function Engine:_export(run)
         named = self.status.device_names or {},
         meta_tags = self.status.device_meta_tags or {},
         packed = self.status.device_packed,
+        recheck_packs = not self.status.packs_rechecked or nil,
     }
     if stats_export and d.store.statsWal and not d.store:statsWal() then
         -- Not in WAL mode: reading in the subprocess could make KOReader's
@@ -725,6 +726,33 @@ function Engine:_collect(run)
             if type(id) == "string" and type(p) == "table" then packed[id] = next(p) and p or nil end
         end
         self.status.device_packed = next(packed) and packed or nil
+    end
+    -- Once after an update (see NetJob.maybePacked): packs to import again.
+    -- Before anything is recorded as seen. If it fails, the next full
+    -- listing tries again.
+    if result.packs_rechecked then
+        local ok, err = true, nil
+        if type(result.forget) == "table" and next(result.forget) then
+            ok, err = pcall(d.store.forgetSegments, d.store, result.forget)
+        end
+        if ok then
+            self.status.packs_rechecked = true
+            -- Until they're imported again: not to bring back statistics
+            -- the user has deleted here (see mergeSegment in stats/store.lua).
+            local again = {}
+            for id, names in pairs(result.forget or {}) do
+                again[id] = {}
+                for _, name in ipairs(names) do again[id][name] = true end
+            end
+            self.status.packs_again = next(again) and again or nil
+            -- Not gone through any more.
+            for id in pairs(result.forget or {}) do
+                if self.status.folders then self.status.folders[id] = nil end
+            end
+        else
+            self:_problem("engine:recheck", "Checking for readings missed in packs failed",
+                "Concordance: forgetting packs to import again failed:", err)
+        end
     end
     -- Segments skipped for a pack imported before, and packs holding
     -- nothing new: seen now.
@@ -918,6 +946,9 @@ function Engine:_packs(run, result)
         if not ok then self:_problem("engine:record-pack", "Recording a downloaded pack failed", "Concordance: recording pack " .. tostring(p.name) .. " failed:", err) end
         self.log.info("Concordance: packed segments", p.first, "to", p.last, "into", p.name)
     end
+    for _, r in ipairs(result.pack_records or {}) do
+        if packs[r.name] then packs[r.name].n = r.n end
+    end
     local deleted = 0
     for name, n in pairs(result.deleted or {}) do deleted = deleted + n end
     for name, left in pairs(result.left or {}) do
@@ -1026,6 +1057,13 @@ function Engine:_recordImport(run, item, summary, err, kind)
         self:_markCovered(list)
         run.covered = (run.covered or 0) + #list
     end
+    local again = summary and self.status.packs_again
+    if again and again[item.device] then
+        again[item.device][item.name] = nil
+        for _, c in ipairs(item.covers or {}) do again[item.device][c.name] = nil end
+        if not next(again[item.device]) then again[item.device] = nil end
+        if not next(again) then self.status.packs_again = nil end
+    end
     local s = STREAM[item.stream]
     if summary and s then
         local p = s.id .. "_"
@@ -1102,6 +1140,10 @@ function Engine:_importStats(run)
     -- The budget is for the segments: it starts after the store's first
     -- look at the table (which takes as long however many there are).
     local budget_start
+    local function importedBefore(item)
+        local again = self.status.packs_again
+        return again and again[item.device] and again[item.device][item.name] or nil
+    end
     local function nextItem()
         budget_start = budget_start or d.clock()
         while true do
@@ -1114,7 +1156,7 @@ function Engine:_importStats(run)
                 -- Carrying on with one merged in parts.
                 handed[#handed + 1] = plain
                 return { path = plain, device = item.device, name = item.name, size = item.size,
-                         etag = item.etag, queued = item, cursor = item.cursor }
+                         etag = item.etag, queued = item, cursor = item.cursor, keep_deleted = importedBefore(item) }
             end
             item.cursor = {}
             local tl = d.clock()
@@ -1124,7 +1166,7 @@ function Engine:_importStats(run)
             if uok then
                 handed[#handed + 1] = plain
                 return { path = plain, device = item.device, name = item.name, size = item.size,
-                         etag = item.etag, queued = item, cursor = item.cursor }
+                         etag = item.etag, queued = item, cursor = item.cursor, keep_deleted = importedBefore(item) }
             end
             os.remove(plain)
             -- Recorded after the batch: the state database is ours till then.
@@ -1223,6 +1265,22 @@ function Engine:_finish(run)
             end
         else
             self:_problem("engine:stats-join", "Joining the statistics of book versions failed", "Concordance: joining the statistics of book versions failed:", ok and err or res)
+        end
+        return true
+    end)
+    add("book totals", function()
+        -- Once after an update (see Store:recomputeAllTotals).
+        if not run.stats or self.status.totals_checked or not d.store.recomputeAllTotals then return end
+        local ok, wrong, err = pcall(d.store.recomputeAllTotals, d.store)
+        if not (ok and wrong) then
+            self:_problem("engine:stats-totals", "Checking the statistics totals of books failed",
+                "Concordance: checking the statistics totals failed:", ok and err or wrong)
+            return true
+        end
+        self.status.totals_checked = true
+        if next(wrong) and d.afterImport then
+            local aok, aerr = pcall(d.afterImport, wrong)
+            if not aok then self:_problem("engine:stats-refresh", "Refreshing the open book's statistics failed", "Concordance: refreshing statistics failed:", aerr) end
         end
         return true
     end)

@@ -28,7 +28,8 @@ With a transport (see sync/webdav.lua and sync/dropbox.lua) rooted at
 
 A device writes the first number not in use above the highest one it has
 used itself (seen here, or, for a device restored from a backup, the
-highest packed one its meta.json gives): never a lower free one, as a
+highest packed one its meta.json gives, which is read before any upload; if
+that fails, nothing is uploaded in that sync): never a lower free one, as a
 number once used may have been imported by others even if its segment has
 since gone into a pack (and been deleted). So numbers stay contiguous, and
 readers can ask for "the next one" by name; a reader that finds a gap (the
@@ -42,7 +43,8 @@ listing.
 A transport with list_tree (Dropbox) lists devices/ and every device
 folder in step 1, on every sync: each folder is then gone through from its
 listing (as on a full listing) and nothing is asked for by name. Packing
-and reading this device's own meta.json still wait for a full listing.
+still waits for a full listing, and so does reading this device's own
+meta.json, unless there's something to upload.
 
 Folder dates: the listing of devices/ gives each device folder's last
 modified date, which changes whenever a segment is moved in or deleted (on
@@ -96,6 +98,11 @@ Result: { ok, error, stage, full_listed, uploaded = { name, size, etag,
           device_names = { [id] = name }, device_meta_tags = { [id] = tag }
           and device_packed = { [id] = { [stream] = highest pack number } }
           (the meta.json files read),
+          pack_records = { { name, n }, … } (records in this device's packs,
+          where they weren't known),
+          forget = { [id] = { name, … } } (segments no longer to be counted
+          seen: before downloads and covered_seen are recorded),
+          packs_rechecked (recheck_packs was done),
           own_modified, own_reliable, dates_confirmed, dates_unreliable,
           bytes_up, bytes_down, requests }
 (stream is "stats", "ann", "book" or "id").
@@ -232,11 +239,13 @@ end
 --  segments are gathered for a pack), caps = { stats, ann, book, id } (records
 --  at most), packs = { [stream] = { { name, first, last, tier, n (records,
 --  if known) }, … } }, zstd (optional) }; packed = { [device id] = { [stream] =
---  highest pack number } } of other devices, from their meta.json.
+--  highest pack number } } of other devices, from their meta.json;
+--  recheck_packs (once after an update: on a full listing, packs already
+--  imported are imported again, see NetJob.maybePacked).
 function NetJob.run(params, transport, report)
     report = report or function() end
     local result = { stage = "start", devices = {}, downloads = {}, segment_errors = {},
-                     packed = {}, deleted = {}, left = {}, folders = {} }
+                     packed = {}, pack_records = {}, deleted = {}, left = {}, folders = {} }
     -- The result is saved after each step that changes it, but while
     -- downloading at most once a second: it holds every download so far,
     -- so saving it after each of hundreds took half a minute on a Kobo. A
@@ -369,6 +378,29 @@ function NetJob.run(params, transport, report)
             end
         end
     end
+    -- Once after an update: which segments packs hold was misread before
+    -- (see skipPacked), so some were counted seen that never were. Every
+    -- pack, and what the markers say one holds, is taken as not seen.
+    if params.recheck_packs and full_ok then
+        local all, folders_left = {}, {}
+        for id, names in pairs(seen) do all[id] = names end
+        for id, f in pairs(folders or {}) do folders_left[id] = f end
+        for _, id in ipairs(ids) do
+            local forget = id ~= own_id and seen[id] and NetJob.maybePacked(listings[id], seen[id]) or {}
+            if #forget > 0 then
+                result.forget = result.forget or {}
+                result.forget[id] = forget
+                all[id] = {}
+                for name, v in pairs(seen[id]) do all[id][name] = v end
+                for _, name in ipairs(forget) do all[id][name] = nil end
+                -- Not a sign that its date can't be trusted.
+                folders_left[id] = nil
+            end
+        end
+        seen = all
+        folders = folders and folders_left
+        result.packs_rechecked = true
+    end
     -- Other devices' names, from their meta.json (a few per sync): to say
     -- where a book was last read. Each is read once, then again when a full
     -- listing shows its meta.json changed (a new name or plugin version).
@@ -430,9 +462,22 @@ function NetJob.run(params, transport, report)
     local own_listing = listings[own_id]
     if tree and own_exists and not params.full_list then own_listing = nil end
     local packed_floor = {} -- stream -> highest packed number, from meta.json on the server
+    -- Is packed_floor what the server says? Without it nothing may be
+    -- numbered: this device's record of its own numbers can be behind (it
+    -- was restored from a backup), and a number whose segment went into a
+    -- pack and was deleted looks free. Written again, it'd never be read by
+    -- devices that have the pack.
+    local own_meta_known = not own_exists
+    if listings[own_id] and not own_meta_known then
+        own_meta_known = true
+        for _, e in ipairs(listings[own_id]) do
+            if e.name == "meta.json" then own_meta_known = false end
+        end
+    end
+    -- True when it was read, or there's none; else nil and why.
     local function readOwnMeta()
         local path = params.tmp_dir .. "/own-meta.json.part"
-        local ok = transport:get(own .. "/meta.json", path)
+        local ok, gerr, gcode = transport:get(own .. "/meta.json", path)
         local f = ok and io.open(path, "rb")
         local meta = f and Codec.decode(f:read("*a"))
         if f then f:close() end
@@ -442,6 +487,11 @@ function NetJob.run(params, transport, report)
                 if type(v) == "number" then packed_floor[k] = v end
             end
         end
+        if ok or gcode == 404 then
+            own_meta_known = true
+            return true
+        end
+        return nil, "reading meta.json: " .. tostring(gerr)
     end
     -- Writes this device's meta.json, keeping any higher packed number the
     -- server's copy gave (a device restored from an old backup knows fewer
@@ -473,13 +523,18 @@ function NetJob.run(params, transport, report)
             if e.name == "meta.json" then has_meta = true end
             if e.name:match("^%.upload%-.*%.part$") then transport:delete(own .. "/" .. e.name) end
         end
-        if has_meta then readOwnMeta() end
-        if (not has_meta or params.rewrite_meta) and params.meta_path then writeOwnMeta() end
+        local ok, merr = true, nil
+        if has_meta then ok, merr = readOwnMeta() end
+        if not ok then
+            segErr(merr) -- not written either: it could lower the packed numbers
+        elseif (not has_meta or params.rewrite_meta) and params.meta_path then
+            writeOwnMeta()
+        end
     elseif params.rewrite_meta and params.meta_path then
         -- An ordinary sync, and the name, plugin versions or packs changed:
         -- written now rather than at the next full listing (two requests).
-        readOwnMeta()
-        writeOwnMeta()
+        local ok, merr = readOwnMeta()
+        if ok then writeOwnMeta() else segErr(merr) end
     end
     update("listed")
 
@@ -497,6 +552,13 @@ function NetJob.run(params, transport, report)
     end
     local function upload(stream)
         local def = stream.def
+        if not own_meta_known then
+            local ok, merr = readOwnMeta()
+            if not ok then
+                result[def.err] = merr
+                return
+            end
+        end
         local used
         if listings[own_id] then
             local names = listedNames(listings[own_id])
@@ -533,7 +595,10 @@ function NetJob.run(params, transport, report)
                 end
                 listings[own_id] = entries
                 local names = listedNames(entries)
-                next_seq = freeAbove(math.max(floor, next_seq), function(n) return names[n] end, def)
+                -- And its highest packed number, which may be new too.
+                local mok, merr = readOwnMeta()
+                if not mok then up_err = merr; break end
+                next_seq = freeAbove(math.max(floorOf(stream), next_seq), function(n) return names[n] end, def)
             else
                 up_err = tostring(uerr)
                 break
@@ -716,6 +781,32 @@ end
 
 -- Packing ---------------------------------------------------------------------------
 
+--- The segments seen in a folder that are or may be a pack, or that a pack
+-- is said to hold: any with a marker or in a marker's range, and any listed
+-- above a gap (a pack's segments, deleted; a pack is always numbered after
+-- what it holds). A first sync's segments, which can be big, come before
+-- any gap. Returns their names.
+function NetJob.maybePacked(entries, dev_seen)
+    local names, out = listedNames(entries), {}
+    for _, def in pairs(NetJob.STREAMS) do
+        local gap = firstFree(function(name) return names[name] end, def.name)
+        local maybe = {}
+        for name in pairs(names) do
+            local seq = def.seq(name)
+            if seq and seq > gap then maybe[name] = true end
+        end
+        for _, m in ipairs(NetJob.markers(entries, def)) do
+            maybe[m.pack] = true
+            for n = m[2], m[3] do maybe[def.name(n)] = true end
+        end
+        for name in pairs(maybe) do
+            if dev_seen[name] then out[#out + 1] = name end
+        end
+    end
+    table.sort(out)
+    return out
+end
+
 --- What of a folder's candidates (to download, oldest first) the packs
 -- its markers name make needless:
 --  * a segment a pack holds, when that pack (or a later pack it went
@@ -734,18 +825,22 @@ function NetJob.skipPacked(id, def, entries, cands, dev_seen, result)
     end
     local is_cand = {}
     for _, c in ipairs(cands) do is_cand[c.name] = c end
-    -- The pack holding seq that's a candidate or imported: its name.
+    -- The pack holding seq that's a candidate or imported: its name, the
+    -- latest if there are several. A pack holds what its range says, unless
+    -- another pack there outside that range says so too: earlier versions
+    -- could make a pack of packs whose range took in numbers held by the
+    -- next one's. The first pack with seq in its range holds it (one is
+    -- made of segments in no pack yet), then a pack holding that pack, and
+    -- so on.
     local function holderOf(seq)
-        for _ = 1, 64 do
-            local holder
-            for _, m in ipairs(markers) do
-                if m[2] <= seq and seq <= m[3] then holder = m end
+        local at, best = seq, nil
+        for _, m in ipairs(markers) do -- by number: a pack comes after what it holds
+            if m[2] <= at and at <= m[3] then
+                at = m[1]
+                if is_cand[m.pack] or dev_seen[m.pack] then best = m.pack end
             end
-            if not holder then return nil end
-            if is_cand[holder.pack] or dev_seen[holder.pack] then return holder.pack end
-            seq = holder[1] -- not here (gone, or bad): perhaps in a later pack
         end
-        return nil
+        return best
     end
     -- Packs holding nothing new, oldest first: one skipped counts as held
     -- for a later pack it went into.
@@ -788,6 +883,7 @@ end
 -- one, if there are enough.
 function NetJob.pack(params, transport, result, streams, own_listing, update, floorOf)
     local P = params.pack
+    result.pack_records = result.pack_records or {}
     local own = NetJob.DEVICES .. "/" .. params.device_id
     local zstd = P.zstd or require("concordance/core/zstd")
     local listed = listedNames(own_listing)
@@ -899,10 +995,9 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         end
         local small = function(n) return segs[n] and not is_pack[n] and (segs[n].size or 0) <= Pack.SMALL end
         local cap = (P.caps and P.caps[stream.id]) or 5000
-        -- Downloads segment n of this device's into builder: "taken" (or a
-        -- bad one, holding nothing), "full" (it would go over the cap: not
-        -- taken) or "failed".
-        local function take(builder, n, any)
+        -- Downloads and reads segment n of this device's: "read" and what's
+        -- in it (nil for a bad one, holding nothing), or "failed".
+        local function fetch(builder, n)
             local name = def.name(n)
             local part = params.tmp_dir .. "/pack__" .. name
             local plain = part .. ".jsonl"
@@ -918,13 +1013,21 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                 result.segment_errors[#result.segment_errors + 1] = "packing " .. name .. ": " .. tostring(gerr)
                 return "failed"
             end
-            if seg then
-                if any and builder:count() + builder:size(seg) > cap then return "full" end
-                builder:add(seg)
-            else
+            if not seg then
                 -- A bad segment: nothing in it can be imported, so the
                 -- pack holds nothing of it.
                 result.segment_errors[#result.segment_errors + 1] = "packing: skipping bad " .. name .. ": " .. tostring(rerr)
+            end
+            return "read", seg
+        end
+        -- Puts segment n into builder: "taken", "full" (it would go over the
+        -- cap: not taken) or "failed".
+        local function take(builder, n, any)
+            local got, seg = fetch(builder, n)
+            if got == "failed" then return got end
+            if seg then
+                if any and builder:count() + builder:size(seg) > cap then return "full" end
+                builder:add(seg)
             end
             return "taken"
         end
@@ -1023,7 +1126,8 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         -- pack).
         -- The new pack holds its span, from the oldest one's first number to
         -- the newest one's own: those packs, and anything else there that
-        -- isn't in one of them (segments a full pack left behind).
+        -- isn't in one of them (segments a full pack left behind). Cut into
+        -- several, each holds everything in its own span (see the groups).
         for tier = 1, 8 do
             if P.deadline and os.time() > P.deadline then break end
             local children = {}
@@ -1049,50 +1153,133 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                 if segs[n] then between = true break end
             end
             if between then break end
-            local function inChild(n)
-                for _, c in ipairs(children) do
-                    if c.first <= n and n <= c.last then return true end
+            -- What the span holds, by number: files in no pack's range.
+            -- low: where what it holds begins (its own number for a segment
+            -- in no pack). Packs of other tiers aren't taken in.
+            local tops = {}
+            for _, k in ipairs(known) do
+                if listed[k.name] then
+                    local inside = false
+                    for _, q in ipairs(known) do
+                        if q ~= k and q.first <= k.seq and k.seq <= q.last then inside = true break end
+                    end
+                    if not inside then tops[#tops + 1] = k end
                 end
-                return false
             end
-            -- What the span holds, in order: files not in a child's range.
             local units = {}
             for n = children[1].first, top_child do
-                if segs[n] and not inChild(n) then units[#units + 1] = n end
+                if segs[n] then
+                    local unit = { seq = n, low = n, takes = true }
+                    for _, k in ipairs(tops) do
+                        if k.seq == n then
+                            unit.low, unit.n, unit.known, unit.takes = k.first, k.n, k, k.tier == tier
+                        elseif k.first <= n and n <= k.last then
+                            unit = nil
+                            break
+                        end
+                    end
+                    if unit then
+                        -- Records known from making the pack; for anything
+                        -- else, a file too big to be small counts as full,
+                        -- others as nothing.
+                        unit.n = unit.n or ((segs[n].size or 0) > Pack.SMALL and cap or 0)
+                        units[#units + 1] = unit
+                    end
+                end
             end
+            -- In groups that can't be parted. A pack made here is said to
+            -- hold every number from its first to its last, so it can't end
+            -- where a later file holds numbers before that: packs made in
+            -- one go (1-20 as 61, 21-40 as 62) are all in one, or none is.
+            table.sort(units, function(x, y)
+                if x.low ~= y.low then return x.low < y.low end
+                return x.seq < y.seq
+            end)
+            local groups = {}
+            for _, unit in ipairs(units) do
+                local g = groups[#groups]
+                if not g or unit.low > g.last then
+                    g = { last = 0, n = 0, takes = true }
+                    groups[#groups + 1] = g
+                end
+                g[#g + 1] = unit
+                g.last = math.max(g.last, unit.seq)
+                g.n = g.n + unit.n
+                g.takes = g.takes and unit.takes
+            end
+            -- A group too big for one pack stays as it is.
+            local usable, usable_packs = 0, 0
+            for _, g in ipairs(groups) do
+                if #g > 1 and g.n > cap then g.takes = false end
+                if g.takes then
+                    usable = usable + #g
+                    for _, unit in ipairs(g) do
+                        if unit.known then usable_packs = usable_packs + 1 end
+                    end
+                end
+            end
+            if usable_packs < Pack.MIN then break end
             -- Only if it at least halves the files: packs near the cap don't
             -- fit together, so each would just be copied into one of the next
             -- tier, and those into the tier after, up to the last. They stay
-            -- as they are. Records known from making the pack; for anything
-            -- else, a file too big to be small counts as full, others as
-            -- nothing.
-            local records = {}
-            for _, c in ipairs(children) do records[c.seq] = c.n end
+            -- as they are.
             local would_make, sum = 0, nil
-            for _, n in ipairs(units) do
-                local r = records[n] or ((segs[n].size or 0) > Pack.SMALL and cap or 0)
-                if not sum or sum + r > cap then
-                    would_make, sum = would_make + 1, 0
+            for _, g in ipairs(groups) do
+                if not g.takes then
+                    sum = nil
+                else
+                    if not sum or sum + g.n > cap then
+                        would_make, sum = would_make + 1, 0
+                    end
+                    sum = sum + g.n
                 end
-                sum = sum + r
             end
-            if would_make * 2 > #units then break end
-            local from, i, made = children[1].first, 1, false
-            while i <= #units do
-                local builder = Pack.builder(stream.id)
-                local last, stop
-                while i <= #units do
-                    local got = take(builder, units[i], last ~= nil)
-                    if got == "failed" then stop = true; break end
-                    if got == "full" then break end
-                    last = units[i]
-                    i = i + 1
+            if would_make * 2 > usable then break end
+            local from, last, made, stop = children[1].first, nil, false, false
+            local builder = Pack.builder(stream.id)
+            -- Makes a pack of what's been gathered, if anything.
+            local function flush()
+                if last then
+                    if upload(builder, from, last, tier + 1, top_child) then made = true else stop = true end
+                    from, last = last + 1, nil
+                    builder = Pack.builder(stream.id)
                 end
-                if not last or not upload(builder, from, last, tier + 1, top_child) then stop = true end
+            end
+            for _, g in ipairs(groups) do
                 if stop then break end
-                made = true
-                from = last + 1
+                local contents, size, failed, too_big = {}, 0, false, not g.takes
+                if g.takes then
+                    for _, unit in ipairs(g) do
+                        local got, seg = fetch(builder, unit.seq)
+                        if got == "failed" then failed = true; break end
+                        if seg then
+                            contents[#contents + 1] = seg
+                            size = size + builder:size(seg)
+                            -- Known from now on, so a group that turns out
+                            -- too big isn't downloaded again every day.
+                            if unit.known and not unit.known.n then
+                                unit.known.n = builder:size(seg)
+                                table.insert(result.pack_records, { name = unit.known.name, n = unit.known.n })
+                            end
+                        end
+                        if #g > 1 and size > cap then too_big = true end
+                    end
+                end
+                if failed then
+                    flush()
+                    stop = true
+                elseif too_big then
+                    flush()
+                    from = g.last + 1
+                else
+                    if last and builder:count() + size > cap then flush() end
+                    if not stop then
+                        for _, seg in ipairs(contents) do builder:add(seg) end
+                        last = g.last
+                    end
+                end
             end
+            if not stop then flush() end
             if not made then break end
         end
     end

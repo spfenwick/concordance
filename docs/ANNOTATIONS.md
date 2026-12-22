@@ -122,8 +122,21 @@ Key = `(md5, kind, datetime)`, where `kind` is `rolling` or `paging`.
 - **Collisions.** If a book has several items with the same `datetime`
   (possible after KOHighlights merges, or two very quick bookmarks), those
   items get `datetime` + `pos0` + `pos1` as their key, KOReader's own match
-  rule. Adjusting one of those is then a delete plus an add. The rule is
-  applied the same way on every device, so they agree on keys.
+  rule. Adjusting one of those is then a delete plus an add.
+- **Matching** (`ann/keys.lua`). Which form an item's key has depends on
+  the list its device had, so keys aren't worked out from a list alone: one
+  device can have an item alone at a time while another has two. An item is
+  matched to the records there are, by its content, then as this device
+  last saw it, then by its position; only an item without a record gets a
+  new key. The two forms of key for one position are one item: the newest
+  record gives its content, an edit replaces both, and a deletion deletes
+  both. Every device works this out alike from the same records. (Before,
+  the two forms were taken for two items, and lists grew with each sync.)
+- **Exact copies** (the same time, position, text, note, colour, style and
+  chapter), as that left behind, are taken out of the list without asking.
+  A copy whose note, colour or text differs is kept. Nothing is sent for it.
+- Two devices each making one highlight in the same second is a known
+  limit: only one is kept.
 - The key is sent as a string (`"2026-11-04 09:15:02"` or
   `"2026-11-04 09:15:02|<pos0>|<pos1>"`, PDF coordinates written with fixed
   precision), so receivers never recompute it from data they may hold

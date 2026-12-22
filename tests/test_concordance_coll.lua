@@ -267,6 +267,110 @@ do
     check(a.rc.coll_settings["Later (2)"].concordance_id ~= a.rc.coll_settings.Later.concordance_id, "two collections, two IDs")
 end
 
+-- Names agree on every device, and stop changing ----------------------------------------------
+do
+    --- id -> name shown on a device, as text; and the changes waiting to be sent.
+    local function shown(d)
+        local out = {}
+        for name, st in pairs(d.rc.coll_settings) do out[#out + 1] = tostring(st.concordance_id) .. "=" .. name end
+        table.sort(out)
+        return table.concat(out, "\n")
+    end
+    --- Everyone syncs, in this order, until nothing more is sent (at most n times).
+    local function settle(devs, n, shuffle)
+        for i = 1, n do
+            tick(60)
+            if shuffle then
+                for j = #devs, 2, -1 do
+                    local k = math.random(j)
+                    devs[j], devs[k] = devs[k], devs[j]
+                end
+            end
+            local sent = 0
+            for _, d in ipairs(devs) do
+                d:before()
+                local others = {}
+                for _, o in ipairs(devs) do if o ~= d then others[#others + 1] = o end end
+                sent = sent + d:send(unpack(others))
+                d:after()
+            end
+            if sent == 0 then return i end
+        end
+        return nil
+    end
+    local function agree(devs, what)
+        local rounds = settle(devs, 6)
+        check(rounds, what .. ": the names stop changing")
+        for i = 2, #devs do
+            check(shown(devs[i]) == shown(devs[1]), what .. ": the same names\n" .. shown(devs[1]) .. "\n--\n" .. shown(devs[i]))
+        end
+    end
+    local function devices(tag, n)
+        local devs = {}
+        for i = 1, n do devs[i] = newDev(tag .. i) end
+        return devs
+    end
+
+    -- Two collections renamed to one name.
+    local devs = devices("clash", 2)
+    local x, y = devs[1], devs[2]
+    x.rc:put("One", x:book("n1")); x.rc:put("Two", x:book("n1"))
+    agree(devs, "clash set up")
+    tick(10)
+    x.rc:renameCollection("One", "Same")
+    y.rc:renameCollection("Two", "Same")
+    agree(devs, "clash")
+    check(x.rc.coll.Same and x.rc.coll["Same (2)"] and not x.rc.coll["Same (3)"], "one name each")
+    -- The other one renamed away: the name is free again.
+    tick(10)
+    x.rc:renameCollection("Same", "Other")
+    agree(devs, "name freed")
+    check(x.rc.coll.Same and x.rc.coll.Other and not x.rc.coll["Same (2)"], "the second one gets the name back")
+
+    -- A swap and a chain.
+    devs = devices("swap", 3)
+    x, y = devs[1], devs[2]
+    local file = x:book("n1")
+    for _, name in ipairs({ "A", "B", "C", "D" }) do x.rc:put(name, file) end
+    agree(devs, "swap set up")
+    tick(10)
+    x.rc:renameCollection("A", "tmp"); x.rc:renameCollection("B", "A"); x.rc:renameCollection("tmp", "B")
+    x.rc:renameCollection("D", "E"); x.rc:renameCollection("C", "D")
+    local want = shown(x)
+    agree(devs, "swap and chain")
+    check(shown(x) == want and shown(y) == want, "swapped and moved along, with no \"(2)\"")
+
+    -- Random renames, on 2 to 4 devices, syncing in any order.
+    math.randomseed(20261223)
+    local settled, same = true, true
+    for run = 1, 40 do
+        devs = devices("rand" .. run .. "-", 2 + run % 3)
+        local pool = { "P", "Q", "R", "S (2)", "S" }
+        for _, d in ipairs(devs) do
+            for _ = 1, 2 do
+                local name = pool[math.random(#pool)]
+                if not d.rc.coll[name] then d.rc:addCollection(name) end
+            end
+        end
+        for _ = 1, 3 do
+            for _, d in ipairs(devs) do
+                local names = {}
+                for name in pairs(d.rc.coll) do if name ~= "favorites" then names[#names + 1] = name end end
+                table.sort(names)
+                local new = pool[math.random(#pool)]
+                if #names > 0 and not d.rc.coll[new] then d.rc:renameCollection(names[math.random(#names)], new) end
+            end
+            settle(devs, 1, true)
+        end
+        if not settle(devs, 8, true) then settled = false end
+        for i = 2, #devs do
+            if shown(devs[i]) ~= shown(devs[1]) then same = false end
+        end
+    end
+    check(settled, "random renames: the names always stop changing")
+    check(same, "random renames: the same names on every device")
+end
+
 -- Versions of a book share memberships ---------------------------------------------------------
 do
     local c = newDev("c")

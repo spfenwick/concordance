@@ -9,6 +9,7 @@ local check = S.check
 
 local AnnFormat = require("concordance/ann/format")
 local AnnStore = require("concordance/ann/store")
+local Keys = require("concordance/ann/keys")
 local AnnSync = require("concordance/ann/sync")
 local Codec = require("concordance/core/codec")
 
@@ -275,13 +276,25 @@ do
     local a = { datetime = "2026-01-01 10:00:00", page = xp(1, 1, 0), pos0 = xp(1, 1, 0), pos1 = xp(1, 1, 5) }
     local b = { datetime = "2026-01-01 10:00:01", page = xp(1, 2, 0), pos0 = xp(1, 2, 0), pos1 = xp(1, 2, 5) }
     local c = { datetime = "2026-01-01 10:00:01", page = xp(1, 3, 0), pos0 = xp(1, 3, 0), pos1 = xp(1, 3, 5) }
-    local k = AnnFormat.keys({ a, b, c }, "rolling")
+    local function keysOf(items, kind)
+        local out = {}
+        local snap, copies = Keys.assign(Keys.encode(items, kind, require("ffi/sha2").md5), {}, {}, {}, false, kind)
+        for key, e in pairs(snap) do out[e.index] = key end
+        return out, #copies
+    end
+    local k = keysOf({ a, b, c }, "rolling")
     check(k[1] == a.datetime, "unique creation time is the key")
     check(k[2] ~= k[3] and k[2]:find(b.pos0, 1, true) and k[3]:find(c.pos0, 1, true), "shared second: position added")
-    check(AnnFormat.keys({ c, b, a }, "rolling")[1] == k[3], "keys don't depend on list order")
-    local dup = AnnFormat.keys({ b, deepcopy(b) }, "rolling")
-    check(dup[1] ~= dup[2], "exact duplicates still get distinct keys")
-    local pk = AnnFormat.keys({ { datetime = "d", page = 3, pos0 = { x = 1.00001, y = 2 } }, { datetime = "d", page = 3 } }, "paging")
+    check(keysOf({ c, b, a }, "rolling")[1] == k[3], "keys don't depend on list order")
+    local dup, copies = keysOf({ b, deepcopy(b) }, "rolling")
+    check(copies == 1 and (dup[1] == nil) ~= (dup[2] == nil), "of two exact copies, one has a key")
+    local noted = deepcopy(b)
+    noted.note = "x"
+    dup, copies = keysOf({ b, noted }, "rolling")
+    check(copies == 0 and dup[1] and dup[2] and dup[1] ~= dup[2], "copies with another note get distinct keys")
+    local dup2 = keysOf({ noted, b }, "rolling")
+    check(dup2[1] == dup[2] and dup2[2] == dup[1], "whichever comes first")
+    local pk = keysOf({ { datetime = "d", page = 3, pos0 = { x = 1.00001, y = 2 } }, { datetime = "d", page = 3 } }, "paging")
     check(pk[1] == "d|3|1.000,2.000|" and pk[2] == "d|3||", "paging keys: page and rounded coordinates")
     check(AnnFormat.parseTime("2026-01-02 03:04:05") == os.time{ year = 2026, month = 1, day = 2, hour = 3, min = 4, sec = 5 },
         "local time string to epoch")
@@ -720,6 +733,82 @@ do -- closed books: merged changes written into their sidecars
     B.sync.deps.incognito = nil
 end
 
+do -- a book opened while closed books are written or scanned
+    local B = newDev("B")
+    local list = function() return { { datetime = "2026-01-01 10:00:00", page = xp(1, 1, 0), pos0 = xp(1, 1, 0),
+                                       pos1 = xp(1, 1, 5), drawer = "lighten", text = "one" } } end
+    local files, opened = {}, {}
+    for i = 1, 3 do
+        files["/books/" .. i .. ".epub"] = { partial_md5_checksum = string.rep(tostring(i), 32), annotations = list() }
+    end
+    B.sync.deps.docsettings = {
+        hasSidecarFile = function(_, p) return files[p] ~= nil end,
+        open = function(_, p)
+            opened[p] = (opened[p] or 0) + 1
+            return { readSetting = function(_, k) return files[p][k] end,
+                     saveSetting = function(_, k, v) files[p][k] = v end, flush = function() end }
+        end,
+    }
+    B.sync.deps.lfs = { attributes = function(p) return files[p] and "file" or nil end }
+    B.sync.deps.readhistory = { hist = { { file = "/books/1.epub" }, { file = "/books/2.epub" }, { file = "/books/3.epub" } } }
+    local queue = {}
+    local function run()
+        while #queue > 0 do table.remove(queue, 1)() end
+    end
+    B.sync.deps.schedule = function(_, fn) queue[#queue + 1] = fn end
+    B.sync:scan(); run()
+    check(opened["/books/2.epub"] == 1, "scanned")
+    -- Something new for each of them.
+    local A = newDev("A")
+    for i = 1, 3 do
+        A:open(string.rep(tostring(i), 32)); A:highlight(2, 1, 0, 5); A:close()
+    end
+    B:import(A:export(), A.id)
+    opened = {}
+    check(B.sync:writeAll(), "writing starts")
+    B.ui = { document = { file = "/books/2.epub" } } -- opened before the first step
+    run()
+    check(#files["/books/1.epub"].annotations == 2 and #files["/books/3.epub"].annotations == 2, "the closed ones are written")
+    check(not opened["/books/2.epub"] and #files["/books/2.epub"].annotations == 1, "the one opened since isn't")
+    check(B.store:isPending(string.rep("2", 32), "rolling"), "it's still to do")
+    B.ui = nil
+    opened = {}
+    B.sync:scan()
+    B.ui = { document = { file = "/books/2.epub" } }
+    run()
+    check(opened["/books/1.epub"] and not opened["/books/2.epub"], "nor scanned")
+    B.ui = nil
+    -- Incognito mode turned on half way: nothing more is written.
+    B.sync:writeAll()
+    B.sync.deps.incognito = function() return true end
+    run()
+    check(#files["/books/2.epub"].annotations == 1, "incognito since: not written")
+    B.sync.deps.incognito = nil
+
+    -- Something fails while starting: the next try isn't refused.
+    local toWrite, hist, held = B.store.toWrite, B.sync.deps.readhistory, B.store.held
+    B.store.toWrite = function() error("disk I/O error") end
+    check(B.sync:writeAll() == false, "a failed start is reported")
+    B.store.toWrite = toWrite
+    local done
+    check(B.sync:writeAll(function() done = true end), "writing can start again")
+    run()
+    check(done and #files["/books/2.epub"].annotations == 2, "and writes")
+    B.sync.deps.readhistory = setmetatable({}, { __index = function() error("no history") end })
+    check(B.sync:scan() == false, "a scan that can't start says so")
+    B.sync.deps.readhistory = hist
+    check(B.sync:scan(), "and can be started again")
+    run()
+    B.store.held = function() return { { md5 = M1, kind = "rolling", count = 6, total = 6 } } end
+    local confirm, asked = B.sync.deps.confirm, 0
+    B.sync.deps.confirm = function() error("can't show it") end
+    B.sync:askHeld()
+    B.sync.deps.confirm = function() asked = asked + 1 end
+    B.sync:askHeld()
+    check(asked == 1, "a question that couldn't be shown is asked again")
+    B.sync.deps.confirm, B.store.held = confirm, held
+end
+
 do -- status counts and requeue
     local A = newDev("A")
     A:open(M1, "rolling"); A:highlight(1, 1, 0, 2); tick(); A:highlight(2, 1, 0, 2); tick(); A:close()
@@ -781,6 +870,30 @@ do -- versions with the same body share annotations; others don't
     check(A:export() == nil, "nothing sent back from A")
     check(B:listText(Y) == A:listText(X), "both versions alike")
 
+    -- Many gone from one version, recorded under the other: "Remove
+    -- everywhere" removes them, from the other version here too.
+    do
+        local P, Q = string.rep("c", 32), string.rep("d", 32)
+        local E, F = newDev("E"), newDev("F")
+        join(F, { P, Q })
+        E:open(P, "rolling")
+        for i = 1, 7 do E:highlight(1, i, 0, 5); tick() end
+        E:close()
+        F:import(E:export(), E.id)
+        F:open(P, "rolling"); F:close()
+        F:open(Q, "rolling"); F.ui.annotation.annotations = {}
+        check(F:close() == 7, "all seven gone from the version they weren't made in: held")
+        tick(10)
+        check(F.store:resolveHeld(Q, "rolling", "remove", clock, F.id) == 7, "all seven removed")
+        check(F.store:isPending(P, "rolling"), "still to be taken out of the other version")
+        F:open(P, "rolling")
+        check(#F.ui.annotation.annotations == 0, "which loses them when opened")
+        F:close()
+        F:open(Q, "rolling")
+        check(#F.ui.annotation.annotations == 0, "and they don't come back")
+        F:close()
+    end
+
     -- A device that read both before the link: once linked, each gets the other's.
     local D = newDev("D")
     D:open(Y, "rolling"); D:highlight(5, 1, 0, 5); tick(); D:close()
@@ -833,6 +946,118 @@ do
         "and reach the device with the fast clock")
     A:close()
     clock = real + 20
+end
+
+-- Several highlights with one creation time ------------------------------------------
+
+--- Two devices exchange what they have and open the book, a few times.
+local function rounds(A, B, md5, n)
+    for _ = 1, n do
+        tick(100)
+        local a, b = A:export(), B:export()
+        if a then B:import(a, A.id) end
+        if b then A:import(b, B.id) end
+        A:open(md5); A:close()
+        B:open(md5); B:close()
+    end
+end
+
+do
+    -- First look: one item at T on one device, that and another on the other.
+    local M = string.rep("c1", 16)
+    local A, B = newDev("K1"), newDev("K2")
+    A:open(M); A:highlight(1, 1, 0, 5); A:close()
+    B:open(M); B:highlight(1, 1, 0, 5); B:highlight(1, 2, 0, 5); B:close()
+    rounds(A, B, M, 5)
+    check(#A:sidecar(M) == 2 and #B:sidecar(M) == 2, "one and two items at a time: two on both (" ..
+        #A:sidecar(M) .. ", " .. #B:sidecar(M) .. ")")
+    check(A:listText(M) == B:listText(M), "the same two")
+    check(A:outbox() == 0 and B:outbox() == 0, "and nothing more to send")
+
+    -- The shared one has a record under each key: an edit, and then its
+    -- removal, are of both.
+    tick(10)
+    B:open(M)
+    B:edit(B.ui.annotation.annotations[1], { note = "new" })
+    B:close()
+    rounds(A, B, M, 3)
+    check(#A:sidecar(M) == 2 and A:sidecar(M)[1].note == "new" and A:listText(M) == B:listText(M), "an edit reaches the other")
+    tick(10)
+    A:open(M)
+    A:remove(A.ui.annotation.annotations[1])
+    A:close()
+    rounds(A, B, M, 3)
+    check(#A:sidecar(M) == 1 and #B:sidecar(M) == 1 and B:sidecar(M)[1].text == "text 1.2.0", "removed, it stays removed")
+end
+
+do
+    -- One device removes one of two while the other edits the other.
+    local M = string.rep("c2", 16)
+    local A, B = newDev("K3"), newDev("K4")
+    A:open(M); A:highlight(1, 1, 0, 5); A:highlight(1, 2, 0, 5); A:close()
+    rounds(A, B, M, 2)
+    check(#B:sidecar(M) == 2, "both arrive")
+    tick(10)
+    A:open(M); A:remove(A.ui.annotation.annotations[2]); A:close()
+    B:open(M); B:edit(B.ui.annotation.annotations[1], { note = "kept" }); B:close()
+    rounds(A, B, M, 5)
+    check(#A:sidecar(M) == 1 and #B:sidecar(M) == 1 and A:sidecar(M)[1].note == "kept" and B:sidecar(M)[1].note == "kept",
+        "one removed, the other edited: one left, with the note, on both (" .. #A:sidecar(M) .. ", " .. #B:sidecar(M) .. ")")
+end
+
+do
+    -- Copies made by an earlier version: exact ones go, without a question
+    -- or a deletion sent; one with its own note stays.
+    local M = string.rep("c3", 16)
+    local A, B = newDev("K5"), newDev("K6")
+    A:open(M); A:highlight(1, 1, 0, 5); A:highlight(1, 2, 0, 5); A:close()
+    rounds(A, B, M, 2)
+    local list = B:sidecar(M)
+    for _ = 1, 8 do list[#list + 1] = deepcopy(list[1]) end
+    local c = S.SQ3.open(B.store.state_path)
+    local key = c:rowexec("SELECT min(key) FROM ann_local")
+    for i = 2, 9 do
+        c:exec(string.format("INSERT INTO ann_local SELECT md5, kind, key || '#%d', hash, upd FROM ann_local WHERE key = '%s';", i, key))
+    end
+    c:close()
+    local before = B:merged(M)
+    B:open(M); B:close()
+    check(#B:sidecar(M) == 2 and B:listText(M) == A:listText(M), "exact copies are removed: " .. #B:sidecar(M))
+    check(#B.store:held() == 0 and B:outbox() == 0 and B:merged(M) == before, "nothing asked, nothing sent")
+    list = B:sidecar(M)
+    list[3] = deepcopy(list[1])
+    list[3].note = "my own"
+    rounds(A, B, M, 3)
+    check(#A:sidecar(M) == 3 and #B:sidecar(M) == 3, "a copy with another note is kept, on both")
+end
+
+-- Answering "Remove everywhere" --------------------------------------------------------
+do
+    -- The removed highlights were recorded by a device whose clock runs ahead.
+    local M = string.rep("c4", 16)
+    local A, B = newDev("R1"), newDev("R2")
+    local real = clock
+    clock = real + 100000
+    A:open(M)
+    for p = 1, 12 do A:highlight(1, p, 0, 5); tick() end
+    A:close()
+    local seg = A:export()
+    clock = real
+    B:import(seg, A.id)
+    B:open(M)
+    check(#B.ui.annotation.annotations == 12, "twelve arrive")
+    B.ui.annotation.annotations = {}
+    B:close()
+    local h = B.store:held()[1]
+    check(h and h.count == 12, "their removal waits for an answer")
+    check(B.store:resolveHeld(M, "rolling", "remove", clock, B.id) == 12, "all twelve are removed, whatever the clocks say")
+    B:open(M)
+    check(#B.ui.annotation.annotations == 0, "and don't come back")
+    B:close()
+    A:import(B:export(), B.id)
+    A:open(M)
+    check(#A.ui.annotation.annotations == 0, "removed on the other device too")
+    A:close()
 end
 
 S.finish("concordance annotation tests")

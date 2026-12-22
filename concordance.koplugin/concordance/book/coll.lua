@@ -391,12 +391,42 @@ function CollSync:_refreshUI()
     if fm and fm.file_chooser then fm.file_chooser:refreshPath() end
 end
 
---- A name not used by another collection (mine: the collection's own name).
-local function freeName(rc, name, mine)
-    if not rc.coll[name] or name == mine then return name end
-    local n = 2
-    while rc.coll[name .. " (" .. n .. ")"] and name .. " (" .. n .. ")" ~= mine do n = n + 1 end
-    return name .. " (" .. n .. ")"
+--- The name each collection is shown under: { [id] = name }. KOReader has
+-- one collection per name, so of several with the same name in the merged
+-- state, one gets it and the others "Name (2)" and so on. Worked out from
+-- the merged state alone, so it's the same on every device, and never sent:
+-- if every device sent the names it made up, they'd go on answering each
+-- other. reserved: names taken by collections that aren't in it.
+function CollSync:_shownNames(merged, reserved)
+    local ids = {}
+    for id, m in pairs(merged) do
+        if id ~= FAV and not m.deleted and m.name then ids[#ids + 1] = id end
+    end
+    -- The one made with the name first, then the one that's had it longest.
+    local made = {}
+    for _, id in ipairs(ids) do made[id] = self.deps.store.md5(merged[id].name):sub(1, 16) == id end
+    table.sort(ids, function(a, b)
+        if made[a] ~= made[b] then return made[a] end
+        if merged[a].updated ~= merged[b].updated then return merged[a].updated < merged[b].updated end
+        return a < b
+    end)
+    local shown, taken, rest = {}, {}, {}
+    for name in pairs(reserved) do taken[name] = true end
+    for _, id in ipairs(ids) do
+        local name = merged[id].name
+        if taken[name] then
+            rest[#rest + 1] = id
+        else
+            shown[id], taken[name] = name, true
+        end
+    end
+    for _, id in ipairs(rest) do
+        local n = 2
+        while taken[merged[id].name .. " (" .. n .. ")"] do n = n + 1 end
+        shown[id] = merged[id].name .. " (" .. n .. ")"
+        taken[shown[id]] = true
+    end
+    return shown
 end
 
 --- Brings KOReader's collections in line with the merged state: collections
@@ -419,33 +449,50 @@ function CollSync:apply(force, only)
     -- Removals, then renames, then new collections, so names freed are
     -- free for the others.
     local merged = store:collections()
+    local reserved = { [FAV] = true }
+    for id, name in pairs(names) do
+        if not merged[id] then reserved[name] = true end
+    end
+    local shown = self:_shownNames(merged, reserved)
     local order = {}
     for id in pairs(merged) do order[#order + 1] = id end
     table.sort(order)
-    for pass = 1, 3 do
-        for _, id in ipairs(order) do
-            local m = merged[id]
-            local cur = names[id]
-            if pass == 1 and m.deleted then
-                if cur and id ~= FAV then
-                    rc:removeCollection(cur)
-                    names[id] = nil
-                    n = n + 1
-                end
-            elseif pass > 1 and not m.deleted and id ~= FAV and m.name and cur ~= m.name
-                    and (cur ~= nil) == (pass == 2) then
-                local name = freeName(rc, m.name, cur)
-                if cur then
-                    if name ~= cur then rc:renameCollection(cur, name) end
-                else
-                    rc:addCollection(name)
-                end
-                if name ~= cur then
-                    rc.coll_settings[name].concordance_id = id
-                    names[id] = name
-                    n = n + 1
+    for _, id in ipairs(order) do
+        if merged[id].deleted and names[id] and id ~= FAV then
+            rc:removeCollection(names[id])
+            names[id] = nil
+            n = n + 1
+        end
+    end
+    -- In two steps, as a new name can be another's old one (two that
+    -- swapped names): first out of the way, then to the new names.
+    local moving = {}
+    for _, id in ipairs(order) do
+        if shown[id] and names[id] and names[id] ~= shown[id] then moving[#moving + 1] = id end
+    end
+    for _, id in ipairs(moving) do
+        if rc.coll[shown[id]] then
+            for _, other in ipairs(moving) do
+                if names[other] == shown[id] then
+                    local tmp = shown[other] .. " …"
+                    while rc.coll[tmp] do tmp = tmp .. "…" end
+                    rc:renameCollection(names[other], tmp)
+                    names[other] = tmp
                 end
             end
+        end
+    end
+    for _, id in ipairs(moving) do
+        rc:renameCollection(names[id], shown[id])
+        names[id] = shown[id]
+        n = n + 1
+    end
+    for _, id in ipairs(order) do
+        if shown[id] and not names[id] then
+            rc:addCollection(shown[id])
+            rc.coll_settings[shown[id]].concordance_id = id
+            names[id] = shown[id]
+            n = n + 1
         end
     end
 
@@ -478,7 +525,12 @@ function CollSync:apply(force, only)
     end
     if n > 0 then
         rc:write()
-        self:observe() -- what's there now is this device's copy
+        -- What's there now is this device's copy. The names first: one made
+        -- up here ("Name (2)") isn't a rename to send.
+        local values = {}
+        for id in pairs(shown) do values[propOf(id)] = { name = names[id] } end
+        store:appliedMany({ { md5 = COLLS, values = values } })
+        self:observe()
         local rok, rerr = pcall(self._refreshUI, self)
         if not rok then
             self.log.warn("Concordance: redrawing after collections changed failed:", rerr)

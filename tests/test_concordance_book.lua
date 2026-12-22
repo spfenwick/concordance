@@ -296,6 +296,54 @@ do
     check(same and results[1] == "(cleared)", "every order gives the same state (" .. table.concat(results, ",") .. ")")
 end
 
+-- A book opened while closed books are read or written ---------------------------------------
+do
+    local a, b = newDev("midway-a"), newDev("midway-b")
+    local pa, pb = {}, {}
+    for i = 1, 2 do
+        local function data()
+            return { partial_md5_checksum = string.rep("e" .. i, 16), doc_props = { title = "T" .. i },
+                     summary = { status = "reading", modified = "2026-01-01" } }
+        end
+        pa[i], pb[i] = a:book("o" .. i, data()), b:book("o" .. i, data())
+    end
+    a.sync:refresh(); a:run()
+    b.sync:refresh(); b:run()
+    tick(100)
+    for i = 1, 2 do
+        local d = readSidecar(pa[i])
+        d.summary = { status = "complete", modified = os.date("%Y-%m-%d", clock) }
+        writeSidecar(pa[i], d)
+    end
+    a.sync:refresh(); a:run()
+    a:send(b)
+    check(b.sync:writeAll(), "writing starts")
+    b.ui = { document = { file = pb[2] } }
+    b:run()
+    check(readSidecar(pb[1]).summary.status == "complete", "the closed one is written")
+    check(readSidecar(pb[2]).summary.status == "reading", "the one opened since isn't")
+    check(#b.store:toWrite() == 1, "it's still to do")
+    b.ui = nil
+    -- Its sidecar changes and it's opened once the reading has started.
+    local d = readSidecar(pb[2])
+    d.summary.rating = 4
+    writeSidecar(pb[2], d)
+    b.sync:refresh()
+    b.ui = { document = { file = pb[2] } }
+    b:run()
+    check(b:merged(string.rep("e2", 16), "rating") == nil, "nor read")
+    b.ui = nil
+
+    -- Something fails while starting: the next try isn't refused.
+    local files, toWrite = b.store.files, b.store.toWrite
+    b.store.files = function() error("disk I/O error") end
+    b.store.toWrite = b.store.files
+    check(b.sync:refresh() == false and b.sync:writeAll() == false, "a failed start is reported")
+    b.store.files, b.store.toWrite = files, toWrite
+    check(b.sync:refresh() and b.sync:writeAll(), "and both can start again")
+    b:run()
+end
+
 -- Closed books: refresh and writes ---------------------------------------------------------
 do
     local a, b = newDev("closed-a"), newDev("closed-b")
@@ -714,6 +762,21 @@ do
     close(b, ub)
     check(b:merged(MD, "progress") == BookFormat.progressValue(0.6), "moved and back: the place it ended at")
     b:send(a)
+
+    -- A cleared progress is taken out of a book without a status.
+    do
+        local c, d = newDev("prog-c"), newDev("prog-d")
+        local MD4 = string.rep("7", 32)
+        local pd = d:book("cleared", { partial_md5_checksum = MD4, percent_finished = 0.3, last_page = 3 })
+        d.sync:refresh(); d:run(); d:send(c)
+        check(d:merged(MD4, "progress") ~= nil, "progress without a status is known")
+        c.store:observe{ md5 = MD4, values = { progress = 0.5 }, now = clock + 5, device = c.name }
+        c.store:observe{ md5 = MD4, values = { progress = false }, now = clock + 6, device = c.name }
+        c:send(d)
+        d.sync:writeAll(); d:run()
+        check(readSidecar(pd).percent_finished == nil, "a cleared progress is removed though there's no status")
+        check(d.store:counts().write == 0, "and that's done")
+    end
 
     -- Not into a book without a status (ZenOS would show it as being read).
     local MD3 = string.rep("8", 32)

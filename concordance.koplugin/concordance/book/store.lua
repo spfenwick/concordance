@@ -225,13 +225,14 @@ end
 
 -- Is anything to be written into this book while it's closed? The reading
 -- progress only goes into a book with a status here: ZenOS takes a book
--- without one but with a percentage for one being read.
+-- without one but with a percentage for one being read. (Clearing it there
+-- is right, for the same reason.)
 local function updateWrite(conn, md5, merged, loc)
     local write = false
     local has_status = loc.status ~= nil and loc.status ~= ""
     for prop, m in pairs(merged) do
         if BookFormat.CLOSED_PROPS[prop] and loc[prop] ~= nil and differs(m, loc[prop])
-                and (prop ~= BookFormat.PROGRESS or has_status) then
+                and (prop ~= BookFormat.PROGRESS or has_status or m.deleted) then
             write = true
             break
         end

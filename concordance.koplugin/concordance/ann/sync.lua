@@ -243,6 +243,27 @@ end
 
 -- Closed books -------------------------------------------------------------------------------
 
+--- The open book's file, or nil. Asked for again before each closed book is
+-- read or written: that's done over many UI ticks, and one of them can be
+-- opened in between. KOReader then has its list in memory and saves that
+-- one, so what was written into the sidecar would look removed here.
+function AnnSync:_openFile()
+    local ui = self:_readerUI()
+    return ui and ui.document and ui.document.file
+end
+
+--- Starts work that takes many UI ticks: sets self[flag], and clears it
+-- again if fn fails (left set, the work would be refused until a restart).
+-- Returns fn's result, or nil if it failed.
+function AnnSync:_start(flag, fn, id, what)
+    self[flag] = true
+    local ok, res = pcall(fn)
+    if ok then return res end
+    self[flag] = false
+    self.log.warn("Concordance:", what, "-", res)
+    Problems.report(id, what, res)
+end
+
 function AnnSync:_bookList()
     if self.deps.booklist then return self.deps.booklist end
     local ok, BookList = pcall(require, "ui/widget/booklist")
@@ -283,6 +304,7 @@ function AnnSync:writeClosed(path, md5, kind)
             local item = list[op.index]
             for k in pairs(item) do item[k] = nil end
             for k, v in pairs(op.item) do item[k] = v end
+            if kind == "paging" then item.pageno = item.page end
         elseif op.op == "remove" then
             removals[#removals + 1] = op.index
         end
@@ -313,13 +335,9 @@ function AnnSync:writeAll(done)
     -- (the changes stay to do; the next sync writes them).
     if self:_incognito() then return false end
     if self.writing then return false end
-    self.writing = true
-    local ui = self:_readerUI()
-    local open_file = ui and ui.document and ui.document.file
-    local list = {}
-    for _, w in ipairs(self.deps.store:toWrite()) do
-        if w.path ~= open_file then list[#list + 1] = w end
-    end
+    local list = self:_start("writing", function() return self.deps.store:toWrite() end,
+        "ann:write-start", "Writing highlights into books that aren't open couldn't start")
+    if not list then return false end
     local i, written, held = 0, 0, 0
     local function step()
         for _ = 1, AnnSync.SCAN_CHUNK do
@@ -331,7 +349,11 @@ function AnnSync:writeAll(done)
                 if done then done(written, held) end
                 return
             end
-            local ok, n, h = pcall(self.writeClosed, self, w.path, w.md5, w.kind)
+            local ok, n, h = pcall(function()
+                -- Left to do: opening the book applies it, else the next sync.
+                if w.path == self:_openFile() or self:_incognito() then return 0, 0 end
+                return self:writeClosed(w.path, w.md5, w.kind)
+            end)
             if ok then
                 written, held = written + n, held + h
             else
@@ -391,20 +413,19 @@ function AnnSync:askHeld()
     if self.asking then return end
     local held = self.deps.store:held()
     if #held == 0 then return end
-    self.asking = true
     local i = 0
     local function nextOne()
         i = i + 1
         local h = held[i]
         if not h then self.asking = false; return end
-        self:_ask(h, function(answer)
-            if answer then
-                self:resolve(h, answer)
+        self:_start("asking", function()
+            self:_ask(h, function(answer)
+                if not answer then self.asking = false; return end
+                self:_start("asking", function() self:resolve(h, answer); return true end,
+                    "ann:held", "Carrying out the answer about removed highlights failed")
                 nextOne()
-            else
-                self.asking = false
-            end
-        end)
+            end)
+        end, "ann:ask", "Asking about removed highlights failed")
     end
     nextOne()
 end
@@ -450,22 +471,23 @@ end
 -- close. done({ books, lists, held }) when finished.
 function AnnSync:scan(done)
     if self.scanning then return false end
-    self.scanning = true
     local deps = self.deps
-    local DocSettings = deps.docsettings or require("docsettings")
-    local lfs = deps.lfs or require("libs/libkoreader-lfs")
-    local hist = (deps.readhistory or require("readhistory")).hist or {}
-    local files = {}
-    for _, h in ipairs(hist) do
-        if type(h.file) == "string" then files[#files + 1] = h.file end
-    end
-    local ui = self:_readerUI()
-    local open_file = ui and ui.document and ui.document.file
+    local DocSettings, lfs
+    local files = self:_start("scanning", function()
+        DocSettings = deps.docsettings or require("docsettings")
+        lfs = deps.lfs or require("libs/libkoreader-lfs")
+        local list = {}
+        for _, h in ipairs((deps.readhistory or require("readhistory")).hist or {}) do
+            if type(h.file) == "string" then list[#list + 1] = h.file end
+        end
+        return list
+    end, "ann:scan", "Reading the highlights of books in the history failed")
+    if not files then return false end
     local stats = { books = 0, lists = 0, held = 0 }
     local i = 0
 
     local function scanFile(path)
-        if path == open_file or lfs.attributes(path, "mode") ~= "file" then return end
+        if path == self:_openFile() or lfs.attributes(path, "mode") ~= "file" then return end
         if not DocSettings:hasSidecarFile(path) then return end
         local ds = DocSettings:open(path)
         local md5 = ds:readSetting("partial_md5_checksum")

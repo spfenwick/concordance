@@ -266,10 +266,13 @@ When things are looked at and applied:
   collection views keep their own copy and write it when closed; retried
   every 2 seconds for 3 minutes): removals, then renames, then new
   collections, so names freed are free for the others; then books are put
-  in and taken out. KOReader allows one collection per name: a collection
-  arriving with a name taken here by another is given a free one
-  ("Name (2)"), which is then a rename like any other, so every device
-  ends up with the same names.
+  in and taken out. KOReader allows one collection per name: of several
+  with the same name in the merged state, one is shown under it (the one
+  made with that name, else the one that's had it longest) and the others
+  as "Name (2)" and so on. Every device works that out alike, and those
+  names are recorded as what this device shows, not sent as renames: when
+  they were, devices went on answering each other with new ones. When the
+  name is free again, the next one gets it.
 - **When a book is opened**, it's put in the collections it belongs to.
 - Books are found where book data knows them (books opened on this device)
   and among books already in collections. A book on this device that's
