@@ -213,6 +213,10 @@ statistics plugin and lua-ljsqlite3 from KOReader's sources: set
 `KOREADER_SRC` to a folder with `koreader/` and `koreader-base/` checkouts,
 or the script clones them into `.cache/`.
 
+Settings sync's lock, for WebDAV servers that ignore `If-Match`, is tested
+against rclone too (`tests/test_concordance_settings_dav.lua`, in
+`scripts/test-concordance.sh`).
+
 The Dropbox transport is tested against an in-memory Dropbox that answers
 as the real one does (`tests/test_concordance_dropbox.lua`, plain LuaJIT,
 in `scripts/test.sh`).

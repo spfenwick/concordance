@@ -174,7 +174,7 @@ Tools → Concordance → **Status** shows how many books are known in more than
 | Statistics missing on a device | Concordance → More → Troubleshooting → Rebuild from server (adds only, never deletes) |
 | Device restored from another device's backup | Concordance → More → Troubleshooting → Reset device ID |
 | "Removed highlights waiting for you" in the menu | Choose whether to restore them here or remove them everywhere |
-| Pulled settings waiting for a restart | Restart KOReader, or discard them from the menu to keep this device's settings |
+| Pulled settings waiting for a restart | Restart KOReader, or discard them from the menu to keep this device's settings until the next settings sync |
 | Moving to another server | Copy the whole folder to the new server, then choose it under Concordance → Server on each device |
 
 Things to avoid:

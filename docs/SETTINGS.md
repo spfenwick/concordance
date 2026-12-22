@@ -101,6 +101,29 @@ file:
   (`?`).
 - **Changed on one side, deleted on the other:** the change is kept.
 
+**Links** in KOReader's folder (symbolic links, on devices that have them)
+aren't followed: a linked file, or files in a linked folder, are neither
+sent nor changed nor taken as deleted. The log says which were skipped.
+`sync.txt` itself may be a link.
+
+**Two devices syncing at the same time** don't write over each other's
+changes. A sync sends its files at the end, together:
+
+1. It looks at each file on the server that it would replace or delete. If
+   that isn't the version in the file list, another device put it there, so
+   the sync starts again and treats it as changed on both sides.
+2. It checks that the file list hasn't changed since it started.
+3. It sends each file only if the server still has the version it looked
+   at, then the file list the same way. Files are deleted last.
+
+Dropbox and most WebDAV servers do the check in step 3 themselves. Some
+WebDAV servers don't (rclone, for one): the sync finds out with a small
+test file, and then holds a lock while it sends, the file `sending.lock` in
+the sync folder. Another device syncing then is told to try again in a
+moment. A sync that was stopped leaves its lock: the same device just goes
+on at its next sync, others can after 15 minutes. **All devices need this
+version:** older ones neither check nor look for the lock.
+
 **Files only ever pulled** (lines starting with `<`, such as fonts) come
 from the server's `files/` folder (put them there yourself, e.g. fonts in
 `files/fonts/`) and are never uploaded or deleted: a file is downloaded
@@ -126,7 +149,10 @@ any plugin reads them, because KOReader keeps files like `gestures.lua` in
 memory and would otherwise write the old values back. A sync that pulls
 settings asks to restart. Until then a full sync is refused (it would send
 the old ones back), and the menu offers to discard them, which keeps this
-device's settings; the next sync sends them.
+device's settings for now. Discarding changes nothing on the server, and
+the next sync pulls the server's settings again. To keep this device's
+instead, change them here after discarding: the next sync then asks which
+to keep.
 
 Before a sync, KOReader saves its settings, so what's synced is what's in
 use. Files are downloaded to a temporary name and then put in place, so a
@@ -137,7 +163,9 @@ file in use (such as a font) is replaced rather than rewritten.
 A folder on the server without `manifest.tsv` is new to the sync (or not
 copied there yet). What a device remembers from its last sync is about
 another folder then, so it's set aside: the sync is like a first sync,
-uploading this device's files and deleting nothing. (Earlier, every file
+uploading this device's files and deleting nothing. A different version of
+a file already in the folder is replaced, and saved in this device's
+`conflicts/`. (Earlier, every file
 synced before looked deleted on the server, and was deleted here.)
 
 ## The first sync
@@ -145,8 +173,9 @@ synced before looked deleted on the server, and was deleted here.)
 - The first device to sync adds its files to the manifest. On Dropbox,
   files the scripts already put there aren't uploaded again if they're the
   same: the plugin checks them against Dropbox's checksums ("already on the
-  server" in the preview). Others are uploaded. On WebDAV, which has no
-  checksums, they're all uploaded once.
+  server" in the preview). Others are uploaded. WebDAV has no checksums, so
+  a file already there is downloaded to compare it, and uploaded if it
+  differs.
 - Sync first from the device whose settings you want to keep; other
   devices then download what's different, and where both had a file that
   differs, they ask which to keep (choose **Keep the server's versions**
@@ -156,5 +185,7 @@ synced before looked deleted on the server, and was deleted here.)
 
 - Dropbox and WebDAV only (Cloud storage's FTP isn't supported).
 - On Dropbox, files over 150 MB can't be uploaded.
+- A download slower than 8 KB a second on average is given up after a
+  minute.
 - File names can't contain tabs or line breaks.
 - Device clocks decide which change is newer ("Keep the newest versions").

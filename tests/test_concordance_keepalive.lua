@@ -87,6 +87,34 @@ check(dav:get("devices/f1", tmp .. "/again") and S.readFile(tmp .. "/again") == 
 
 -- A server that isn't there: an error, not a hang or a crash.
 http.close()
+-- Settings sync's own requests (settings/remote.lua), over the same LuaSocket.
+do
+    package.loaded["socketutil"] = package.loaded["socketutil"] or { FILE_BLOCK_TIMEOUT = 15, FILE_TOTAL_TIMEOUT = 60,
+        set_timeout = function() end, reset_timeout = function() end }
+    local Remote = require("concordance/settings/remote")
+    local mime = require("mime")
+    local remote = Remote.new({ type = "webdav", address = server.url, username = "u", password = "p" }, "/KOReader/Files")
+    if not pcall(remote.authHeaders, remote) then
+        package.loaded["ffi/sha2"] = { bin_to_base64 = function(s) return (mime.b64(s)) end }
+    end
+    local empty = tmp .. "/empty"
+    S.writeFile(empty, "")
+    check(remote:startSending{ token = "aa", device = "Kobo", versioned = true } and remote.lock, "settings: locked")
+    check(remote:mkdirs("files/a b") and remote:put("files/a b/f", up, { create = true })
+        and remote:put("files/a b/empty", empty, {}), "settings: uploads")
+    local down = tmp .. "/settings-down"
+    local got, version = remote:get("files/a b/f", down)
+    check(got and version and S.readFile(down) == body, "settings: a download, whole")
+    check(remote:get("files/a b/empty", down) and S.readFile(down) == "", "settings: an empty file")
+    local none, why = remote:get("files/none", down)
+    check(not none and why == "not_found", "settings: a missing file: " .. tostring(why))
+    local files = remote:list("files")
+    check(files and files["a b/f"] and files["a b/f"].size == #body, "settings: listed")
+    check(remote:delete("files/a b/f") and remote:keepSending(true), "settings: deleted")
+    remote:stopSending()
+    check(S.readFile(tmp .. "/server/KOReader/Files/sending.lock") == nil, "settings: the lock given back")
+end
+
 server.stop()
 S.sleep(0.3)
 local gone, gerr = dav:get("devices/f1", tmp .. "/gone")

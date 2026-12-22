@@ -343,6 +343,15 @@ The web app has no request tests yet. Add `tests/test_app.py` with Starlette's t
 
 ### Phase 3: settings sync
 
+**Status:** done. Choices made on the way:
+
+- **H7 (1):** a file about to be replaced is downloaded first and compared with the file list, rather than relying on versions from a listing: a listing can't tell a version another device has just put there from the one in the file list. New files skip this where the server only makes them if they aren't there.
+- **H7 (1), servers without conditional writes:** a lock file. rclone ignores `If-Match` and `If-None-Match`, and its `MKCOL` succeeds for a folder that exists, so the lock is made with `MOVE` and `Overwrite: F`. A small `PUT` that must fail shows whether a server needs it.
+- **H6:** redirects are followed for downloads, without the login on another server. The total timeout only stops downloads slower than 8 KB/s, as a plain 60 seconds would stop big dictionaries that work now.
+- **M14:** files behind a link are left alone on both sides. Just not scanning them would have made synced ones look deleted, on every device.
+- **From phase 4:** `Remote.copyFile` checks its writes, a losing version that can't be saved isn't overwritten, and `pending.tsv` is saved before `state.tsv`.
+- **Left from M15:** `canRun` and `plugins_disabled.statistics`, and `Concordance.trigger`'s scan and toast. They're about reading sync, and in none of the phases yet.
+
 | Fix | Size | What to do | Test |
 | --- | --- | --- | --- |
 | H7 (1) | L | Fetch the manifest's version just before sending files, and stop if it moved. Capture per-file ETags/revs in `settings/remote.lua`'s `list()` so updates use `If-Match` / Dropbox `update` and new files use `If-None-Match: *` / Dropbox `add` (`strict_conflict = true`), and delete remote files only after the manifest is saved. A folder on a server without conditional writes needs a lock file or a copy of the replaced file—test the fallback explicitly against `rclone`. | Another device syncs in between: its edit is still there or held as a conflict (both conditional and fallback paths). |
@@ -354,8 +363,8 @@ The web app has no request tests yet. Add `tests/test_app.py` with Starlette's t
 
 C2 and H4, with the H15 parsing parts, as they share the same error handling.
 
-1. Add one helper to `Util` that writes a file, checks `write` and `close`, and removes a partial file. Use it in `Pack`, the four exports, the download sinks, `copyFile` and `writeOwnMeta` (M).
-2. Save `pending.tsv` before `state.tsv`, and don't overwrite the losing version when its copy failed (S).
+1. Add one helper to `Util` that writes a file, checks `write` and `close`, and removes a partial file. Use it in `Pack`, the four exports, the download sinks (settings sync's are done), `writeOwnMeta` (M). `copyFile` was done in phase 3.
+2. (Done in phase 3.) Save `pending.tsv` before `state.tsv`, and don't overwrite the losing version when its copy failed (S).
 3. Have `Zstd.decompressFile` say whether the file or the disk was at fault. Only a bad file goes in `bad_segments`. Do the same in `ingest.lua` (M).
 4. In `Codec.decodeNumber`, refuse malformed and infinite numbers, so a bad segment counts as bad instead of stopping every sync (S). Run `scripts/sync-dump-codec.sh` after.
 5. Refuse negative times in `parseTime` (M7) (S).

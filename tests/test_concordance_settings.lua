@@ -666,6 +666,205 @@ do
         and read(M.kodir .. "/settings/concordance/device.lua") == 'return { device_id = "M" }\n', "M unchanged\n" .. r.log)
 end
 
+-- Two devices syncing at the same time (tests/concordance/settings_race.lua):
+-- the server refuses writes over another version.
+do
+    package.path = "tests/concordance/?.lua;" .. package.path
+    local Race = require("settings_race")
+    local race_dir = base .. "/race-server"
+    local points = Race.run{
+        check = check, base = base .. "/race-devices",
+        remote = function(root)
+            return Remote.new({ type = "folder", address = race_dir, versioner = md5 }, root)
+        end,
+        read = function(root, path) return read(race_dir .. root .. "/" .. path) end,
+    }
+    check(points > 30, "B syncs at every point of A's sync: " .. points)
+end
+
+-- Discarding pulled settings: files new here, changed and deleted.
+do
+    local dir = base .. "/discard"
+    local function dsync(dev, opts)
+        return Engine.sync({ paths = dev.paths, device = dev.name,
+            remote = Remote.new({ type = "folder", address = dir, versioner = md5 }, ROOT) }, opts)
+    end
+    local function server_has(name) return read(dir .. ROOT .. "/files/settings/s/" .. name) end
+    local X, Y = device("DX"), device("DY")
+    write(X.paths.list, "/settings/s/**\n")
+    write(X.kodir .. "/settings/s/changed.lua", "1\n")
+    write(X.kodir .. "/settings/s/deleted.lua", "1\n")
+    dsync(X)
+    dsync(Y)
+    Engine.applyPending(Y.paths)
+    write(X.kodir .. "/settings/s/changed.lua", "2, longer\n")
+    write(X.kodir .. "/settings/s/new.lua", "new\n")
+    os.remove(X.kodir .. "/settings/s/deleted.lua")
+    dsync(X)
+    local function pulledAll(what)
+        local res = dsync(Y)
+        check(res.pending and res.downloaded == 2 and res.deleted_here == 1 and res.uploaded == 0
+            and res.deleted_server == 0 and #res.held == 0, what .. "\n" .. res.log)
+        check(server_has("new.lua") == "new\n" and server_has("changed.lua") == "2, longer\n"
+            and not server_has("deleted.lua"), what .. ": the server's files as they were")
+    end
+    pulledAll("pulled")
+    check(Engine.discardPending(Y.paths) == true and not Engine.isPending(Y.paths) and not exists(Y.paths.staging),
+        "discarded, with the staged files")
+    check(read(Y.kodir .. "/settings/s/changed.lua") == "1\n" and exists(Y.kodir .. "/settings/s/deleted.lua")
+        and not exists(Y.kodir .. "/settings/s/new.lua"), "the device's files as they were")
+    pulledAll("pulled again after discarding")
+
+    -- Waiting since before the update: no note of what the state was.
+    local text = read(Y.paths.pending):gsub("(%a+\t[^\t\n]+)[^\n]*", "%1")
+    write(Y.paths.pending, text)
+    check(text:find("copy\tsettings/s/new.lua\n", 1, true), "as an older version wrote it")
+    Engine.discardPending(Y.paths)
+    r = dsync(Y)
+    check(r.uploaded == 0 and r.deleted_server == 0 and r.downloaded == 1 and r.deleted_here == 1
+        and #r.held == 1 and r.held[1].path == "settings/s/changed.lua",
+        "from an older version: nothing sent or deleted on the server; asks about the changed one\n" .. r.log)
+    -- Settling the conflict while they wait, then discarding: asked again.
+    dsync(Y, { resolve = "server", only = { "settings/s/changed.lua" } })
+    Engine.discardPending(Y.paths)
+    r = dsync(Y)
+    check(#r.held == 1 and r.uploaded == 0, "a settled conflict discarded is asked about again\n" .. r.log)
+end
+
+-- Links in KOReader's folder: not followed, and what's behind them neither
+-- sent nor taken as deleted.
+do
+    local dir = base .. "/links"
+    local function lsync(dev)
+        return Engine.sync({ paths = dev.paths, device = dev.name,
+            remote = Remote.new({ type = "folder", address = dir, versioner = md5 }, ROOT) })
+    end
+    local X, Y = device("LX"), device("LY")
+    write(X.paths.list, "/styletweaks/**\n/patches/2-x.lua\n")
+    write(X.kodir .. "/styletweaks/sub/a.css", "a\n")
+    write(X.kodir .. "/patches/2-x.lua", "-- x\n")
+    lsync(X)
+    lsync(Y)
+    -- Now both are links on X, and there's one out of KOReader's folder.
+    write(base .. "/outside/secret.css", "secret\n")
+    os.execute("mv " .. q(X.kodir .. "/styletweaks/sub") .. " " .. q(base .. "/moved-sub")
+        .. " && ln -s " .. q(base .. "/moved-sub") .. " " .. q(X.kodir .. "/styletweaks/sub")
+        .. " && ln -s " .. q(base .. "/outside") .. " " .. q(X.kodir .. "/styletweaks/out")
+        .. " && ln -s . " .. q(X.kodir .. "/styletweaks/loop")
+        .. " && mv " .. q(X.kodir .. "/patches") .. " " .. q(base .. "/moved-patches")
+        .. " && ln -s " .. q(base .. "/moved-patches") .. " " .. q(X.kodir .. "/patches"))
+    r = lsync(X)
+    check(not r.fatal and #r.errors == 0 and r.uploaded == 0 and r.deleted_server == 0 and r.downloaded == 0,
+        "links: nothing sent, nothing deleted\n" .. r.log)
+    check(not exists(dir .. ROOT .. "/files/styletweaks/out") and not exists(dir .. ROOT .. "/files/styletweaks/loop"),
+        "what links lead to isn't sent")
+    check(r.log:find("styletweaks/out: a link, not synced", 1, true) and r.log:find("patches: a link, not synced", 1, true),
+        "the log says so\n" .. r.log)
+    -- Y's changes and deletions don't reach through the links.
+    write(Y.kodir .. "/styletweaks/sub/a.css", "a, changed\n")
+    os.remove(Y.kodir .. "/patches/2-x.lua")
+    lsync(Y)
+    r = lsync(X)
+    check(r.downloaded == 0 and r.deleted_here == 0 and read(base .. "/moved-sub/a.css") == "a\n"
+        and exists(base .. "/moved-patches/2-x.lua"), "nothing written or deleted through a link\n" .. r.log)
+end
+
+-- A file deleted on another device that can't be deleted here: tried again,
+-- not sent back.
+do
+    local dir = base .. "/undeletable"
+    local function usync(dev)
+        return Engine.sync({ paths = dev.paths, device = dev.name,
+            remote = Remote.new({ type = "folder", address = dir, versioner = md5 }, ROOT) })
+    end
+    local X, Y = device("UX"), device("UY")
+    write(X.paths.list, "/styletweaks/**\n")
+    write(X.kodir .. "/styletweaks/a.css", "a\n")
+    usync(X)
+    usync(Y)
+    os.remove(X.kodir .. "/styletweaks/a.css")
+    usync(X)
+    local real_remove = os.remove
+    os.remove = function(path) -- luacheck: ignore
+        if path:find("UY/koreader/styletweaks/a.css", 1, true) then return nil, "Read-only file system" end
+        return real_remove(path)
+    end
+    r = usync(Y)
+    check(#r.errors == 1 and r.errors[1]:find("Read%-only") and r.deleted_here == 0, "the failed delete is reported\n" .. r.log)
+    r = usync(Y)
+    check(#r.errors == 1 and r.uploaded == 0, "and tried again, not sent back\n" .. r.log)
+    os.remove = real_remove -- luacheck: ignore
+    r = usync(Y)
+    check(r.deleted_here == 1 and r.uploaded == 0 and not exists(Y.kodir .. "/styletweaks/a.css"), "then deleted\n" .. r.log)
+end
+
+-- Redirects and slow downloads --------------------------------------------------
+
+do
+    local H = { Authorization = "Basic x" }
+    local function to(url, location) return Remote.redirect(url, location, H) end
+    local u, h = to("https://a.example/x/y?q", "/z")
+    check(u == "https://a.example/z" and h == H, "redirect on the same server keeps the login")
+    u, h = to("https://a.example/x/y", "https://A.example:443/z")
+    check(u and h == H, "the same server written otherwise")
+    u, h = to("https://a.example/x/y", "z")
+    check(u == "https://a.example/x/z" and h == H, "a relative one: " .. tostring(u))
+    for _, other in ipairs({ "https://b.example/z", "//b.example/z", "https://a.example:8443/z", "https://a.example@b.example/z" }) do
+        u, h = to("https://a.example/x/y", other)
+        check(u and next(h) == nil, "no login for another server: " .. other)
+    end
+    u, h = to("http://a.example/x", "https://a.example/x")
+    check(u and next(h) == nil, "nor for another scheme")
+    check(not to("https://a.example/x", "http://a.example/x"), "never from HTTPS to HTTP")
+    check(not to("https://a.example/x", "file:///etc/passwd") and not to("https://a.example/x", nil), "only HTTP(S)")
+
+    -- The request itself, with a stand-in for LuaSocket.
+    local asked, answers, clock = {}, {}, 1000
+    local real_time = os.time
+    local names = { "socket", "socket.http", "ltn12", "socketutil" }
+    local was = {}
+    for _, name in ipairs(names) do was[name] = package.loaded[name] end
+    package.loaded["socket"] = { skip = function(_, _, ...) return ... end }
+    package.loaded["ltn12"] = { source = { string = function(s) return function() local x = s s = nil return x end end } }
+    package.loaded["socketutil"] = { FILE_BLOCK_TIMEOUT = 15, FILE_TOTAL_TIMEOUT = 60,
+        set_timeout = function() end, reset_timeout = function() end }
+    package.loaded["socket.http"] = { request = function(o)
+        table.insert(asked, o)
+        local a = table.remove(answers, 1)
+        for _, chunk in ipairs(a.chunks or {}) do
+            clock = clock + (a.seconds or 0)
+            local fine, serr = o.sink(chunk)
+            if not fine then return nil, serr end
+        end
+        o.sink(nil)
+        return 1, a[1], a.headers or {}, "HTTP/1.1 " .. a[1]
+    end }
+    os.time = function(t) if t then return real_time(t) end return clock end -- luacheck: ignore
+    local file = base .. "/redirected"
+    answers = { { 302, headers = { location = "https://b.example/f" }, chunks = { "moved" } }, { 200, chunks = { "da", "ta" } } }
+    local code = Remote.request{ url = "https://a.example/f", method = "GET", headers = H, sink_path = file }
+    check(code == 200 and read(file) == "data" and #asked == 2 and asked[1].redirect == false
+        and asked[1].headers.Authorization and asked[2].url == "https://b.example/f"
+        and not asked[2].headers.Authorization, "a download redirected to another server: followed without the login")
+    asked, answers = {}, { { 302, headers = { location = "https://a.example/g" } } }
+    code = Remote.request{ url = "https://a.example/f", method = "PUT", headers = H, body = "x" }
+    check(code == 302 and #asked == 1, "only downloads are redirected")
+    asked, answers = {}, {}
+    for _ = 1, 9 do table.insert(answers, { 302, headers = { location = "/f" } }) end
+    code, err = Remote.request{ url = "https://a.example/f", method = "GET", headers = H }
+    check(not code and err:find("redirects"), "a redirect loop ends")
+    -- 20 s between chunks: a trickle stops, a big file goes on.
+    local big = string.rep("x", 1024 * 1024)
+    answers = { { 200, seconds = 20, chunks = { "a", "b", "c", "d", "e", "f" } } }
+    code, err = Remote.request{ url = "https://a.example/f", method = "GET", sink_path = file }
+    check(not code and err == "too slow", "a trickling download is given up: " .. tostring(err))
+    answers = { { 200, seconds = 20, chunks = { big, big, big, big, big, big } } }
+    code = Remote.request{ url = "https://a.example/f", method = "GET", sink_path = file }
+    check(code == 200 and Remote.jsonEncode and lfs.attributes(file, "size") == 6 * #big, "a big one may take longer")
+    os.time = real_time -- luacheck: ignore
+    for _, name in ipairs(names) do package.loaded[name] = was[name] end
+end
+
 -- Dropbox and WebDAV ------------------------------------------------------------
 
 local real_request = Remote.request
@@ -724,7 +923,7 @@ check(requests[2].headers["If-None-Match"] == "*", "WebDAV create only")
 requests = {}
 responses = { { 405 }, { 405 }, { 201 }, { 201 } }
 check(dav:mkdirs("settings/My Dir"), "WebDAV folders")
-check(requests[4] and requests[4].url == "https://dav.example/remote.php/dav/KOReader/Settings/settings/My%20Dir",
+check(requests[4] and requests[4].url == "https://dav.example/remote.php/dav/KOReader/Settings/settings/My%20Dir/",
     "WebDAV folder URL encoded: " .. tostring(requests[4] and requests[4].url))
 local before = #requests
 dav:mkdirs("settings/My Dir")
@@ -756,6 +955,51 @@ responses = { { 400, body = "<html><body><h1>Bad Request</h1><p>Invalid Depth he
 listed, err = dav:list("fonts")
 check(not listed and err:find("/KOReader/Settings/fonts", 1, true) and err:find("400") and err:find("Invalid Depth header"),
     "WebDAV listing error says where and what the server said: " .. tostring(err))
+-- Deleting only the version looked at.
+responses = { { 409, body = [[{"error_summary": "path_write/conflict/file/.."}]] } }
+_, err = db:delete("x", { version = "r1" })
+check(err == "conflict" and requests[#requests].body:find('"parent_rev":"r1"', 1, true), "Dropbox deletes only that version")
+responses = { { 412 } }
+_, err = dav:delete("x", { version = '"e1"' })
+check(err == "conflict" and requests[#requests].headers["If-Match"] == '"e1"', "WebDAV deletes only that version")
+
+-- Listings: entities in names, and folders.
+responses = { { 207, body = [[<D:multistatus xmlns:D="DAV:">
+<D:response><D:href>/remote.php/dav/KOReader/Settings/s/caf&#233;&#x5B57;&nope;&#zz;.lua</D:href><D:propstat><D:prop><D:resourcetype/><D:iscollection>0</D:iscollection><D:getcontentlength>5</D:getcontentlength><D:getetag>"e"</D:getetag></D:prop></D:propstat></D:response>
+</D:multistatus>]] } }
+listed, err = dav:list("s")
+check(listed and listed["caf" .. string.char(0xC3, 0xA9, 0xE5, 0xAD, 0x97) .. "&nope;&#zz;.lua"],
+    "names with numeric entities, and what isn't one left alone; <iscollection> isn't a folder: " .. tostring(err))
+
+-- Whether the server checks versions; if it doesn't, a lock.
+do
+    local start = { token = "aa11", mine = "bb22", device = "Kobo", versioned = true }
+    local function dates(age)
+        return { date = "Wed, 01 Mar 2028 00:10:00 GMT",
+            ["last-modified"] = age == 0 and "Wed, 01 Mar 2028 00:10:00 GMT" or "Tue, 29 Feb 2028 23:50:00 GMT" }
+    end
+    check(Remote.httpDate(dates(0).date) - Remote.httpDate(dates(1)["last-modified"]) == 1200, "dates over a leap day")
+    requests, responses = {}, { { 412 } }
+    check(dav:startSending(start) and not dav.lock and requests[1].headers["If-Match"], "a server that checks needs no lock")
+    requests, responses = {}, { { 201 }, { 204 }, { 201 }, { 201 }, { 200, body = "aa11\nKobo\n", headers = dates(0) } }
+    check(dav:startSending(start) and dav.lock, "one that doesn't: locked")
+    check(requests[4].method == "MOVE" and requests[4].headers.Overwrite == "F"
+        and requests[4].headers.Destination == "https://dav.example/remote.php/dav/KOReader/Settings/sending.lock",
+        "with a MOVE that doesn't overwrite")
+    responses = { { 200, body = "cc33\nKindle\n", headers = dates(0) } }
+    check(not dav:keepSending(true), "noticed when another device has taken it")
+    local function taken(owner, age)
+        requests, dav.lock = {}, nil
+        responses = { { 201 }, { 204 }, { 201 }, { 412 }, { 204 }, { 200, body = owner .. "\nKindle\n", headers = dates(age) },
+            { 204 }, { 201 }, { 201 }, { 200, body = "aa11\nKobo\n", headers = dates(0) } }
+        return dav:startSending(start)
+    end
+    local locked, busy, who = taken("cc33", 0)
+    check(not locked and busy == "busy" and who == "Kindle" and #requests == 6, "another device's lock is left alone")
+    check(taken("cc33", 1), "an old one is taken over")
+    check(taken("bb22", 0), "and this device's own, from a sync that was stopped")
+    dav.lock = nil
+end
 Remote.request = real_request
 
 -- A folder without a manifest (moved, not copied there yet): what the
@@ -978,6 +1222,60 @@ local broadcasts = #broadcast
 plugin:onConcordanceSettings()
 check(#restarts == 2 and #broadcast == broadcasts, "sync refused while settings wait")
 check(item("Settings sync (restart to finish)", "Discard pulled settings"), "menu offers to discard, under Settings sync")
+
+-- Discarding them says what happens next; then they're pulled again.
+do
+    item("Settings sync (restart to finish)", "Discard pulled settings").callback()
+    check(not Engine.isPending(P.paths) and notified[#notified]:find("nothing changed on the server", 1, true),
+        "discarded: " .. tostring(notified[#notified]))
+    check(read(P.kodir .. "/settings/gestures.lua") == "return { p = 1 }\n", "this device's settings kept")
+    plugin:onConcordanceSettings()
+    dialog = shown[#shown]
+    check(dialog and dialog.button_dialog, "the next sync asks again")
+    dialog.buttons[1][1].callback()
+    check(Engine.isPending(P.paths) and #restarts == 3, "pulled again")
+end
+
+-- One sync at a time, and the restart is offered however a sync ends.
+do
+    local Trapper = package.loaded["ui/trapper"]
+    local real_run = Trapper.dismissableRunInSubprocess
+    local runs, asked = 0, #restarts
+    Trapper.dismissableRunInSubprocess = function()
+        runs = runs + 1
+        plugin:syncSettings(true) -- a gesture while it runs
+        return true, { log = "" }
+    end
+    local said = #notified
+    plugin:syncSettings(true)
+    check(runs == 1 and notified[said + 1] == "Settings are syncing already.", "a second sync is refused while one runs")
+    local function ends(what, ...)
+        local n = select("#", ...)
+        local results = { ... }
+        Trapper.dismissableRunInSubprocess = function() return unpack(results, 1, n) end
+        asked = #restarts
+        plugin:syncSettings(false, { resolve = "newest", only = {}, previous = { restart = true, pending = true } })
+        check(#restarts == asked + 1, "restart offered after " .. what)
+    end
+    ends("a cancelled sync", false)
+    ends("one that stopped", true, nil)
+    ends("one that failed", true, { fatal = "No connection", log = "" })
+    ends("one with errors", true, { errors = { "x: y" }, log = "" })
+    Trapper.dismissableRunInSubprocess = function() error("no process") end
+    asked = #restarts
+    plugin:syncSettings(false, { resolve = "newest", only = {} })
+    check(notified[#notified]:find("no process", 1, true) and #restarts == asked + 1, "an error is told")
+    -- The question about conflicts, closed by tapping beside it.
+    Trapper.dismissableRunInSubprocess = function()
+        return true, { held = { { path = "a", newer = "here" } }, restart = true, pending = true, log = "" }
+    end
+    asked = #restarts
+    plugin:syncSettings(false, { only = {} })
+    check(#restarts == asked and shown[#shown].tap_close_callback, "asks first")
+    shown[#shown].tap_close_callback()
+    check(#restarts == asked + 1 and restarts[#restarts]:find("left as they are", 1, true), "closed: like Decide later")
+    Trapper.dismissableRunInSubprocess = real_run
+end
 
 -- The next start puts them in place.
 local notified_before_start = #notified

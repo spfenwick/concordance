@@ -484,10 +484,26 @@ function Concordance:showLog(title, text, buttons)
     return viewer
 end
 
+-- One settings sync at a time, also when the plugin is started again (from
+-- the file browser to a book).
+local settings_running = false
+
+-- Offers the restart when pulled settings wait for it, however the sync
+-- that pulled them ended.
+local function offerRestart(restart)
+    if restart or SettingsEngine.isPending(settingsPaths()) then
+        UIManager:askForRestart(_("Pulled settings are put in place when KOReader restarts."))
+    end
+end
+
 --- opts (to settle conflicts): { resolve = "server", "here" or "newest",
 --- only = the files, previous = the sync that found them, to report with }.
 function Concordance:syncSettings(preview, opts)
     opts = opts or {}
+    if settings_running then
+        notify(_("Settings are syncing already."))
+        return
+    end
     local p = settingsPaths()
     -- Settling conflicts touches only those files, so it's allowed then.
     if not preview and not opts.only and SettingsEngine.isPending(p) then
@@ -502,19 +518,22 @@ function Concordance:syncSettings(preview, opts)
     local root = Plugin.settingsRoot()
     local device = Plugin.deviceName() or "?"
     NetworkMgr:runWhenOnline(function()
-        if not preview then
-            -- So what's synced is what's in use.
-            UIManager:broadcastEvent(Event:new("FlushSettings"))
-            G_reader_settings:flush()
-        end
-        -- A normal toast; tapping it cancels the sync.
-        local toast = InfoMessage:new{
-            text = preview and _("Checking what would change…") or _("Syncing settings…"),
-        }
-        local Trapper = require("ui/trapper")
-        Trapper:wrap(function()
+        -- Started twice while Wi-Fi was coming up.
+        if settings_running then return end
+        settings_running = true
+        local function run()
+            if not preview then
+                -- So what's synced is what's in use.
+                UIManager:broadcastEvent(Event:new("FlushSettings"))
+                G_reader_settings:flush()
+            end
+            -- A normal toast; tapping it cancels the sync.
+            local toast = InfoMessage:new{
+                text = preview and _("Checking what would change…") or _("Syncing settings…"),
+            }
             UIManager:show(toast)
             UIManager:forceRePaint()
+            local Trapper = require("ui/trapper")
             local completed, result = Trapper:dismissableRunInSubprocess(function()
                 local ok, res = pcall(function()
                     local Remote = require("concordance/settings/remote")
@@ -526,11 +545,21 @@ function Concordance:syncSettings(preview, opts)
                 if ok then return res end
                 return { fatal = tostring(res), log = tostring(res) }
             end, toast)
+            if completed then UIManager:close(toast) end
+            return completed, result
+        end
+        require("ui/trapper"):wrap(function()
+            local ok, completed, result = pcall(run)
+            settings_running = false
+            if not ok then
+                logger.warn("Concordance: settings sync failed:", completed)
+                completed, result = true, { fatal = tostring(completed) }
+            end
             if not completed then
                 notify(_("Sync cancelled. Run it again to finish."))
+                offerRestart(opts.previous and opts.previous.restart)
                 return
             end
-            UIManager:close(toast)
             self:reportSettings(result or { fatal = _("The sync stopped unexpectedly.") }, preview,
                 opts.previous)
         end)
@@ -582,8 +611,14 @@ function Concordance:askConflicts(result)
         UIManager:close(dialog)
         self:syncSettings(false, { resolve = resolve, only = paths, previous = previous })
     end
+    local function later()
+        previous.held_later = #held
+        self:reportSettings(previous)
+    end
     local ButtonDialog = require("ui/widget/buttondialog")
     dialog = ButtonDialog:new{
+        -- Tapping outside it, or Back.
+        tap_close_callback = later,
         title = T(_("These files changed both on this device and on the server since the last sync:\n\n%1\n\nWhich versions should be kept? The others are saved in %2."),
             table.concat(lines, "\n"), settingsPaths().conflicts),
         title_align = "left",
@@ -593,8 +628,7 @@ function Concordance:askConflicts(result)
             { { text = _("Keep the newest versions"), callback = function() choose("newest") end } },
             { { text = _("Decide later"), callback = function()
                 UIManager:close(dialog)
-                previous.held_later = #held
-                self:reportSettings(previous)
+                later()
             end } },
         },
     }
@@ -606,9 +640,7 @@ function Concordance:reportSettings(result, preview, previous)
     local log = result.log or ""
     if result.fatal then
         notify(result.fatal)
-        if previous and previous.restart then
-            UIManager:askForRestart(_("Pulled settings are put in place when KOReader restarts."))
-        end
+        if not preview then offerRestart(previous and previous.restart) end
         return
     end
     if not preview and #(result.held or {}) > 0 then
@@ -641,6 +673,10 @@ function Concordance:reportSettings(result, preview, previous)
     end
     if #(result.errors or {}) > 0 then
         self:showLog(T(_("Sync finished with %1 errors"), #result.errors), log)
+        if result.restart then
+            UIManager:askForRestart(result.pending and _("Pulled settings are put in place when KOReader restarts.")
+                or _("The new files are used after KOReader restarts."))
+        end
         return
     end
     if #(result.conflicts or {}) > 0 then
@@ -1074,9 +1110,18 @@ If your other devices already sync settings, use Sync now instead: it fetches th
     if SettingsEngine.isPending(p) then
         table.insert(settings_sync, {
             text = _("Discard pulled settings waiting for a restart"),
+            help_text = _("Keeps this device's settings for now. Nothing changes on the server, and the next settings sync pulls the server's settings again."),
             callback = function(touchmenu_instance)
-                SettingsEngine.discardPending(p)
-                notify(_("Discarded. The next settings sync sends this device's settings."))
+                if settings_running then
+                    notify(_("Settings are syncing already."))
+                    return
+                end
+                local ok, err = SettingsEngine.discardPending(p)
+                if ok then
+                    notify(_("Discarded. This device's settings stay as they are, and nothing changed on the server. The next settings sync pulls the server's settings again."))
+                else
+                    notify(T(_("Couldn't discard them: %1"), tostring(err)))
+                end
                 if touchmenu_instance then touchmenu_instance:closeMenu() end
             end,
         })
