@@ -36,6 +36,7 @@ local function device(name, opts)
             conn:exec(string.format("INSERT OR REPLACE INTO id_groups (md5, grp) VALUES ('%s', '%s');", m, md5s[1]))
             conn:exec(string.format([[INSERT OR REPLACE INTO id_facts (md5, fact, src, uuids, device)
                 VALUES ('%s', 'f', 'file', 'u', 'x');]], m))
+            conn:exec(string.format("INSERT OR IGNORE INTO id_uuids (uuid, md5) VALUES ('u', '%s');", m))
         end
         conn:close()
     end
@@ -221,6 +222,7 @@ local function record(d, md5s)
     for _, m in ipairs(md5s) do
         conn:exec(string.format([[INSERT OR REPLACE INTO id_facts (md5, fact, src, uuids, device)
             VALUES ('%s', 'f', 'file', 'u', 'x');]], m))
+        conn:exec(string.format("INSERT OR IGNORE INTO id_uuids (uuid, md5) VALUES ('u', '%s');", m))
     end
     conn:close()
 end
@@ -285,6 +287,62 @@ do
     G:join{ X, Y }
     import(G, (export(F)))
     check(rows(G, Z) == 1 and rows(G, Z2) == 1 and events(G, Y) == 1, "other authors, or none: apart")
+end
+
+do
+    -- A file whose only link was withdrawn: no record, so joined by title.
+    local A, B = device("A"), device("B")
+    A:readBook(Z, { { 1, 1000, 30 }, { 2, 1030, 40 } })
+    B:readBook(Y, { { 5, 2000, 60 } })
+    export(B)
+    B:join{ X, Y }
+    local id = IdStore.new{ sq3 = S.SQ3, state_path = B.state }
+    local uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    check(id:link({ { md5 = Z, uuids = { uuid } } }, "B") == 1, "linked")
+    local pathA = export(A)
+    import(B, pathA)
+    check(rows(B, Z) == 1, "a linked file is a book of its own")
+    check(id:retract{ device = "B", present = { [Z] = true }, current = {}, known = function() return true end } == 1, "withdrawn")
+    check(assert(B.store:joinVersions()).removed == 1 and rows(B, Z) == 0 and events(B, Y) == 3,
+        "its link withdrawn: into the book with its title")
+end
+
+do
+    -- Two rows of one MD5 whose titles differ only in spelling, both made
+    -- for other devices: neither's readings are lost (H8 in CODE_REVIEW.md).
+    local B = device("B")
+    B:join{ X, Y }
+    B:readBook(Z, { { 1, 1000, 30 } })
+    B:readBook(Z, { { 2, 2000, 40 } }, "Pride and prejudice")
+    B.store:openState():close()
+    local conn = S.SQ3.open(B.state)
+    conn:exec("ATTACH DATABASE '" .. B.db .. "' AS s;")
+    conn:exec("INSERT INTO foreign_books (id_book, md5, last_open) SELECT id, md5, last_open FROM s.book;")
+    conn:close()
+    check(rows(B, Z) == 2, "two rows")
+    assert(B.store:joinVersions())
+    check(events(B, Z) == 2, "every reading still there (" .. events(B, Z) .. ")")
+    totalsOk(B, "two rows of one file")
+end
+
+do
+    -- The same book record from two devices, one without authors: the same
+    -- result whichever comes first (H10).
+    local Codec = require("concordance/core/codec")
+    local function segment(authors)
+        seg = seg + 1
+        local path = TMP .. "/tie-" .. seg .. ".jsonl"
+        S.writeFile(path, table.concat({ Codec.headerLine("dev", 1700000000),
+            Codec.bookLine{ md5 = Z, title = "Dune", authors = authors, pages = 900, last_open = 5 },
+            Codec.eventLine(Z, 1, 5000, 30, 900), Codec.trailerLine(1, 1) }, "\n") .. "\n")
+        return path
+    end
+    local with, without = segment("Frank Herbert"), segment(nil)
+    for _, order in ipairs({ { with, without }, { without, with } }) do
+        local B = device("B")
+        for _, p in ipairs(order) do import(B, p) end
+        check(B:count("SELECT count(*) FROM book WHERE authors = 'Frank Herbert'") == 1, "an author wins over none, in either order")
+    end
 end
 
 S.finish("concordance version statistics tests")

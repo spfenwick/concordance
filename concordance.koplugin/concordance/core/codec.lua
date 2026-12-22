@@ -148,7 +148,8 @@ local function decodeString(s, pos)
     local parts = {}
     local i = pos + 1
     while true do
-        local j = s:find('["\\%c]', i)
+        -- JSON's control characters: %c would refuse a 0x7F too.
+        local j = s:find('["\\%z\1-\31]', i)
         if not j then decodeError(s, pos, "unterminated string") end
         local c = s:sub(j, j)
         if c == '"' then
@@ -305,9 +306,12 @@ end
 local function str(v) return v == nil and "" or tostring(v) end
 
 --- Tie-break between book records with the same last_open, so that rows
--- only other devices use converge whatever the order.
+-- only other devices use converge whatever the order. "N/A" is what a
+-- field that isn't there is stored as: the same as none, and any other
+-- value wins over it.
 function Codec.bookMetaKey(b)
-    return table.concat({ str(b.title), str(b.authors), str(b.series), str(b.language), str(b.pages) }, "\0")
+    local function field(v) return v == "N/A" and "" or str(v) end
+    return table.concat({ field(b.title), field(b.authors), field(b.series), field(b.language), str(b.pages) }, "\0")
 end
 
 function Codec.headerLine(device_id, created)
@@ -383,7 +387,8 @@ end
 
 function Codec.segmentSeq(name)
     local n = type(name) == "string" and name:match("^seg%-(%d+)%.jsonl%.zst$")
-    return n and tonumber(n)
+    -- As Segment.naming: at most what a number holds exactly.
+    return n and #n <= 15 and tonumber(n) or nil
 end
 
 return Codec

@@ -271,6 +271,14 @@ do
     for _, k in ipairs(keys) do other[k] = deepcopy(item[k]) end
     check(AnnFormat.fieldsJson(other) == json, "field order doesn't matter")
     check(AnnFormat.fieldsJson({ datetime = "x", page = 1, bad = function() end }) == nil, "functions can't be sent")
+    -- A list with gaps, whose # may equal its number of values.
+    for _, v in ipairs({ { "a", "b", nil, "c", [100] = "d" }, { [1] = "a", [2] = "b", [4] = "c", [100] = "d" }, { "a", "b", "c" }, { [2] = "x" } }) do
+        local json, err = AnnFormat.encodeValue(v)
+        local got, same = json and AnnFormat.decodeValue(json) or {}, true
+        for k, x in pairs(v) do if got[k] ~= x then same = false end end
+        for k in pairs(got) do if v[k] == nil then same = false end end
+        check(json and same, "a list with gaps comes back as it was: " .. tostring(json or err))
+    end
 
     -- Keys
     local a = { datetime = "2026-01-01 10:00:00", page = xp(1, 1, 0), pos0 = xp(1, 1, 0), pos1 = xp(1, 1, 5) }

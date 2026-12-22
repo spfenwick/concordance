@@ -41,7 +41,8 @@ It was called OmniSync.
    Tools → Concordance → Server → **Set up…** runs it again. Or by hand:
    Tools → Concordance → Server: choose it. Nothing syncs until a server
    is chosen, even with one in Cloud storage. A WebDAV server is
-   remembered by its address and username (never the password), so use
+   remembered by its address and username (never the password; a login
+   written into the address is left out of it), so use
    the same address and username on every device; a device that reaches
    the server at another address (a LAN address on one, a domain on
    another) doesn't find it. Renaming the server in Cloud storage is fine.

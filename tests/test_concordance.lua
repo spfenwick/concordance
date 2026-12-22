@@ -1217,6 +1217,83 @@ do -- collecting a stream's changes fails: reported, and the sync carries on
     end
 end
 
+do -- statistics that can't be recorded: the other streams still are
+    for _, how in ipairs({ "markExported", "markClean" }) do
+        local deps = {}
+        for _, s in ipairs(ENGINE_STREAMS) do deps[s.id] = fakeStream(1).dep end
+        local transport = memTransport()
+        deps.makeTransport = function() return transport end
+        deps.store = {
+            export = function(_, o) S.writeFile(o.out_path, "x\n"); return { events = 1, books = 1, size = 2, fp = "f" } end,
+            seenSegments = function() return {} end, badSegments = function() return {} end, recordBad = function() end,
+            markExported = function() return 1 end, markClean = function() end,
+        }
+        deps.store[how] = function() error("state database is read-only") end
+        local _, out = streamEngine("engine-stats-record", deps)
+        local run = out.sync()
+        check(run and not run.error and Problems.has("engine:record-upload"),
+            how .. " raising is reported, and doesn't end the sync (" .. tostring(run and run.error) .. ")")
+        for _, s in ipairs(ENGINE_STREAMS) do
+            check(run and run[s.id .. "_uploaded"], s.id .. ": still recorded")
+        end
+    end
+end
+
+do -- the network step's time limit isn't fooled by the clock being set
+    local now, up, killed = 1700000000, 0, 0
+    local deps = { ann = fakeStream(1).dep, now = function() now = now + 86400; return now end,
+                   uptime = function() return up end }
+    local polls = 0
+    deps.isDone = function(h)
+        polls = polls + 1
+        if polls < 3 then return false end
+        if not h.ran then h.ran = true; h.fn(); collectgarbage("restart") end
+        return true
+    end
+    deps.kill = function() killed = killed + 1 end
+    local e, out = streamEngine("engine-clock", deps)
+    local run = out.sync()
+    check(run and not run.error and killed == 0, "the clock set a day on: not stopped (" .. tostring(run and run.error) .. ")")
+    polls = 0
+    deps.isDone = nil
+    e.deps.isDone = function(h) up = up + 1000; return h.killed == true end
+    e.deps.kill = function(h) h.killed = true; killed = killed + 1 end
+    run = out.sync()
+    check(killed == 1 and run and tostring(run.error):find("timed out", 1, true), "one that took too long is")
+end
+
+do -- after an unexpected error, the next sync waits for the old subprocess to end
+    local ends, begun = nil, 0
+    local e, out
+    local deps = { ann = fakeStream(1).dep }
+    deps.spawn = function() begun = begun + 1; return { n = begun } end
+    deps.isDone = function(h)
+        if h.n == 1 and not ends then
+            if not e.stopping then error("unexpected") end
+            return false
+        end
+        return true
+    end
+    deps.kill = function() end
+    local tasks = {}
+    deps.schedule = function(_, fn) table.insert(tasks, fn) end
+    e, out = streamEngine("engine-stopping", deps)
+    local function tick(n) for _ = 1, n do local t = table.remove(tasks, 1); if t then t() end end end
+    e.deps.isDone = function(h) if not e.stopping and h.n == 1 and not ends then e.stopping = nil end; return h.n > 1 or ends or false end
+    local step = e._poll
+    e._poll = function() error("unexpected") end
+    e:request("one")
+    tick(40)
+    check(begun == 1 and out.run and out.run.error and not e.running, "a sync that broke has ended")
+    e._poll = step
+    e:request("two")
+    tick(40)
+    check(begun == 1, "the next one waits")
+    ends = true
+    tick(40)
+    check(begun == 2, "and starts once the subprocess is gone")
+end
+
 do -- once after an update, packs counted seen by mistake are imported again
     local transport = memTransport()
     transport.files["devices"], transport.files["devices/dev1"], transport.files["devices/dev2"] = true, true, true
@@ -2581,6 +2658,95 @@ do -- WebDAV downloads
         check(ran and ok == nil and tostring(err):find("No space left", 1, true) and not S.readFile(dst),
             "a WebDAV download whose " .. how .. " fails is an error, not half a file (" .. tostring(err) .. ")")
     end
+end
+
+do -- WebDAV: a login in the address, and a password holding an @
+    local got
+    local http = { request = function(o) got = o; return 1, 201, {}, "HTTP/1.1 201 Created" end }
+    local t = WebDav.new{ address = "https://me%40x:p@ss%2Fword@a.example/dav/", username = "", root = "r", http = http }
+    check(t:mkdir("d") and got.url == "https://a.example/dav/r/d/"
+        and got.headers.Authorization == "Basic " .. WebDav._base64("me@x:p@ss/word"), "used, and not left in the URL: " .. tostring(got.url))
+    S.writeFile(TMP .. "/dav-login.bin", "x")
+    check(t:put_new("d/f", TMP .. "/dav-login.bin") and got.headers.Destination == "https://a.example/dav/r/d/f", "nor sent in Destination")
+    t = WebDav.new{ address = "https://me:pw@a.example", username = "u", password = "p", http = http }
+    t:mkdir("d")
+    check(got.headers.Authorization == "Basic " .. WebDav._base64("u:p"), "the username field comes first")
+    check(WebDav.redact("https://me:p@ss@a.example/x@y") == "https://a.example/x@y", "no part of a password in the log")
+end
+
+do -- WebDAV listings: other servers' ways of writing them
+    local t = WebDav.new{ address = "https://a.example", root = "r", http = { request = function(o)
+        o.sink([[<?xml version="1.0"?><lp-1:multistatus xmlns:lp-1="DAV:">
+<lp-1:response><lp-1:href>/r/</lp-1:href><lp-1:propstat><lp-1:prop><lp-1:resourcetype><lp-1:collection/></lp-1:resourcetype></lp-1:prop><lp-1:status>HTTP/1.1 200 OK</lp-1:status></lp-1:propstat></lp-1:response>
+<lp-1:response><lp-1:href>/r/a</lp-1:href><lp-1:propstat><lp-1:prop><lp-1:resourcetype/><lp-1:getetag/><lp-1:getcontentlength>5</lp-1:getcontentlength><lp-1:getlastmodified>Tue, 01 Dec 2026 00:00:00 GMT</lp-1:getlastmodified></lp-1:prop><lp-1:status>HTTP/1.1 200 OK</lp-1:status></lp-1:propstat></lp-1:response>
+<lp-1:response><lp-1:href>/r/b</lp-1:href><lp-1:propstat><lp-1:prop><lp-1:getetag>none</lp-1:getetag></lp-1:prop><lp-1:status>HTTP/1.1 404 Not Found</lp-1:status></lp-1:propstat><lp-1:propstat><lp-1:prop><lp-1:getcontentlength>7</lp-1:getcontentlength></lp-1:prop><lp-1:status>HTTP/1.1 200 OK</lp-1:status></lp-1:propstat></lp-1:response>
+</lp-1:multistatus>]])
+        return 1, 207, {}, "HTTP/1.1 207 Multi-Status"
+    end } }
+    local l = t:list("")
+    local a, b = l and l[1], l and l[2]
+    check(l and #l == 2 and a.name == "a" and not a.is_dir and a.size == 5, "a prefix with a dash and a digit")
+    check(a and a.etag == nil and a.modified == "Tue, 01 Dec 2026 00:00:00 GMT", "<getetag/> has no value: " .. tostring(a and a.etag))
+    check(b and b.size == 7 and b.etag == nil, "a property with status 404 has none either")
+end
+
+do -- names and markers with huge numbers don't keep a sync counting
+    check(Codec.segmentSeq("seg-1234567890123456.jsonl.zst") == nil and Codec.segmentSeq("seg-123456789012345.jsonl.zst") == 123456789012345,
+        "a number of over 15 digits isn't a segment's")
+    local huge = 900000000000000
+    local big = Codec.segmentName(huge)
+    local entries = { { name = big, size = 1 }, { name = NetJob.markerName(big, 1, huge - 1), size = 0 },
+                      { name = Codec.segmentName(1), size = 1 }, { name = Codec.segmentName(2), size = 1 } }
+    local seen = { [Codec.segmentName(2)] = {}, [big] = {} }
+    local packed = NetJob.maybePacked(entries, seen)
+    check(#packed == 2, "looking for packed segments ends: " .. #packed)
+    local t = memTransport()
+    t.files["devices"], t.files["devices/dev1"] = true, true
+    for _, e in ipairs(entries) do t.files["devices/dev1/" .. e.name] = "x" end
+    local result = { packed = {}, deleted = {}, left = {}, segment_errors = {} }
+    NetJob.pack({ device_id = "dev1", tmp_dir = TMP, pack = {
+            open = { { stream = "stats", name = big, first = 1, last = huge - 1 } },
+            delete = { { stream = "stats", name = big, first = 5, last = huge - 1 } } } }, t, result,
+        { { id = "stats", def = NetJob.STREAMS.stats } }, t:list("devices/dev1"), function() end, function() return huge end)
+    check(#result.packed == 0 and result.left[big] == 0, "and so does packing")
+end
+
+do -- text a server or another tool may send
+    local Json = require("concordance/core/json")
+    local function text(s) local v = Json.decode('["' .. s .. '"]'); return v and v[1] end
+    check(text("\\ud83d\\ude00") == "\240\159\152\128", "a surrogate pair")
+    check(text("\\ud83dx") == "\239\191\189x" and text("\\ude00") == "\239\191\189"
+        and text("\\ud83d\\u0041") == "\239\191\189A", "half a pair: a replacement character")
+    check(Json.decode('["\\u12"]') == nil and select(2, Json.decode('["\\u12"]')), "a cut escape is an error")
+    local v, err = Json.decode('{"a": 1e}')
+    check(v == nil and err, "a bad number is an error, not a missing value")
+    check(Codec.decode('{"a":"x\127y"}').a == "x\127y", "a raw 0x7F is allowed in JSON")
+    check(Codec.decode('{"a":"x\1y"}') == nil and Codec.decode('{"a":"x\0y"}') == nil, "other control characters aren't")
+end
+
+do -- what's opened is closed when something raises
+    local path = TMP .. "/raises.jsonl"
+    S.writeFile(path, table.concat({ Codec.headerLine("dev", 1), Codec.bookLine{ md5 = string.rep("a", 32), title = "T", last_open = 1 } }, "\n") .. "\n")
+    local Segment = require("concordance/core/segment")
+    local spec = { format = Codec.FORMAT, versions = { [Codec.VERSION] = true }, records = {}, book = function() return true end }
+    local real, file = io.open, nil
+    io.open = function(p, ...) local f, e = real(p, ...); if p == path then file = f end; return f, e end -- luacheck: ignore
+    local ok, err = pcall(Segment.read, path, spec, { book = function() error("disk full") end })
+    io.open = real -- luacheck: ignore
+    check(not ok and tostring(err):find("disk full", 1, true) and io.type(file) == "closed file", "a segment, when a handler raises")
+
+    local SqlStore = require("concordance/core/sqlstore")
+    local closed, ran = false, false
+    ok, err = pcall(SqlStore.transaction, { exec = function() error("database is locked") end, close = function() closed = true end },
+        function() ran = true end)
+    check(not ok and tostring(err):find("locked", 1, true) and closed and not ran, "a database whose transaction can't begin")
+end
+
+do -- cutting text to a length
+    local Util = require("concordance/util")
+    check(Util.cutUtf8("abc", 3) == "abc" and Util.cutUtf8("abcd", 3) == "abc" and Util.cutUtf8("ab\195\169", 3) == "ab"
+        and Util.cutUtf8("a\240\159\152\128b", 5) == "a\240\159\152\128" and Util.cutUtf8("a\240\159\152\128b", 4) == "a",
+        "never in the middle of a character")
 end
 
 do -- unpacking says what was at fault

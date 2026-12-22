@@ -29,7 +29,7 @@
 
 {% if pages > 1 %}
 <nav class="pager" aria-label="Pages">
-  {% set base = '/highlights?q=' ~ (q | urlencode) ~ '&color=' ~ color ~ '&notes=' ~ notes ~ '&kind=' ~ kind ~ '&page=' %}
+  {% set base = '/highlights?q=' ~ (q | urlencode) ~ '&color=' ~ (color | urlencode) ~ '&notes=' ~ (notes | urlencode) ~ '&kind=' ~ kind ~ '&page=' %}
   {% if page > 1 %}<a href="{{ base }}{{ page - 1 }}">← Newer</a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
   {% if page < pages %}<a href="{{ base }}{{ page + 1 }}">Older →</a>{% endif %}

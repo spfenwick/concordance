@@ -499,6 +499,7 @@ end
 -- follows the merge rule. Returns the events that were in `from`
 -- ({ { page, start, dur }, … }), empty if none.
 local function mergeRow(conn, from, to)
+    if from == to then return {} end -- its events would all be found "there already", and deleted
     local q_events = conn:prepare("SELECT page, start_time, duration, total_pages FROM page_stat_data WHERE id_book = ?;")
     local events = {}
     q_events:bind(from)
@@ -597,8 +598,9 @@ end
 -- same rule (concordance-web/app/library.py).
 
 --- Changes when the rules below change, so every device joins again once
--- (1: by identity, 2: and by title for files without a record).
-Store.JOIN_RULES = 2
+-- (1: by identity, 2: and by title for files without a record, 3: a file
+-- whose only record is a withdrawn link has none).
+Store.JOIN_RULES = 3
 
 local function hasTable(conn, name)
     local n = conn:rowexec("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '" .. name .. "';")
@@ -635,10 +637,11 @@ local function loadGroups(stats, state)
         r = stmt:step()
     end
     stmt:close()
-    if not hasTable(state, "id_facts") then return of end
+    if not hasTable(state, "id_uuids") then return of end
 
+    -- Every fact that counts names a UUID (withdrawn links don't count).
     local recorded = {}
-    stmt = state:prepare("SELECT DISTINCT md5 FROM id_facts;")
+    stmt = state:prepare("SELECT DISTINCT md5 FROM id_uuids;")
     r = stmt:step()
     while r do recorded[r[1]] = true; r = stmt:step() end
     stmt:close()
@@ -657,12 +660,13 @@ local function loadGroups(stats, state)
     table.sort(keys)
     local placed = {}
     for _, key in ipairs(keys) do
-        local loose, book, books, seen = {}, nil, 0, {}
+        local loose, book, books, seen, taken = {}, nil, 0, {}, {}
         for _, md5 in ipairs(by_key[key]) do
             if recorded[md5] then
                 local id = of[md5] and of[md5][1] or md5 -- the book: its group, or the file alone
                 if not seen[id] then seen[id], book, books = true, id, books + 1 end
-            elseif not placed[md5] then
+            elseif not placed[md5] and not taken[md5] then
+                taken[md5] = true -- once, though it has rows with other spellings
                 loose[#loose + 1] = md5
             end
         end
@@ -730,7 +734,7 @@ function Store.joinVersionsIn(stats, state, affected, keep_md5)
             local target = rows[1]
             for i = 2, #rows do
                 local r = rows[i]
-                if r.foreign and r.md5 ~= keep_md5 then
+                if r.foreign and r.md5 ~= keep_md5 and r.id ~= target.id then
                     for _, ev in ipairs(mergeRow(stats, r.id, target.id)) do
                         up:reset():bind(target.md5, ev[1], ev[2], ev[3]):step()
                     end
@@ -928,8 +932,10 @@ local function mergeSegment(stats, state, path, opts)
         local found_id, found_dur, found_tp
         for _, id in ipairs(b.ids) do
             local r = q_event:reset():bind(id, e.page, e.start):step()
-            if r and (not found_id or num(r[1]) > found_dur) then
-                found_id, found_dur, found_tp = id, num(r[1]), num(r[2])
+            local dur, tp = r and num(r[1]), r and num(r[2]) or 0
+            -- The longest, then the most pages: as copies are merged.
+            if r and (not found_id or dur > found_dur or (dur == found_dur and tp > found_tp)) then
+                found_id, found_dur, found_tp = id, dur, tp
             end
         end
         if not found_id and q_exported and q_exported:reset():bind(e.md5, e.page, e.start):step() then

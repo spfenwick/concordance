@@ -42,15 +42,22 @@ class Syncer:
         self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:
+        """Ends the loop, and with it an import that's running."""
         if self._task:
             self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
 
     def trigger(self) -> None:
         self._wake.set()
 
     async def _loop(self) -> None:
         # Show whatever an earlier run left, before the first import finishes.
-        await asyncio.to_thread(self.library.reload)
+        # (It may fail on what an older version left: the import brings that
+        # up to date.)
+        try:
+            await asyncio.to_thread(self.library.reload)
+        except Exception:
+            log.exception("loading the data failed")
         while True:
             try:
                 await self.run_once()
@@ -72,10 +79,14 @@ class Syncer:
                 try:
                     out, err = await asyncio.wait_for(proc.communicate(), timeout=self.timeout)
                 except asyncio.TimeoutError:
-                    proc.kill()
-                    await proc.wait()
                     st.last_error = f"import took longer than {self.timeout} s and was stopped"
                     return
+                finally:
+                    # Too long, or this server is stopping: it isn't left
+                    # writing to the databases.
+                    if proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
                 result = {}
                 lines = out.decode(errors="replace").strip().splitlines()
                 if lines:

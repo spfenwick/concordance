@@ -85,6 +85,31 @@ check(http.opened == 2, "on a new connection: " .. http.opened)
 dropConnection()
 check(dav:get("devices/f1", tmp .. "/again") and S.readFile(tmp .. "/again") == body, "a download after a drop")
 
+-- Interim responses before the real one (102 and 103 as well as 100), and
+-- the Host header without a login the URL holds.
+do
+    local lib = require("socket.http")
+    local real = lib.open
+    local sent
+    lib.open = function()
+        local answers = { { 103, "HTTP/1.1 103 Early Hints" }, { 102, "HTTP/1.1 102 Processing" }, { 200, "HTTP/1.1 200 OK" } }
+        return {
+            sendrequestline = function() end,
+            sendheaders = function(_, h) sent = h end,
+            receivestatusline = function() local a = table.remove(answers, 1); return a[1], a[2] end,
+            receiveheaders = function() return { ["content-length"] = "2" } end,
+            receivebody = function(_, _, sink) sink("ok") end,
+            close = function() end,
+        }
+    end
+    local parts = {}
+    local ok, code = KeepAlive.new().request{ url = "http://me:p@example.invalid:8080/x", method = "GET",
+        sink = function(c) if c then parts[#parts + 1] = c end return 1 end }
+    lib.open = real
+    check(ok and code == 200 and table.concat(parts) == "ok", "interim responses are passed over: " .. tostring(code))
+    check(sent and sent.host == "example.invalid:8080", "no login in the Host header: " .. tostring(sent and sent.host))
+end
+
 -- A server that isn't there: an error, not a hang or a crash.
 http.close()
 -- Settings sync's own requests (settings/remote.lua), over the same LuaSocket.

@@ -38,7 +38,7 @@ list fetches theirs.
 
 Every line starts with `/`, KOReader's folder: `*` matches within a name,
 `**` across folders, `?` one character, `{a,b}` either, and lines starting
-with `#` are comments. Anything not listed is left alone on both sides. A
+with `#` or `;` are comments. Anything not listed is left alone on both sides. A
 line that can't be used (one not starting with `/`, say) is reported by the
 sync and skipped.
 

@@ -24,6 +24,9 @@ Everything KOReader-specific is passed in (`deps`), so tests can drive it:
     kill(handle)
     schedule(delay, fn)   run fn later on the UI loop
     now()                 -> seconds
+    uptime()              -> seconds by a clock that isn't set, for time
+                             limits; the same in the subprocess (now
+                             without it)
     canRun(reason, opts)  -> bool, why             e.g. network is up (may
                                                    set opts.stats = false)
     flush()               make the statistics plugin write its pending data
@@ -142,6 +145,7 @@ function Engine.new(deps)
     for k, v in pairs(DEFAULTS) do
         if deps[k] == nil then deps[k] = v end
     end
+    if deps.uptime == nil then deps.uptime = function() return deps.now() end end
     self.log = deps.logger or { info = print, warn = print, dbg = function() end, err = print }
     self.running = false
     self.rerun = nil
@@ -233,7 +237,13 @@ function Engine:request(reason, opts)
     -- Each sync reads the book store's file lists afresh (see BookStore:files).
     local bs = self.deps.book and self.deps.book.store
     if bs and type(bs.forgetListed) == "function" then bs:forgetListed() end
-    self.deps.schedule(0, function() self:_step(run, "export") end)
+    local function begin()
+        -- A subprocess stopped after an unexpected error may still be
+        -- ending, and it writes to the same files.
+        if self.stopping then return self.deps.schedule(self.deps.poll_interval, begin) end
+        self:_step(run, "export")
+    end
+    self.deps.schedule(0, begin)
     return "started"
 end
 
@@ -521,7 +531,8 @@ function Engine:_export(run)
     local pack_params
     if run.full_list and d.pack then
         pack_params = self:_packParams()
-        pack_params.deadline = os.time() + math.floor(d.time_limit / 2)
+        pack_params.clock = d.uptime
+        pack_params.deadline = d.uptime() + math.floor(d.time_limit / 2)
         pack_params.caps = { stats = d.max_events }
         for _, s in ipairs(STREAMS) do
             pack_params.caps[s.id] = d[s.id] and d[s.id].max_records or d[s.max]
@@ -591,7 +602,7 @@ function Engine:_export(run)
     local handle, serr = d.spawn(function()
         -- In the subprocess. Our database connections are all closed by
         -- now, so nothing of ours is left for the garbage collector to close.
-        local started = os.time()
+        local started = d.uptime()
         local last, exported
         local function save(r)
             r.stats_export = exported
@@ -620,12 +631,12 @@ function Engine:_export(run)
         if scan_items and scan then
             local r = last or Codec.decode(readFile(result_path) or "") or { ok = false, downloads = {} }
             r.scans = {}
-            local deadline = math.min(os.time() + scan_seconds, started + scan_limit)
+            local deadline = math.min(d.uptime() + scan_seconds, started + scan_limit)
             -- Which file is being read is saved before reading it (with
             -- what the ones before gave): if that kills this process (out
             -- of memory), the main one knows.
             for i, item in ipairs(scan_items) do
-                if os.time() >= deadline then break end
+                if d.uptime() >= deadline then break end
                 r.scanning = i
                 save(r)
                 local ok, info, why = pcall(scan, item)
@@ -639,7 +650,7 @@ function Engine:_export(run)
     self:_lap(run, "export", "network parameters and start", tl)
     if not handle then return self:_fail(run, "starting subprocess: " .. tostring(serr)) end
     run.handle = handle
-    run.net_started = d.now()
+    run.net_started = d.uptime()
     d.schedule(d.poll_interval, function() self:_step(run, "poll") end)
 end
 
@@ -682,7 +693,7 @@ function Engine:_poll(run)
     if d.isDone(run.handle) then
         return self:_step(run, "collect")
     end
-    if not run.killed and d.now() - run.net_started > d.time_limit then
+    if not run.killed and d.uptime() - run.net_started > d.time_limit then
         self.log.warn("Concordance: network step took longer than", d.time_limit, "s, stopping it")
         d.kill(run.handle)
         run.killed = true
@@ -698,7 +709,7 @@ function Engine:_collect(run)
         result = { ok = false, error = run.killed and "timed out before any result" or "no result from network step", downloads = {} }
     end
     run.result = result
-    run.net_time = d.now() - run.net_started
+    run.net_time = d.uptime() - run.net_started
     local se = type(result.stats_export) == "table" and result.stats_export or nil
     if se then self:_takeStatsExport(run, se) end
     if result.export_failed then
@@ -778,12 +789,18 @@ function Engine:_collect(run)
 
     local up = result.uploaded
     if up and up.verified then
-        local n, merr = d.store:markExported(run.pending_path, run.device_id, up.name, up.size, up.etag, d.now())
-        if n then
+        -- In pcall, as the other streams below: raising here would end the
+        -- sync before they are recorded, and they'd all be sent again.
+        local ok, n, merr = pcall(d.store.markExported, d.store, run.pending_path, run.device_id,
+            up.name, up.size, up.etag, d.now())
+        if ok and n then
             run.uploaded_events = n
             run.uploaded = up.name
-            if not run.export.more then d.store:markClean(run.export.fp) end
-        else
+            if not run.export.more then ok, merr = pcall(d.store.markClean, d.store, run.export.fp) end
+        elseif not ok then
+            merr = n
+        end
+        if not (ok and n) then
             self:_problem("engine:record-upload", "Recording a statistics upload failed", "Concordance: recording the upload failed:", merr)
         end
     elseif run.export and not run.error then
@@ -1240,8 +1257,13 @@ function Engine:_finish(run)
     if run.handle and not d.isDone(run.handle) then
         -- Only after an unexpected error: don't leave the subprocess behind.
         d.kill(run.handle)
+        self.stopping = true
         local function reap()
-            if not d.isDone(run.handle) then d.schedule(d.poll_interval, reap) end
+            if d.isDone(run.handle) then
+                self.stopping = nil
+            else
+                d.schedule(d.poll_interval, reap)
+            end
         end
         d.schedule(d.poll_interval, reap)
     end

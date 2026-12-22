@@ -97,13 +97,17 @@ function Json.decode(s)
             local e = s:sub(a + 1, a + 1)
             local simple = { b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" }
             if e == "u" then
-                local cp = tonumber(s:sub(a + 2, a + 5), 16)
+                local cp = tonumber(s:match("^%x%x%x%x", a + 2) or error("bad \\u escape"), 16)
                 pos = a + 6
-                if cp >= 0xD800 and cp < 0xDC00 and s:sub(pos, pos + 1) == "\\u" then
-                    local lo = tonumber(s:sub(pos + 2, pos + 5), 16)
-                    cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
-                    pos = pos + 6
+                if cp >= 0xD800 and cp < 0xDC00 then
+                    local lo = tonumber(s:match("^\\u([dD][c-fC-F]%x%x)", pos) or "0", 16)
+                    if lo > 0 then
+                        cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
+                        pos = pos + 6
+                    end
                 end
+                -- Half a pair on its own is no character.
+                if cp >= 0xD800 and cp < 0xE000 then cp = 0xFFFD end
                 table.insert(out, utf8Char(cp))
             else
                 table.insert(out, simple[e] or e)
@@ -154,7 +158,7 @@ function Json.decode(s)
             local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", pos)
             if not num or num == "" then error("unexpected " .. c) end
             pos = pos + #num
-            return tonumber(num)
+            return tonumber(num) or error("bad number " .. num)
         end
     end
     local ok, result = pcall(value)

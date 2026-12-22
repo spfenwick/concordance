@@ -79,22 +79,35 @@ local function joinRel(a, b)
 end
 WebDav.join = joinRel
 
---- Strips user:password@ from a URL, for log messages.
+--- Strips user:password@ from a URL, for log messages. Up to the last @
+-- before the path: a password typed as it is can hold one.
 local function redact(url)
-    return (url:gsub("^(%a[%w+.-]*://)[^/@]*@", "%1"))
+    return (url:gsub("^(%a[%w+.-]*://)[^/]*@", "%1"))
 end
 WebDav.redact = redact
 
---- opts: address, username, password, root (folder under address),
---  http (socket.http), logger (optional), random (optional, () -> string)
+--- A server address without the user:password@ it may hold, then that user
+-- and password (nil without one), URL-decoded.
+function WebDav.splitLogin(address)
+    local login = address:match("^%a[%w+.-]*://([^/]*)@")
+    if not login then return address end
+    local user, password = login:match("^([^:]*):(.*)$")
+    return redact(address), urlDecode(user or login), urlDecode(password or "")
+end
+
+--- opts: address (may hold a login, used when username is empty),
+--  username, password, root (folder under address), http (socket.http), logger (optional), random (optional, () -> string)
 function WebDav.new(opts)
     local self = setmetatable({}, WebDav)
     self.http = assert(opts.http, "http module")
-    self.address = assert(opts.address, "address"):gsub("/+$", "")
+    -- Without the login: the address is sent in Destination headers too.
+    local address, user, password = WebDav.splitLogin(assert(opts.address, "address"))
+    self.address = address:gsub("/+$", "")
     self.root = trimSlashes(opts.root or "")
     if opts.username and opts.username ~= "" then
-        self.auth = "Basic " .. base64(opts.username .. ":" .. (opts.password or ""))
+        user, password = opts.username, opts.password or ""
     end
+    if user and user ~= "" then self.auth = "Basic " .. base64(user .. ":" .. password) end
     self.log = opts.logger
     self.random = opts.random or function() return string.format("%08x", math.random(0, 0x7fffffff)) end
     self.bytes_up, self.bytes_down, self.requests = 0, 0, 0
@@ -205,15 +218,27 @@ local function hrefPath(href)
     return (trimSlashes(urlDecode(href)):gsub("/+", "/"))
 end
 
+-- A propstat block whose status isn't 2xx lists properties the server
+-- doesn't have for the file: their values mean nothing.
+local function dropFailed(propstat)
+    local code = propstat:match("<status[^>]*>%s*HTTP/%S+%s+(%d+)")
+    if code and code:sub(1, 1) ~= "2" then return "" end
+end
+
 local function parseMultistatus(body)
     local entries = {}
-    for item in body:gmatch("<[%w]*:?response[%s>].-</[%w]*:?response>") do
-        local href = item:match("<[%w]*:?href[^>]*>%s*(.-)%s*</[%w]*:?href>")
+    -- Every server has its own namespace prefixes: none are needed here.
+    body = body:gsub("<(/?)[%w_.-]+:", "<%1")
+    for item in body:gmatch("<response[%s>].-</response>") do
+        local href = item:match("<href[^>]*>%s*(.-)%s*</href>")
         if href then
-            local is_dir = item:find("<[%w]*:?collection[^>]*/>") or item:find("<[%w]*:?collection[^>]*>%s*</")
-            local size = item:match("<[%w]*:?getcontentlength[^>]*>%s*(%d+)%s*<")
-            local etag = item:match("<[%w]*:?getetag[^>]*>%s*(.-)%s*</")
-            local modified = item:match("<[%w]*:?getlastmodified[^>]*>%s*(.-)%s*</")
+            item = item:gsub("<propstat[%s>].-</propstat>", dropFailed)
+            -- <getetag/>: no value; without this, the tags after it would be.
+            item = item:gsub("<get%a+[^>]*/>", "")
+            local is_dir = item:find("<collection[^>]*/>") or item:find("<collection[^>]*>%s*</")
+            local size = item:match("<getcontentlength[^>]*>%s*(%d+)%s*<")
+            local etag = item:match("<getetag[^>]*>%s*(.-)%s*</")
+            local modified = item:match("<getlastmodified[^>]*>%s*(.-)%s*</")
             local p = hrefPath(href)
             entries[#entries + 1] = {
                 path = p,

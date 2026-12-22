@@ -434,7 +434,7 @@ end
 -- comments and blank lines).
 function Engine.listEmpty(paths)
     for _, line in ipairs(readLines(paths.list) or {}) do
-        if not line:match("^%s*$") and not line:match("^%s*#") then return false end
+        if not line:match("^%s*$") and not line:match("^%s*[#;]") then return false end
     end
     return true
 end

@@ -209,6 +209,18 @@ do
     check(item("What to sync: all"), "everything on by default")
 end
 
+do -- starting a list for settings sync: offered until there is one
+    S.mkdirp(TMP .. "/data/settings/concordance")
+    local list = item("Settings sync").sub_item_table
+    local n = #list
+    check(list[1].text:find("Start a list", 1, true), "no list: offered")
+    local updated
+    list[1].callback({ updateItems = function() updated = true end })
+    shown[#shown].ok_callback()
+    check(updated and #list == n - 1 and list[1].text == "Sync now", "started: not offered again in the open menu")
+    os.remove(TMP .. "/data/settings/concordance/sync.txt")
+end
+
 local P = require("concordance/plugin")
 local function fileData(name) return dofile(dev.dir .. "/" .. name) end
 local saved = fileData("concordance/settings.lua")
@@ -252,8 +264,25 @@ check(item("Server: My DAV (WebDAV)"), "chosen server shown")
 -- Matching the chosen server (Plugin.isChosen, movedServer, completeServerChoice).
 check(P.normalAddress(" HTTPS://Dav.Example.COM/Remote.php/dav/// ") == "https://dav.example.com/Remote.php/dav",
     "address normalized: trimmed, no trailing slashes, scheme and host in lower case, path kept")
-check(P.normalAddress("https://Me:Secret@Dav.Example.com/x/") == "https://Me:Secret@dav.example.com/x",
-    "a user:password@ in the address kept as it is")
+check(P.normalAddress("https://Me:Sec@ret@Dav.Example.com/x/") == "https://dav.example.com/x",
+    "a user:password@ in the address left out")
+do -- a login in the address instead of the username and password fields
+    local inside = { type = "webdav", name = "D", address = "https://Me:Secret@Dav.Example.com/x/", username = "" }
+    local kept = P.serverChoice(inside)
+    check(kept.address == "https://dav.example.com/x" and kept.username == "Me", "kept by address and username, without the password")
+    check(P.isChosen(inside, kept) and P.isChosen({ type = "webdav", address = "https://dav.example.com/x", username = "Me" }, kept),
+        "and found again, however the login is written")
+    check(not P.isChosen({ type = "webdav", address = "https://You:Secret@dav.example.com/x" }, kept), "another user isn't it")
+    local before = P.settings().server
+    P.settings().server = { type = "webdav", name = "D", address = "https://Me:Secret@dav.example.com/x" }
+    check(P.isChosen(inside, P.settings().server), "a choice an earlier version saved with the login still matches")
+    check(P.completeServerChoice(), "and is saved again")
+    check(not S.readFile(dev.dir .. "/concordance/settings.lua"):find("Secret", 1, true)
+        and P.settings().server.username == "Me", "without the password, which settings sync would send")
+    check(not P.completeServerChoice(), "once")
+    P.settings().server = before
+    P.saveSettings()
+end
 check(P.serverChoice({ type = "dropbox", name = "Box", address = "key", password = "t" }).address == nil,
     "a Dropbox server is kept by name")
 do
@@ -278,6 +307,12 @@ do
     local moved = P.movedServer()
     check(moved and moved.address == "https://new.example.com/dav", "a moved server with the same name is offered")
     local n_shown = #shown
+    local reader_ui = package.loaded["apps/reader/readerui"]
+    local instance = reader_ui.instance
+    reader_ui.instance = { document = {} }
+    plugin:askMovedServer()
+    check(#shown == n_shown, "not asked over an open book")
+    reader_ui.instance = instance
     plugin:askMovedServer()
     local asked = shown[#shown]
     check(#shown == n_shown + 1 and asked.text:find("No WebDAV server in Cloud storage has the address", 1, true)

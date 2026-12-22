@@ -65,7 +65,8 @@ function Fake.new(opts)
     return self
 end
 
-local function lower(p) return p:lower() end
+-- As Dropbox does it: letters beyond ASCII too.
+local function lower(p) return (p:lower():gsub("\195\137", "\195\169")) end
 local function parent(p) return p:match("^(.*)/[^/]*$") or "" end
 
 function Fake:put(path, data)
@@ -301,6 +302,13 @@ do
     check(tcode == 404, "list_tree of a missing folder: 404")
     fake.page = 1000
 
+    -- A folder with capitals beyond ASCII, which Lua's lower() leaves alone.
+    local accented = transport(Fake.new(), "\195\137t\195\169/Reading")
+    accented:put("devices/dev1/f", src)
+    tree = accented:list_tree("devices")
+    check(tree and #tree.entries == 1 and tree.children.dev1 and tree.children.dev1[1].name == "f",
+        "list_tree: under a folder named with an \195\137")
+
     -- Dropbox asks to wait: tried again after Retry-After (capped).
     fake.forced = { { 429, '{"error_summary": "too_many_requests/.."}', { ["retry-after"] = "3" } },
                     { 409, '{"error_summary": "path/too_many_write_operations/.."}' } }
@@ -324,6 +332,16 @@ do
     local bad = transport(fake, "x", { server = { type = "dropbox", address = "key:wrong", password = "refresh" } })
     local _, berr = bad:list("")
     check(berr and berr:find("Dropbox login failed", 1, true), "a failed login says so: " .. tostring(berr))
+
+    local asked
+    local api = DropboxApi.new{ server = { address = "k:s", password = "a+b/c=" }, base64 = function(s) return s end,
+                                request = function(o) asked = o.body; return nil, "no route to host" end }
+    local aok, aerr = api:auth()
+    check(asked == "grant_type=refresh_token&refresh_token=a%2Bb%2Fc%3D", "the refresh token is encoded: " .. tostring(asked))
+    check(not aok and aerr == "Dropbox login failed (no route to host)", "no answer: the error says why: " .. tostring(aerr))
+    api = DropboxApi.new{ server = { address = "" }, base64 = tostring, request = function() error("asked") end }
+    aok, aerr = api:auth()
+    check(not aok and tostring(aerr):find("no token", 1, true), "no token at all: an error: " .. tostring(aerr))
 
     -- A long-lived token in the password, no app key.
     fake.token = "long"

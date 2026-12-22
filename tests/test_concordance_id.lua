@@ -185,6 +185,20 @@ do
         and i9.authors == "Thomas Nagel", "title and authors")
     check(IdScan.parseOpf("<package><metadata/></package>").uuids[1] == nil, "no identifiers: no UUIDs")
 
+    -- The same book as other tools write it: single quotes, entities,
+    -- %-escapes in the container, and comments.
+    local other = OPF9:gsub('"', "'"):gsub("text/ch1%.html", "text/ch&#49;.html")
+        :gsub("<spine>", "<!-- <spine><itemref idref='c9'/> --><spine><!-- <itemref idref='c1'/> -->")
+        :gsub("<metadata[^>]*>", "%0<!-- <dc:title>Not this</dc:title> -->")
+    addBook("/b/plain.epub", "md5p", OPF9, CH1, CH2)
+    addBook("/b/other.epub", "md5q", other, CH1, CH2)
+    local a = archives["/b/other.epub"].entries
+    a["META-INF/container.xml"] = "<container><!-- <rootfile full-path='no.opf'/> --><rootfiles><rootfile full-path='OEBPS/a%20&amp;%20b.opf'/></rootfiles></container>"
+    a["OEBPS/a & b.opf"], a["OEBPS/content.opf"] = a["OEBPS/content.opf"], nil
+    local p, q = assert(IdScan.scan("/b/plain.epub", scan_deps)), IdScan.scan("/b/other.epub", scan_deps)
+    check(q and q.sig and q.sig == p.sig and q.title == p.title and table.concat(q.uuids) == table.concat(p.uuids),
+        "single quotes, entities, comments and an escaped package path: read the same")
+
     local files = IdScan.spine(OPF6, "OEBPS/content.opf")
     check(#files == 2 and files[1] == "OEBPS/text/ch1.html" and files[2] == "OEBPS/text/ch 2.html",
         "spine: reading order, relative to the package file, %-escapes decoded")
@@ -486,6 +500,17 @@ do
     check(newStore("G"):refreshGroups().stray and not stray(), "after a restart: worked out once")
 end
 
+do -- links with text too long to send are kept, cut
+    local L = newStore("longtitle")
+    local uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    check(L:link({ { md5 = "m1", uuids = { uuid }, title = string.rep("\195\169", 600), authors = string.rep("a", 2000) } }, "devA") == 1,
+        "a link with a title over 1024 bytes")
+    local conn = L:open()
+    check(tonumber(conn:rowexec("SELECT length(CAST(title AS BLOB)) FROM id_facts;")) == 1024
+        and tonumber(conn:rowexec("SELECT length(authors) FROM id_facts;")) == 1024, "cut to 1024")
+    conn:close()
+end
+
 -- Progress sync hook ---------------------------------------------------------------------------
 
 do
@@ -498,6 +523,9 @@ do
     check(P({}, { { percentage = 0.5, timestamp = 1 } }).percentage == 0.5, "pick: nothing for this MD5, another's")
     check(P({ percentage = 0.2 }, { { percentage = 0.5 } }).percentage == 0.2, "pick: no timestamps, own kept")
     check(P(nil, { { percentage = 0.3 }, { percentage = 0.6 } }).percentage == 0.6, "pick: no timestamps, furthest")
+    check(P({ percentage = 0.2, timestamp = "9" }, { { percentage = 0.1, timestamp = 20 } }).timestamp == 20
+        and P(nil, { { percentage = 0.1, timestamp = "junk" }, { percentage = "0.6" } }).percentage == "0.6",
+        "pick: numbers as text, or no number at all")
 
     -- A stand-in for KOSyncClient and its server.
     local server = {
@@ -547,6 +575,10 @@ do
     server.own = nil
     g = get("own")
     check(g.ok and g.body.progress == "/body/b", "nothing for this MD5: another version's")
+    server.odd = "maintenance"
+    peers.odd = { "gone" }
+    g = get("odd")
+    check(g and g.ok and g.body == "maintenance", "an answer that isn't a table is passed on as it is")
     down.peer1 = true
     g = get("own")
     check(g.ok and g.body.progress == "/body/c", "a failed request for another version is skipped")
@@ -704,6 +736,20 @@ do
     names.devB = "Kobo Forma"
     check(Identity.bookState({ U[1] }).last_device == "Kobo Forma", "named device")
     check(Identity.bookState({ U[7] }) == nil and Identity.bookState("junk") == nil, "unknown book: nil")
+    check(Identity.bookState({ "urn:uuid:" .. U[1]:upper() }), "a UUID with its prefix")
+    do -- a database error isn't kept as "nothing known", nor tried again for every book
+        local real, real_time, clock, tries = B.statesByUuid, os.time, os.time(), 0
+        B.statesByUuid = function() tries = tries + 1; error("database is locked") end
+        os.time = function() return clock end -- luacheck: ignore
+        Identity.changed()
+        check(Identity.bookState({ U[1] }) and Identity.bookState({ U[1] }) and tries == 1,
+            "reading the states fails: those from before, asked for once")
+        B.statesByUuid = real
+        names.devB = "Forma"
+        clock = clock + 31
+        check(Identity.bookState({ U[1] }).last_device == "Forma", "and read again a little later")
+        os.time = real_time -- luacheck: ignore
+    end
 
     check(Identity.recordLinks({ { path = "/l/opened.pdf", md5 = "filemd5", uuids = { U[7] } },
         { path = "/l/none.pdf", uuids = { U[7] } } }) == 1, "links: those with an MD5 recorded")
@@ -718,6 +764,14 @@ do
     end }
     check(Identity.fileAdded("/l/fresh.epub") == 1 and refreshed == 1 and scanned[1] == "/l/fresh.epub",
         "a download read at once, groups refreshed")
+    do -- the groups can't be updated: never raises
+        local real = L.refreshGroups
+        L.refreshGroups = function() error("database is locked") end
+        local ran, added = pcall(Identity.fileAdded, "/l/fresh2.epub")
+        L.refreshGroups = real
+        check(ran and added ~= nil, "a failed refresh after a download doesn't raise: " .. tostring(added))
+        refreshed, scanned = 1, { scanned[1] }
+    end
     check(Identity.fileAdded("/l/fresh.epub") == 0 and #scanned == 1, "not read twice")
     check(Identity.fileAdded("/l/fresh.pdf") == 0 and #scanned == 1, "files the scanner doesn't read are skipped")
     package.loaded["libs/libkoreader-lfs"] = real_lfs

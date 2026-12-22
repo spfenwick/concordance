@@ -28,7 +28,10 @@ stub("ffi/util", {
         return (fmt:gsub("%%(%d)", function(i) return tostring(args[tonumber(i)]) end))
     end,
 })
+local awake = 0 -- preventStandby's count
 stub("ui/uimanager", {
+    preventStandby = function() awake = awake + 1 end,
+    allowStandby = function() awake = awake - 1 end,
     show = function(_, w) table.insert(shown, w) end,
     close = function() end,
     forceRePaint = function() end,
@@ -45,7 +48,7 @@ stub("ui/network/manager", {
 })
 -- Subprocesses: the job runs when it's collected (by the poll), so nothing
 -- may depend on its result before that.
-local jobs, in_child, fork_fails, child_dies = 0, false, false, false
+local jobs, in_child, fork_fails, child_dies, child_hangs = 0, false, false, false, false
 stub("concordance/subprocess", {
     start = function(fn)
         if fork_fails then return false, "no fork" end
@@ -54,6 +57,7 @@ stub("concordance/subprocess", {
     end,
     collect = function(job)
         if child_dies then return true, nil end
+        if child_hangs then return false end
         in_child = true
         local result = job.pid()
         in_child = false
@@ -94,11 +98,16 @@ check(U.entryPath("concordance.koplugin/") == nil and U.entryPath("main.lua") ==
 check(U.entryPath("concordance.koplugin/../evil.lua") == nil and U.entryPath("concordance.koplugin/a/../../x") == nil,
     "path traversal rejected")
 
-local good = { version = "1.0.0", url = "https://example.com/x.zip", sha256 = string.rep("a", 64) }
-check(UpdateCore.validManifest(good) == good, "valid release information")
-check(not UpdateCore.validManifest({ version = "1.0", url = good.url, sha256 = good.sha256 }), "bad version rejected")
-check(not UpdateCore.validManifest({ version = "1.0.0", url = "http://x/x.zip", sha256 = good.sha256 }), "http rejected")
-check(not UpdateCore.validManifest({ version = "1.0.0", url = good.url, sha256 = "abc" }), "short checksum rejected")
+local good = { version = "1.0.0", url = "https://github.com/O/r/releases/download/v1.0.0/x.zip", sha256 = string.rep("a", 64) }
+check(UpdateCore.validManifest(good, "o/r") == good, "valid release information")
+check(not UpdateCore.validManifest({ version = "1.0", url = good.url, sha256 = good.sha256 }, "o/r"), "bad version rejected")
+check(not UpdateCore.validManifest({ version = "1.0.0", url = "http://github.com/o/r/releases/download/x.zip", sha256 = good.sha256 }, "o/r"), "http rejected")
+for _, url in ipairs({ "https://example.com/x.zip", "https://github.com/o/other/releases/download/v1/x.zip",
+                       "https://github.com/o/r/releases/download/../../../../evil/x/x.zip",
+                       "https://github.com.example.com/o/r/releases/download/x.zip" }) do
+    check(not UpdateCore.validManifest({ version = "1.0.0", url = url, sha256 = good.sha256 }, "o/r"), "rejected: " .. url)
+end
+check(not UpdateCore.validManifest({ version = "1.0.0", url = good.url, sha256 = "abc" }, "o/r"), "short checksum rejected")
 
 -- Settings and menu -------------------------------------------------------------
 
@@ -223,6 +232,113 @@ E.fetchManifest = function() return nil, "no route" end
 E.check(plugin, true)
 settle()
 check(shown[#shown].text:find("could not check %(no route%)"), "failed check reported")
+
+-- A request that never ends is stopped, and the device can sleep again.
+check(awake == 0, "standby allowed again after every request (" .. awake .. ")")
+do
+    local time, killed = 0, 0
+    local real_time = os.time
+    os.time = function() return time end -- luacheck: ignore
+    package.loaded["ffi/util"].terminateSubProcess = function()
+        killed = killed + 1
+        child_hangs, child_dies = false, true
+    end
+    child_hangs = true
+    E.check(plugin, true)
+    check(awake == 1, "no standby while a request runs")
+    local polls = 0
+    while #scheduled > 0 and polls < 5000 do polls = polls + 1; time = time + 0.5; table.remove(scheduled, 1).fn() end
+    os.time = real_time -- luacheck: ignore
+    child_dies = false
+    check(killed == 1 and not E.busy and awake == 0 and shown[#shown].text:find("took too long"),
+        "a request that hangs is stopped and reported (" .. polls .. " polls)")
+end
+
+-- Downloading (LuaSocket faked): the size and the time are limited.
+do
+    local time = 0
+    stub("ui/time", { monotonic = function() return time end, to_s = function(t) return t end })
+    stub("socket", { skip = function(n, ...) return select(n + 1, ...) end })
+    stub("socketutil", { FILE_BLOCK_TIMEOUT = 15, FILE_TOTAL_TIMEOUT = 60, set_timeout = function() end, reset_timeout = function() end })
+    stub("socket.url", { absolute = function(_, l) return l end })
+    local seconds
+    stub("socket.http", { request = function(r)
+        for _ = 1, 10 do
+            time = time + seconds
+            local ok, err = r.sink("0123456789")
+            if not ok then return nil, err end
+        end
+        r.sink(nil)
+        return 1, 200, {}, "HTTP/1.1 200 OK"
+    end })
+    seconds = 1
+    local body, err = UpdateCore.fetch("https://x/", 1000)
+    check(body and #body == 100, "a download: " .. tostring(err))
+    body, err = UpdateCore.fetch("https://x/", 50)
+    check(not body and err == "download too large", "too large: stopped")
+    seconds = 10
+    body, err = UpdateCore.fetch("https://x/", 1000)
+    check(not body and err:find("took too long"), "over the total timeout: stopped (" .. tostring(err) .. ")")
+end
+
+-- Installing, on real files.
+local has_lfs, lfs = pcall(require, "lfs")
+if has_lfs then
+    stub("libs/libkoreader-lfs", lfs)
+    local dir = tmp .. ".d"
+    local function sh(cmd) return os.execute(cmd) end
+    local function write(path, data) local f = assert(io.open(path, "wb")); f:write(data); f:close() end
+    sh("mkdir -p '" .. dir .. "/checkout/sub'")
+    write(dir .. "/checkout/main.lua", "mine")
+    write(dir .. "/checkout/sub/x", "mine")
+    lfs.link("checkout", dir .. "/p.koplugin", true)
+    stub("ffi/sha2", { sha256 = function() return string.rep("a", 64) end })
+    stub("util", { makePath = function(p) sh("mkdir -p '" .. p .. "'") end })
+    local entries, fails_at
+    stub("ffi/archiver", { Reader = { new = function()
+        return {
+            open = function() return true end,
+            iterate = function(self)
+                local i = 0
+                return function()
+                    i = i + 1
+                    if i == fails_at then self.err = "damaged"; return nil end
+                    return entries[i]
+                end
+            end,
+            extractToMemory = function(_, path) for _, e in ipairs(entries) do if e.path == path then return e.data end end end,
+            close = function(self) self.err = nil end,
+        }
+    end } })
+    local function entry(name, data, size) return { mode = "file", path = "p.koplugin/" .. name, data = data, size = size or #data } end
+    entries = { entry("_meta.lua", 'return { version = "1.0.0" }'), entry("main.lua", "new") }
+    local m = { version = "1.0.0", sha256 = string.rep("a", 64) }
+    local path = dir .. "/p.koplugin"
+
+    fails_at = 2
+    local ok, err = UpdateCore.install(path, "p.koplugin", m, "zip")
+    check(not ok and err == "damaged", "a zip that can't be read to its end: refused (" .. tostring(err) .. ")")
+    fails_at = nil
+    entries[3] = entry("big", "x", UpdateCore.MAX_UNPACKED)
+    ok, err = UpdateCore.install(path, "p.koplugin", m, "zip")
+    check(not ok and err == "download too large", "one that unpacks to too much: refused (" .. tostring(err) .. ")")
+    entries[3] = nil
+    check(lfs.symlinkattributes(path, "mode") == "link", "the plugin is as it was")
+
+    ok, err = UpdateCore.install(path, "p.koplugin", m, "zip")
+    local function read(p) local f = io.open(p, "rb"); local d = f and f:read("*a"); if f then f:close() end; return d end
+    check(ok and read(path .. "/main.lua") == "new", "installed over a link: " .. tostring(err))
+    check(read(dir .. "/checkout/main.lua") == "mine" and read(dir .. "/checkout/sub/x") == "mine",
+        "and the folder it pointed to is left alone")
+    check(not lfs.symlinkattributes(path .. ".old") and not lfs.symlinkattributes(path .. ".new"), "nothing left over")
+
+    -- A real folder holding a link, installed over.
+    lfs.link("../checkout", path .. "/linked", true)
+    ok, err = UpdateCore.install(path, "p.koplugin", m, "zip")
+    check(ok and not lfs.attributes(path .. "/linked") and not lfs.attributes(path .. ".old")
+        and read(dir .. "/checkout/main.lua") == "mine", "a link inside the old plugin isn't followed: " .. tostring(err))
+    sh("rm -rf '" .. dir .. "'")
+end
 
 os.remove(tmp)
 print(string.format("updatecore: %d checks, %d failures", count, failures))

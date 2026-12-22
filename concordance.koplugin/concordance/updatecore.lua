@@ -64,6 +64,14 @@ end
 
 -- Network -------------------------------------------------------------------
 
+-- Seconds on a clock that isn't set while something is timed by it (the
+-- time of day jumps when a device sets its clock after connecting).
+local function uptime()
+    local ok, time = pcall(require, "ui/time")
+    if ok and type(time) == "table" and time.monotonic then return time.to_s(time.monotonic()) end
+    return os.time()
+end
+
 local REDIRECTS = { [301] = true, [302] = true, [303] = true, [307] = true, [308] = true }
 
 --- GET url (following redirects, as GitHub's downloads do) into a string.
@@ -77,9 +85,16 @@ function UpdateCore.fetch(url, max_size, user_agent)
     socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
     local body, err
     for _i = 1, 5 do
-        local chunks, size, too_large = {}, 0, false
+        local chunks, size, too_large, too_slow = {}, 0, false, false
+        local started = uptime()
         local sink = function(chunk, sink_err)
             if chunk then
+                -- The block timeout alone lets a server send a byte at a
+                -- time for ever; socketutil's own sinks check the total.
+                if uptime() - started > socketutil.FILE_TOTAL_TIMEOUT then
+                    too_slow = true
+                    return nil, "too slow"
+                end
                 size = size + #chunk
                 if size > max_size then
                     too_large = true
@@ -110,11 +125,12 @@ function UpdateCore.fetch(url, max_size, user_agent)
                 break
             end
             url = next_url
-        elseif code == 200 and not too_large then
+        elseif code == 200 and not too_large and not too_slow then
             body = table.concat(chunks)
             break
         else
-            err = too_large and _("download too large") or tostring(status or code)
+            err = too_large and _("download too large") or too_slow and _("the download took too long")
+                or tostring(status or code)
             break
         end
     end
@@ -126,9 +142,14 @@ function UpdateCore.fetch(url, max_size, user_agent)
 end
 
 --- Checks a decoded plugin.json. Returns it, or nil and an error message.
-function UpdateCore.validManifest(manifest)
+-- The zip must come from a release of repo ("owner/name"), so if the
+-- repository is ever renamed, the releases made after that must still name
+-- the old one, which GitHub redirects, for installed plugins to find them.
+function UpdateCore.validManifest(manifest, repo)
+    local from = ("https://github.com/" .. repo .. "/releases/download/"):lower()
     if type(manifest) ~= "table" or not UpdateCore.parseVersion(manifest.version)
-            or type(manifest.url) ~= "string" or not manifest.url:match("^https://")
+            or type(manifest.url) ~= "string" or manifest.url:sub(1, #from):lower() ~= from
+            or manifest.url:find("..", 1, true)
             or type(manifest.sha256) ~= "string" or not manifest.sha256:match("^%x+$")
             or #manifest.sha256 ~= 64 then
         return nil, _("invalid release information")
@@ -140,15 +161,20 @@ end
 
 local writeFile = Util.writeFile
 
-local function removeTree(path)
+--- Removes a file or folder. A link is only unlinked: a plugin folder can
+-- be a link to a development checkout, and KOReader's purgeDir would empty
+-- the folder it points to.
+local removeTree
+removeTree = function(path)
     local lfs = require("libs/libkoreader-lfs")
-    local mode = lfs.attributes(path, "mode")
-    if mode == "directory" then
-        require("ffi/util").purgeDir(path)
-    elseif mode then
-        os.remove(path)
+    if lfs.symlinkattributes(path, "mode") == "directory" then
+        for name in lfs.dir(path) do
+            if name ~= "." and name ~= ".." then removeTree(path .. "/" .. name) end
+        end
     end
+    os.remove(path)
 end
+UpdateCore._removeTree = removeTree
 
 --- A zip entry's path inside the plugin folder `folder` (e.g.
 -- "concordance.koplugin"), or nil if it's outside it or unsafe.
@@ -162,6 +188,9 @@ function UpdateCore.entryPath(path, folder)
     return rel
 end
 
+--- The most a plugin's files may take unpacked, in bytes.
+UpdateCore.MAX_UNPACKED = 32 * 1024 * 1024
+
 --- Unpack zip_path (one top-level `folder`) into the folder dest.
 local function unpack(zip_path, dest, folder)
     local Archiver = require("ffi/archiver")
@@ -170,7 +199,7 @@ local function unpack(zip_path, dest, folder)
     if not reader:open(zip_path) then
         return nil, reader.err or "cannot open the zip"
     end
-    local files = {}
+    local files, total = {}, 0
     for entry in reader:iterate() do
         if entry.mode == "file" then
             local rel = UpdateCore.entryPath(entry.path, folder)
@@ -178,14 +207,26 @@ local function unpack(zip_path, dest, folder)
                 reader:close()
                 return nil, T("unexpected file in the zip: %1", entry.path)
             end
+            total = total + (entry.size or 0)
+            if total > UpdateCore.MAX_UNPACKED then
+                reader:close()
+                return nil, _("download too large")
+            end
             table.insert(files, { path = entry.path, rel = rel })
         end
+    end
+    -- The list ends the same way when the zip can't be read any further.
+    if reader.err then
+        local err = reader.err
+        reader:close()
+        return nil, err
     end
     for _i, file in ipairs(files) do
         local data = reader:extractToMemory(file.path)
         if not data then
+            local err = reader.err
             reader:close()
-            return nil, reader.err or file.path
+            return nil, err or file.path
         end
         local target = dest .. "/" .. file.rel
         local dir = target:match("^(.*)/[^/]+$")
@@ -266,6 +307,10 @@ end
 -- the UI process; result is { error = message } if it failed. Small: the
 -- result goes through a pipe that is only read once the subprocess has
 -- ended, so more than the pipe holds (64 KB) would never finish.
+-- It's stopped after BACKGROUND_LIMIT seconds, and the device kept from
+-- standby meanwhile.
+UpdateCore.BACKGROUND_LIMIT = 300
+
 local function inBackground(fn, on_done)
     local Problems = require("concordance/problems")
     local Subprocess = require("concordance/subprocess")
@@ -279,14 +324,22 @@ local function inBackground(fn, on_done)
         on_done({ error = tostring(fd) })
         return
     end
+    UIManager:preventStandby()
     local job = { pid = pid, fd = fd }
+    local started, stopped = uptime(), false
     local poll
     poll = function()
         local done, result = Subprocess.collect(job, "update result")
         if not done then
+            if not stopped and uptime() - started > UpdateCore.BACKGROUND_LIMIT then
+                stopped = true
+                require("ffi/util").terminateSubProcess(pid) -- it's collected by a later poll
+            end
             UIManager:scheduleIn(0.5, poll)
             return
         end
+        UIManager:allowStandby()
+        if stopped and not result then result = { error = _("it took too long") } end
         -- An error in a scheduled function would stop KOReader.
         local ok, err = pcall(on_done, result or { error = _("it stopped unexpectedly") })
         if not ok then
@@ -372,7 +425,7 @@ function UpdateCore.new(cfg)
         local json = require("json")
         local ok, manifest = pcall(json.decode, body)
         if not ok then return nil, _("invalid release information") end
-        return UpdateCore.validManifest(manifest)
+        return UpdateCore.validManifest(manifest, U.repo)
     end
 
     function U.install(plugin_path, manifest, zip_data)

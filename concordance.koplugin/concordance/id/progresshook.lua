@@ -22,14 +22,16 @@ local ProgressHook = {}
 function ProgressHook.pick(own, others)
     local best = own and own.percentage and own or nil
     for _, b in ipairs(others) do
+        -- As numbers: a server may give them as text.
+        local b_time, best_time = tonumber(b.timestamp), best and tonumber(best.timestamp)
         if not best then
             best = b
-        elseif b.timestamp and best.timestamp then
-            if b.timestamp > best.timestamp then best = b end
-        elseif b.timestamp and not best.timestamp then
+        elseif b_time and best_time then
+            if b_time > best_time then best = b end
+        elseif b_time and not best_time then
             best = b
-        elseif not b.timestamp and not best.timestamp and best ~= own
-            and tonumber(b.percentage) > tonumber(best.percentage) then
+        elseif not b_time and not best_time and best ~= own
+            and (tonumber(b.percentage) or 0) > (tonumber(best.percentage) or 0) then
             best = b
         end
     end
@@ -96,6 +98,7 @@ function ProgressHook.install(Client, deps)
             local i = 0
             local function finish()
                 local body = ProgressHook.pick(type(own) == "table" and own or nil, found)
+                if body == nil then body = own end -- not a table, and nothing found
                 if log and body ~= own then
                     log.info("Concordance: progress: newest from another version of the book,", body.document)
                 end

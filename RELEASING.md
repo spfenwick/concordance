@@ -43,6 +43,13 @@ in spfenwick/koreader-stuff; Concordance now keeps its own copy, and
 Athenæum its own. Its module name stays Concordance's own, since plugins
 share Lua's module cache.
 
+It only installs a zip from
+`https://github.com/spfenwick/concordance/releases/download/`, whatever
+`plugin.json` says. If the repository is renamed, installed copies still
+expect the old name: keep it in `plugin.json`'s URL (`release.yml` takes it
+from `$GITHUB_REPOSITORY`; GitHub redirects the old one) until
+every device has a version that knows the new one.
+
 ## On devices
 
 - Copies installed from spfenwick/koreader-stuff look for updates there, so

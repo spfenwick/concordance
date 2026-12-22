@@ -257,17 +257,26 @@ function Plugin.servers()
     return servers
 end
 
---- An address as compared and saved: trimmed, without trailing slashes,
--- its scheme and host in lower case. Nil for one that isn't a string.
+--- An address as compared and saved: trimmed, without trailing slashes or
+-- the login it may hold, its scheme and host in lower case. Nil for one
+-- that isn't a string.
 function Plugin.normalAddress(address)
     if type(address) ~= "string" then return nil end
     local a = address:gsub("^%s+", ""):gsub("%s+$", ""):gsub("/+$", "")
+    a = require("concordance/sync/webdav").redact(a)
     local scheme, host, rest = a:match("^(%a[%w+.-]*://)([^/]*)(.*)$")
-    if scheme then
-        local userinfo, h = host:match("^(.*@)(.*)$")
-        a = scheme:lower() .. (userinfo and userinfo .. h:lower() or host:lower()) .. rest
-    end
+    if scheme then a = scheme:lower() .. host:lower() .. rest end
     return a
+end
+
+-- The username of a WebDAV server or a saved choice: its own, else the one
+-- in its address (https://user:password@…), as the transport logs in.
+local function usernameOf(server)
+    if server.username and server.username ~= "" then return server.username end
+    if type(server.address) ~= "string" then return nil end
+    local address = server.address:gsub("^%s+", "")
+    local _, user = require("concordance/sync/webdav").splitLogin(address)
+    return user or server.username
 end
 
 --- What's saved for a chosen Cloud storage server (no credentials). A
@@ -278,7 +287,7 @@ end
 function Plugin.serverChoice(server)
     if server.type == "webdav" then
         return { type = "webdav", name = server.name,
-                 address = Plugin.normalAddress(server.address), username = server.username }
+                 address = Plugin.normalAddress(server.address), username = usernameOf(server) }
     end
     return { type = server.type, name = server.name }
 end
@@ -290,8 +299,9 @@ function Plugin.isChosen(server, chosen)
     if type(chosen) ~= "table" then return false end
     if chosen.type ~= nil and server.type ~= chosen.type then return false end
     if chosen.address then
-        return Plugin.normalAddress(server.address) == chosen.address
-            and (server.username or "") == (chosen.username or "")
+        -- Normalized again: earlier versions kept a login in the address.
+        return Plugin.normalAddress(server.address) == Plugin.normalAddress(chosen.address)
+            and (usernameOf(server) or "") == (usernameOf(chosen) or "")
     end
     return server.name == chosen.name
 end
@@ -339,11 +349,19 @@ end
 --- A WebDAV server chosen before addresses were kept ({ name, type }):
 -- fills in the address and username of the server it names, so it's kept
 -- by those from now on. Every device using the same server writes the same
--- values, so settings sync sees no conflict. Returns true if it changed
--- anything. Only in KOReader's own process, not in a sync's subprocess.
+-- values, so settings sync sees no conflict. A choice an earlier version
+-- saved with a login in its address is saved again without it: settings
+-- sync would send the password. Returns true if it changed anything. Only in KOReader's own process, not in a sync's subprocess.
 function Plugin.completeServerChoice()
     local chosen = Plugin.settings().server
-    if type(chosen) ~= "table" or chosen.address then return false end
+    if type(chosen) ~= "table" then return false end
+    if chosen.address then
+        local clean = Plugin.serverChoice(chosen)
+        if chosen.type ~= "webdav" or clean.address == chosen.address then return false end
+        Plugin.settings().server = clean
+        Plugin.saveSettings()
+        return true
+    end
     local server = Plugin.server()
     if not server or server.type ~= "webdav" then return false end
     Plugin.settings().server = Plugin.serverChoice(server)
@@ -935,6 +953,12 @@ local function wallClockMs()
     return os.clock() * 1000
 end
 
+-- Seconds on the same clock, for the sync's time limits: the time of day
+-- jumps when a device sets its clock after connecting. Nil without it.
+local function uptime()
+    return wallClockMs() / 1000
+end
+
 --- The process-wide engine.
 function Plugin.engine()
     if controller then return controller end
@@ -953,6 +977,7 @@ function Plugin.engine()
         getDeviceId = Plugin.deviceId,
         now = os.time,
         clock = wallClockMs,
+        uptime = pcall(require, "ui/time") and uptime or nil,
         schedule = schedule,
         canRun = function(reason, opts)
             local problem = Plugin.serverProblem()

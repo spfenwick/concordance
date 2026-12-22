@@ -8,6 +8,7 @@ sends to a Calibre-Web server, and pages with unusual dates and titles.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -17,6 +18,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import warnings
 from datetime import date, datetime, timedelta
 from http.server import ThreadingHTTPServer
@@ -300,6 +302,81 @@ check("filename*=UTF-8''%E6%88%A6%E4%BA%89%E3%81%A8%E5%B9%B3%E5%92%8C.md" in cd 
 cd = c.get(f"/book/{B}/highlights.md").headers.get("content-disposition", "")
 check('filename="Say __mile_.md"' in cd, f"a plain name for old browsers: {cd}")
 check(cd.isascii() and "filename*=UTF-8''Say%20_%C3%89mile_.md" in cd, f"and the full one: {cd}")
+
+# Values that aren't text, and databases not ready ----------------------------------------------
+
+odd = {"text": 1984, "note": ["x"], "chapter": 7, "color": "a&b=c", "drawer": "lighten", "datetime": 5, "page": "/p[1]", "pos0": "/p[1]"}
+sample_data.write(DATA, books=[(A, "T", "Au")], readings=[(A, 1, NOON, 60)],
+                  props=[(A, "meta.title", 5, 1984), (A, "meta.authors", 5, 42), (A, "meta.series", 5, 7),
+                         (A, "meta.keywords", 5, 3.5), (A, "meta.description", 5, {"x": 1}), (A, "status", 5, ["odd"]),
+                         (A, "note", 5, 12)],
+                  highlights=[(A, "rolling", f"k{i}", 5, "d", f"h{i}", {**odd, "text": i}) for i in range(60)]
+                  + [(A, "paging", "p", 5, "d", "h", {"text": "t", "page": 1, "pos0": {"y": "?"}, "drawer": "x"}),
+                     (A, "paging", "q", 5, "d", "h", {"text": "t", "page": 1, "pos0": {"y": 3}, "drawer": "x"})])
+main.library.reload()
+for path in ("/", "/books", "/books?q=1984", "/authors", "/series", "/tags", f"/book/{A}", f"/book/{A}/highlights.md",
+             "/highlights", "/highlights?q=7", "/collections", "/versions", "/status", "/stats"):
+    r = c.get(path)
+    check(r.status_code == 200, f"{path} with values that aren't text (got {r.status_code})")
+check("1984" in c.get("/books").text, "a title that's a number is shown")
+r = c.get("/highlights?color=a%26b%3Dc&notes=")
+check("color=a%26b%3Dc&amp;" in r.text or "color=a%26b%3Dc&" in r.text, "the next page keeps a color with an & in it")
+
+in_loop = []
+
+
+def watch(name):
+    real = getattr(main.library, name)
+
+    def run(*args):
+        try:
+            asyncio.get_running_loop()
+            in_loop.append(name)
+        except RuntimeError:
+            pass
+        return real(*args)
+    setattr(main.library, name, run)
+    return real
+
+
+reals = {n: watch(n) for n in ("sessions", "daily_for", "daily_books", "period_stats")}
+for path in ("/", f"/book/{A}", f"/day/{TODAY}", "/stats"):
+    check(c.get(path).status_code == 200, f"{path}: still there")
+check(not in_loop, f"database queries don't hold up other requests (in the event loop: {in_loop})")
+for n, real in reals.items():
+    setattr(main.library, n, real)
+
+# The first import is still creating the databases: files without tables.
+for name in ("statistics.sqlite3", "state.sqlite3"):
+    (DATA / name).unlink()
+    (DATA / name).touch()
+for path in ("/", f"/book/{A}", f"/day/{TODAY}", "/stats", "/status"):
+    r = c.get(path)
+    check(r.status_code == 200, f"{path} while the databases are created (got {r.status_code})")
+fresh = main.Library(DATA)
+fresh.reload()
+check(fresh.loaded_at is None, "nothing is loaded from them, and nothing raised")
+
+
+# Stopping the server stops the import that's running.
+async def stop_midway() -> tuple[bool, float]:
+    pid_file = Path(tmp.name) / "pid"
+    s = main.Syncer(fresh, ["sh", "-c", f"echo $$ > {pid_file}; exec sleep 60"], 60)
+    s.start()
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text().strip():
+            break
+        await asyncio.sleep(0.05)
+    began = time.monotonic()
+    await s.stop()
+    try:
+        os.kill(int(pid_file.read_text()), 0)
+        return False, time.monotonic() - began
+    except ProcessLookupError:
+        return True, time.monotonic() - began
+
+gone, took = asyncio.run(stop_midway())
+check(gone and took < 10, f"stopping ends the running import ({took:.1f} s)")
 
 # Signing in, and headers ----------------------------------------------------------------------
 

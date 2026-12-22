@@ -342,9 +342,8 @@ end
 
 function WebDav:authHeaders(headers)
     headers = headers or {}
-    if self.server.username and self.server.username ~= "" then
-        headers["Authorization"] = "Basic "
-            .. base64(self.server.username .. ":" .. (self.server.password or ""))
+    if self.username and self.username ~= "" then
+        headers["Authorization"] = "Basic " .. base64(self.username .. ":" .. (self.password or ""))
     end
     return headers
 end
@@ -741,9 +740,15 @@ function Remote.new(server, root)
         }
         return setmetatable({ server = server, root = root, api = api }, Dropbox)
     elseif server.type == "webdav" then
+        -- A login in the address (https://user:password@…) is used when the
+        -- server has no username, as in sync/webdav.lua.
+        local address, username, password = require("concordance/sync/webdav").splitLogin(server.address or "")
+        if server.username and server.username ~= "" then
+            username, password = server.username, server.password
+        end
         return setmetatable({
-            server = server, root = root, made = {},
-            address = (server.address or ""):gsub("/+$", ""),
+            server = server, root = root, made = {}, username = username, password = password,
+            address = address:gsub("/+$", ""),
         }, WebDav)
     elseif server.type == "folder" then
         local folder = setmetatable({ dir = server.address .. root, versioner = server.versioner,

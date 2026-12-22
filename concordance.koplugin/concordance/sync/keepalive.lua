@@ -35,7 +35,8 @@ local function hostPort(u)
     local port = tonumber(parsed.port) or (scheme == "https" and 443 or 80)
     local path = url.build{ path = parsed.path or "/", params = parsed.params, query = parsed.query }
     if path == "" then path = "/" end
-    return scheme, parsed.host, port, path, parsed.authority
+    -- For the Host header: never with a login the URL holds.
+    return scheme, parsed.host, port, path, ((parsed.authority or ""):gsub("^.*@", ""))
 end
 
 -- LuaSocket's try() throws its errors wrapped in a table.
@@ -86,15 +87,15 @@ function KeepAlive.new()
         h:sendrequestline(reqt.method or "GET", path)
         h:sendheaders(headers)
         if source then h:sendbody(headers, source) end
-        local code, status = h:receivestatusline()
-        state.got_response = true
-        if not code then error("bad status line: " .. tostring(status)) end
-        local rheaders
-        while true do
-            rheaders = h:receiveheaders()
-            if code ~= 100 then break end
+        local code, status, rheaders
+        repeat
             code, status = h:receivestatusline()
-        end
+            state.got_response = true
+            if not code then error("bad status line: " .. tostring(status)) end
+            rheaders = h:receiveheaders()
+            -- 100 Continue, 102 Processing, 103 Early Hints: the response is
+            -- still to come. 101 would be a switch to another protocol.
+        until code < 100 or code > 199 or code == 101
         local close = (rheaders["connection"] or ""):lower():find("close", 1, true) ~= nil
         if hasBody(reqt.method, code) then
             local te = rheaders["transfer-encoding"]

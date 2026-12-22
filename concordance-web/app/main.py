@@ -162,6 +162,9 @@ def month_calendar(by_md5, month: date, today: date) -> dict:
 
 
 # Pages ---------------------------------------------------------------------------------
+#
+# Anything that reads a database or a file runs in a thread: here it would hold
+# up every other request, and the importer's progress.
 
 async def home(request: Request):
     books, by_md5, _, annotations, daily, counts = snapshot()
@@ -175,7 +178,8 @@ async def home(request: Request):
 
     # Pages per day over the last two weeks.
     first = today - timedelta(days=13)
-    recent_days = books_by_day(by_md5, first, today)
+    recent_days = await asyncio.to_thread(books_by_day, by_md5, first, today)
+    month_cal = await asyncio.to_thread(month_calendar, by_md5, month, today)
     page_items, page_links = [], []
     for i in range(14):
         d = first + timedelta(days=i)
@@ -204,7 +208,7 @@ async def home(request: Request):
                   highlights=annotations[:8], counts=counts,
                   calendar=charts.calendar(daily, today, link="/day/"), legend=charts.calendar_legend(),
                   pages_chart=pages_chart, pages_total=sum(v for _, v, _ in page_items),
-                  month_cal=month_calendar(by_md5, month, today), today=today)
+                  month_cal=month_cal, today=today)
 
 
 SORTS = {
@@ -328,10 +332,10 @@ async def book_page(request: Request):
         raise HTTPException(404, "No such book")
     if book.id != request.path_params["id"]:
         return RedirectResponse(f"/book/{book.id}", 301)
-    sessions = library.sessions(book.md5s)
+    sessions = await asyncio.to_thread(library.sessions, book.md5s)
     chart = scope = None
     if sessions:
-        daily = library.daily_for(book.md5s)
+        daily = await asyncio.to_thread(library.daily_for, book.md5s)
         if daily:
             chart, scope = _book_chart(daily, min(daily), max(daily))
     chapters: list[tuple[str, str, list]] = []  # (edition md5, chapter, highlights)
@@ -367,7 +371,7 @@ async def book_markdown(request: Request):
             lines += ["> " + a.text.replace("\n", "\n> "), ""]
         if a.note:
             lines += [a.note, ""]
-        meta = " · ".join(x for x in (a.page_label, a.fields.get("datetime", "")) if x)
+        meta = " · ".join(x for x in (a.page_label, a.made_at) if x)
         if meta:
             lines += [f"<sub>{meta}</sub>", ""]
     name = "".join(c if c.isalnum() or c in " -_" else "_" for c in book.title).strip() or "highlights"
@@ -424,7 +428,7 @@ async def day_page(request: Request):
     last = max(date.today(), *daily)  # later than today: a device's clock is ahead
     if not FIRST_DAY <= d <= last:
         raise HTTPException(404, "No reading then")
-    stats = library.period_stats(ts(d), ts(d + timedelta(days=1)))
+    stats = await asyncio.to_thread(library.period_stats, ts(d), ts(d + timedelta(days=1)))
     read = {}
     for md5, (secs, pages) in stats["by_md5"].items():
         b = by_md5.get(md5)
@@ -473,7 +477,7 @@ async def stats_page(request: Request):
                               first=date(year, 1, 1))
         label = str(year)
         sel = str(year)
-    period = library.period_stats(ts(start), ts(end + timedelta(days=1)))
+    period = await asyncio.to_thread(library.period_stats, ts(start), ts(end + timedelta(days=1)))
     per_book: dict[str, list] = {}
     for md5, (secs, pages) in period["by_md5"].items():
         b = by_md5.get(md5)
@@ -576,14 +580,15 @@ def plugin_versions(devices: list[dict]) -> dict[str, list[dict]]:
 async def versions_page(request: Request):
     books, *_ = snapshot()
     items = sorted((b for b in books.values() if len(b.editions) > 1), key=lambda b: b.title.casefold())
-    names = {d.get("id"): d.get("name") for d in read_devices()}
+    names = {d.get("id"): d.get("name") for d in await asyncio.to_thread(read_devices)}
     return render(request, "versions.html", books=items, device_names=names,
                   same=sum(1 for b in items if b.texts <= 1 and not b.unread_texts),
                   differ=sum(1 for b in items if b.texts > 1))
 
 
-async def status_page(request: Request):
-    devices = read_devices()
+def read_segments() -> tuple[list, dict]:
+    """The importer's records: segments it couldn't read, and how many it has
+    read of each device."""
     bad, seen = [], {}
     state = DATA_DIR / "state.sqlite3"
     if state.exists():
@@ -596,6 +601,12 @@ async def status_page(request: Request):
             pass
         finally:
             conn.close()
+    return bad, seen
+
+
+async def status_page(request: Request):
+    devices = await asyncio.to_thread(read_devices)
+    bad, seen = await asyncio.to_thread(read_segments)
     *_, counts = snapshot()
     names = {d.get("id"): d.get("name") for d in devices}
     return render(request, "status.html", devices=devices, bad=bad, seen=seen, counts=counts,

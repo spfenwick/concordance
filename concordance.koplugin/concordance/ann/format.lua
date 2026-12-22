@@ -63,12 +63,15 @@ toJson = function(v, depth)
     if tv ~= "table" then error("can't sync a " .. tv) end
     if depth > 12 then error("annotation nested too deeply") end
     local n, all_strings, count = #v, true, 0
+    local listed = 0 -- keys that are numbers from 1 to n
     for k in pairs(v) do
         count = count + 1
+        if type(k) == "number" and k >= 1 and k <= n and k % 1 == 0 then listed = listed + 1 end
         if type(k) ~= "string" then all_strings = false end
     end
     if count == 0 then return {} end
-    if n == count then
+    -- # alone can't tell: it's 4 for { "a", "b", [4] = "c", [100] = "d" }.
+    if n == count and listed == n then
         local arr = setmetatable({}, Codec.array_mt)
         for i = 1, n do arr[i] = toJson(v[i], depth + 1) end
         return arr

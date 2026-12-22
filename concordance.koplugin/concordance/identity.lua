@@ -49,6 +49,7 @@ local Identity = {
 local deps          -- set by setup()
 local rev = 0
 local states, states_rev
+local failed_at -- when reading the states last failed
 local listeners = {}
 
 --- deps: id_store(), book_store() (opened when first needed), device_id(), device_names() -> { [id] = name },
@@ -59,6 +60,7 @@ local listeners = {}
 function Identity.setup(d)
     deps = d
     rev = rev + 1
+    states, failed_at = nil, nil
 end
 
 function Identity.available()
@@ -79,6 +81,9 @@ end
 
 local function load()
     if states and states_rev == rev then return states end
+    -- It failed a moment ago (the database is busy, say): what was read
+    -- before, rather than waiting again for each of a list of books.
+    if failed_at and math.abs(os.time() - failed_at) < 30 then return states or {} end
     local IdStore = require("concordance/id/store")
     local ok, res = pcall(function()
         -- On a new device the identity tables may not exist yet: opening
@@ -88,18 +93,21 @@ local function load()
     end)
     if not ok then
         warn("reading book states failed:", res)
-        res = {}
+        failed_at = os.time()
+        return states or {}
     end
-    states, states_rev = res, rev
+    states, states_rev, failed_at = res, rev, nil
     return states
 end
 
 function Identity.bookState(uuids)
     if not deps or type(uuids) ~= "table" then return nil end
     local all = load()
+    local normalize = require("concordance/id/format").normalizeUuid
     local found
     for _, u in ipairs(uuids) do
-        local st = type(u) == "string" and all[u:lower()]
+        local uuid = normalize(u)
+        local st = uuid and all[uuid]
         if st then found = st; break end
     end
     if not found then return nil end
@@ -252,7 +260,10 @@ function Identity.fileAdded(path)
         warn("reading", path, "failed:", n)
         return 0
     end
-    if n > 0 then deps.refresh() end
+    if n > 0 then
+        local rok, err = pcall(deps.refresh)
+        if not rok then warn("updating book versions failed:", err) end
+    end
     return n
 end
 

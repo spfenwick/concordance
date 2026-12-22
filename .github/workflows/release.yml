@@ -28,9 +28,9 @@ on:
     tags: ["v*.*.*"]
   workflow_dispatch:
 
+# Only the jobs that publish can write.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
   group: release
@@ -87,6 +87,9 @@ jobs:
     needs: [plan, test]
     if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -125,6 +128,8 @@ jobs:
     needs: [plan, test, image]
     if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.plan.outputs.version }}

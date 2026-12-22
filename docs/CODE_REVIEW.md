@@ -396,6 +396,15 @@ Test by comparing `library.py` with the Lua stores on the same database, as `tes
 
 ### Phase 6: the rest
 
+**Status:** done. Choices made on the way:
+
+- **H3:** settings sync's own WebDAV server gets the same treatment. A saved server choice that held a login is rewritten without it, since that file can be synced. A password with a plain `@` in it used to leave a part of itself in the address: that address changes once, so such a server is seen as new and everything is sent again.
+- **H15, M12:** segment numbers of more than 15 digits aren't segments, and nothing counts up to the highest number any more. Time limits use a clock that isn't set. After an unexpected error, the next sync waits for the stopped subprocess to end.
+- **H5, M17:** `manifest.url` must be in `https://github.com/<repo>/releases/download/`, so renaming the repository needs care (see `RELEASING.md`). An update unpacks to 32 MB at most. Each request gets 60 s, and the whole job 300 s.
+- **M9, M10, Low 3:** `Store.JOIN_RULES` is 3, so every device joins its statistics once more. A book whose file was misread keeps its old record until the file is read again.
+- **Low 7:** the release workflow's jobs have only the permissions they need. Its actions aren't pinned to commits.
+- **M15:** two valid points were in no phase and are still open: `canRun` ignores `plugins_disabled.statistics`, and `Concordance.trigger` scans highlights and books even when only one is on, and its "Syncing…" message can stay if Wi-Fi drops meanwhile.
+
 - **Logins in addresses and transport:** H3 (in `WebDav.new`, extract any `user:pass@` from `opts.address` into `self.auth` when `opts.username` is empty before stripping it from `self.address`, so stripping `userinfo` in `KeepAlive`, `Destination`, and `normalAddress` keeps embedded logins working), and the remaining H15 parts (`1xx`, uppercase Dropbox names, self-closing tags, bounded loops).
 - **Updater:** H5's symlink fix (S; do this one early if the plugin is ever run from a linked checkout), the URL pin, the size cap, and M17's timeouts.
 - **Robustness:** H8's guard, H10, H14, M5, M7 (1) (1-line contiguous `1..n` check in `AnnFormat.toJson`, since pure 1-indexed sparse tables like `{ [1]="a", [2]="b", [4]="c", [100]="d" }` do raise `can't sync a nil` in LuaJIT), M9, M10, M11 and M12, valid parts only.

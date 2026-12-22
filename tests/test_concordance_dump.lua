@@ -123,4 +123,9 @@ check(has(out, "no trailer"), "no trailer: said")
 out, ok = dump(TMP .. "/missing.jsonl")
 check(not ok and has(out, "missing.jsonl"), "missing file: an error")
 
+-- A small file that unpacks to more than any segment holds.
+S.writeFile(TMP .. "/bomb.jsonl.zst", assert(Zstd.compress(string.rep("a", 33 * 1024 * 1024))))
+out, ok = dump(TMP .. "/bomb.jsonl.zst")
+check(not ok and has(out, "unpacks to more than"), "too much to unpack: refused: " .. out:sub(1, 200))
+
 S.finish("concordance dump tool tests")

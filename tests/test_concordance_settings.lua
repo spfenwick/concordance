@@ -971,6 +971,13 @@ listed, err = dav:list("s")
 check(listed and listed["caf" .. string.char(0xC3, 0xA9, 0xE5, 0xAD, 0x97) .. "&nope;&#zz;.lua"],
     "names with numeric entities, and what isn't one left alone; <iscollection> isn't a folder: " .. tostring(err))
 
+do -- A login in the address, used when there's no username.
+    local inside = Remote.new({ type = "webdav", address = "https://me:p%40ss@dav.example.com/dav/" }, "/KOReader/Files")
+    local plain = Remote.new({ type = "webdav", address = "https://dav.example.com/dav", username = "me", password = "p@ss" }, "/KOReader/Files")
+    check(inside:url("f") == plain:url("f") and inside:authHeaders().Authorization == plain:authHeaders().Authorization
+        and inside:authHeaders().Authorization, "a login in a WebDAV address: the same requests as in its own fields")
+end
+
 -- Whether the server checks versions; if it doesn't, a lock.
 do
     local start = { token = "aa11", mine = "bb22", device = "Kobo", versioned = true }
@@ -1386,6 +1393,19 @@ do
     Quickstart.run({ from_menu = true })
     tap("Use it")
     check(dialog().title:find("refused the username or password", 1, true), "a refused login is said")
+    tap("Back")
+    check(dialog().title:find("Use Home?", 1, true), "Back from it: the server, not the step before")
+    tap("Use it")
+    cs_servers[1] = { name = "Home", type = "webdav", address = "https://dav.example.com/dav/", username = "me", password = "corrected" }
+    tap("Try again")
+    check(answer.asked.password == "corrected", "Try again: with what Cloud storage has now")
+    local home = cs_servers[1]
+    cs_servers = {}
+    tap("Try again")
+    check(dialog().title:find("Add your Dropbox or WebDAV server", 1, true), "Try again, the server gone: the servers there are")
+    cs_servers = { home }
+    tap("Look again")
+    tap("Use it")
     tap("Use it anyway")
     tap("Back") -- the folder step, back to the server
     check(dialog().title:find("Use Home?", 1, true), "back to the server")
@@ -1404,6 +1424,9 @@ do
     Quickstart.run({ from_menu = true })
     tap("Use it")
     check(dialog().title:find("Not connected", 1, true), "offline: asked")
+    tap("Back")
+    check(dialog().title:find("Use Home?", 1, true), "Back from it: the server")
+    tap("Use it")
     tap("Use it without checking")
     tap("Use this folder")
     tap("Next")
@@ -1474,6 +1497,8 @@ do
     check(Engine.writeStarterList(sp) and not Engine.listEmpty(sp), "starter list written")
     local f2 = assert(io.open(sp.list, "w")) f2:write("# only a comment\n\n") f2:close()
     check(Engine.listEmpty(sp), "a list of only comments is empty")
+    f2 = assert(io.open(sp.list, "w")) f2:write("; the other kind\n # and this\n") f2:close()
+    check(Engine.listEmpty(sp), "a comment can start with ; too")
     os.execute("rm -rf " .. q(kodir .. "/settings/ZenOS") .. " " .. q(kodir .. "/settings/athenaeum"))
     check(not Engine.starterList(sp):find("ZenOS", 1, true) and not Engine.starterList(sp):find("athenaeum", 1, true),
         "without ZenOS and Athenæum: not listed")

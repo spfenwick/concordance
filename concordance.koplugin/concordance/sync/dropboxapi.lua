@@ -69,6 +69,10 @@ function DropboxApi.isConflict(summary)
     return summary:find("conflict", 1, true) ~= nil
 end
 
+local function urlEncode(s)
+    return (s:gsub("[^%w%-%._~]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+
 --- Logs in, once: with a refresh token in password and <app key>:<app
 -- secret> in address (as Cloud storage keeps them), or a long-lived token
 -- in password.
@@ -76,22 +80,25 @@ function DropboxApi:auth()
     if self.token then return true end
     local server = self.server
     if server.address and server.address ~= "" then
-        local code, _, resp = self.request{
+        local code, err, resp = self.request{
             url = DropboxApi.TOKEN,
             method = "POST",
             headers = {
                 ["Authorization"] = "Basic " .. self.base64(server.address),
                 ["Content-Type"] = "application/x-www-form-urlencoded",
             },
-            body = "grant_type=refresh_token&refresh_token=" .. (server.password or ""),
+            body = "grant_type=refresh_token&refresh_token=" .. urlEncode(server.password or ""),
         }
         local data = code == 200 and Json.decode(resp or "")
-        if not (type(data) == "table" and data.access_token) then
-            return nil, "Dropbox login failed (" .. tostring(code or resp) .. ")"
+        if not (type(data) == "table" and type(data.access_token) == "string" and data.access_token ~= "") then
+            return nil, "Dropbox login failed (" .. tostring(code or err) .. ")"
         end
         self.token = data.access_token
         self.refreshable = true
     else
+        if type(server.password) ~= "string" or server.password == "" then
+            return nil, "Dropbox login failed (no token in Cloud storage)"
+        end
         self.token = server.password
     end
     return true

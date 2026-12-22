@@ -14,7 +14,7 @@ CREATE TABLE page_stat_data (id_book INTEGER, page INTEGER, start_time INTEGER, 
 STATE = """
 CREATE TABLE ann_books (md5 TEXT, title TEXT, authors TEXT);
 CREATE TABLE book_books (md5 TEXT, title TEXT, authors TEXT);
-CREATE TABLE id_facts (md5 TEXT, src TEXT, sig TEXT, device TEXT, title TEXT, authors TEXT);
+CREATE TABLE id_facts (md5 TEXT, src TEXT, uuids TEXT, sig TEXT, device TEXT, title TEXT, authors TEXT, n INTEGER);
 CREATE TABLE id_uuids (uuid TEXT, md5 TEXT);
 CREATE TABLE id_groups (md5 TEXT, grp TEXT);
 CREATE TABLE id_pos (md5 TEXT, grp TEXT);
@@ -24,11 +24,12 @@ CREATE TABLE ann_merged (md5 TEXT, kind TEXT, key TEXT, updated INTEGER, device 
 
 
 def write(data_dir: Path, books=(), readings=(), props=(), recorded=(),
-          highlights=(), same_text=()) -> None:
+          highlights=(), same_text=(), links=()) -> None:
     """books: (md5, title, authors); readings: (md5, page, start, seconds);
     props: (md5, prop, updated, value); recorded: MD5s with an identity record;
     highlights: (md5, kind, key, updated, device, hash, fields or None if deleted);
-    same_text: lists of MD5s that are one book and share positions."""
+    same_text: lists of MD5s that are one book and share positions; links:
+    (md5, "link" or "unlink", uuid, number)."""
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     for name in ("statistics.sqlite3", "state.sqlite3"):
@@ -46,7 +47,15 @@ def write(data_dir: Path, books=(), readings=(), props=(), recorded=(),
     state = sqlite3.connect(data_dir / "state.sqlite3")
     state.executescript(STATE)
     for md5 in recorded:
-        state.execute("INSERT INTO id_facts VALUES (?, 'file', NULL, 'dev', NULL, NULL)", (md5,))
+        state.execute("INSERT INTO id_facts VALUES (?, 'file', ?, NULL, 'dev', NULL, NULL, NULL)", (md5, f"id-{md5}"))
+        state.execute("INSERT INTO id_uuids VALUES (?, ?)", (f"id-{md5}", md5))
+    last = {}
+    for md5, src, uuid, n in links:
+        state.execute("INSERT INTO id_facts VALUES (?, ?, ?, NULL, 'linker', NULL, NULL, ?)", (md5, src, uuid, n))
+        last.setdefault((md5, uuid), {"link": -1, "unlink": -1})[src] = n
+    for (md5, uuid), n in last.items():
+        if n["link"] > n["unlink"]:  # as the plugin keeps it: what counts
+            state.execute("INSERT INTO id_uuids VALUES (?, ?)", (uuid, md5))
     for md5, prop, updated, value in props:
         state.execute("INSERT INTO book_merged VALUES (?, ?, ?, 'dev', 0, 'h', ?)", (md5, prop, updated, json.dumps(value)))
     for md5, kind, key, updated, device, hsh, fields in highlights:

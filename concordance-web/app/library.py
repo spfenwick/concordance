@@ -20,6 +20,7 @@ listed per edition.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sqlite3
@@ -88,6 +89,30 @@ def title_groups(group_of: dict[str, str], recorded: set, titles: list[tuple[str
         for m in loose:
             placed[m] = grp
     return placed
+
+
+def _text(v) -> str:
+    """A synced value shown as text: numbers too (a series named 1984), and
+    nothing for what isn't text at all."""
+    if isinstance(v, str):
+        return v
+    return str(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else ""
+
+
+def _while_created(empty):
+    """For a query: empty() while its database is being created (the file is
+    there before its tables are)."""
+    def wrap(query):
+        @functools.wraps(query)
+        def run(*args, **kwargs):
+            try:
+                return query(*args, **kwargs)
+            except sqlite3.OperationalError as e:
+                if "no such table" not in str(e):
+                    raise
+                return empty()
+        return run
+    return wrap
 
 
 def is_group_prop(prop: str) -> bool:
@@ -193,23 +218,23 @@ class Annotation:
 
     @property
     def text(self) -> str:
-        return self.fields.get("text") or ""
+        return _text(self.fields.get("text"))
 
     @property
     def note(self) -> str:
-        return self.fields.get("note") or ""
+        return _text(self.fields.get("note"))
 
     @property
     def chapter(self) -> str:
-        return self.fields.get("chapter") or ""
+        return _text(self.fields.get("chapter"))
 
     @property
     def color(self) -> str:
-        return self.fields.get("color") or "yellow"
+        return _text(self.fields.get("color")) or "yellow"
 
     @property
     def drawer(self) -> str:
-        return self.fields.get("drawer") or ""
+        return _text(self.fields.get("drawer"))
 
     @property
     def is_bookmark(self) -> bool:
@@ -226,9 +251,14 @@ class Annotation:
         return text
 
     @property
+    def made_at(self) -> str:
+        """When it was made, as KOReader writes it (local time)."""
+        return _text(self.fields.get("datetime"))
+
+    @property
     def created(self) -> datetime | None:
         try:
-            return datetime.strptime(self.fields.get("datetime", ""), "%Y-%m-%d %H:%M:%S")
+            return datetime.strptime(self.made_at, "%Y-%m-%d %H:%M:%S")
         except ValueError:
             return None
 
@@ -243,8 +273,8 @@ class Annotation:
         page = self.fields.get("page")
         if self.kind == "paging":
             pos = self.fields.get("pos0")
-            y = pos.get("y", 0) if isinstance(pos, dict) else 0
-            return (page if isinstance(page, (int, float)) else 0, y, self.key)
+            y = pos.get("y") if isinstance(pos, dict) else 0
+            return (page if isinstance(page, (int, float)) else 0, y if isinstance(y, (int, float)) else 0, self.key)
         return (xpointer_key(self.fields.get("pos0") or page), self.key)
 
 
@@ -335,11 +365,11 @@ class Book:
 
     @property
     def title(self) -> str:
-        return self.value("meta.title") or self._main.title or "Untitled"
+        return _text(self.value("meta.title")) or self._main.title or "Untitled"
 
     @property
     def authors(self) -> str:
-        return self.value("meta.authors") or self._main.authors or ""
+        return _text(self.value("meta.authors")) or self._main.authors or ""
 
     @property
     def author_list(self) -> list[str]:
@@ -347,16 +377,15 @@ class Book:
 
     @property
     def series_name(self) -> str:
-        s = self.value("meta.series")
-        if isinstance(s, str) and s.strip():
-            return s.strip()
+        s = _text(self.value("meta.series")).strip()
+        if s:
+            return s
         return self.catalog.get("series") or ""
 
     @property
     def series_index(self) -> str:
         """Its number in the series, as written (3, 1.5), or "" if unknown."""
-        s = self.value("meta.series")
-        if isinstance(s, str) and s.strip():
+        if _text(self.value("meta.series")).strip():
             idx = self.value("meta.series_index")
             return format_index(idx) if isinstance(idx, (int, float, str)) and str(idx).strip() else ""
         return self.catalog.get("series_index") or ""
@@ -379,8 +408,8 @@ class Book:
     @property
     def tags(self) -> list[str]:
         """Its tags: those set in KOReader (keywords), else the catalog's."""
-        kw = self.value("meta.keywords")
-        if isinstance(kw, str) and kw.strip():
+        kw = _text(self.value("meta.keywords"))
+        if kw.strip():
             out: list[str] = []
             for t in re.split(r"[\n,;]", kw):
                 t = " ".join(t.split())
@@ -391,11 +420,11 @@ class Book:
 
     @property
     def description(self) -> str:
-        return self.value("meta.description") or ""
+        return _text(self.value("meta.description"))
 
     @property
     def status(self) -> str | None:
-        return self.value("status")
+        return _text(self.value("status")) or None
 
     @property
     def status_label(self) -> str:
@@ -408,7 +437,7 @@ class Book:
 
     @property
     def review(self) -> str:
-        return self.value("note") or ""
+        return _text(self.value("note"))
 
     @property
     def last_opened(self) -> int | None:
@@ -578,6 +607,11 @@ class Library:
             return
         try:
             loaded = self._load(state, stats)
+        except sqlite3.OperationalError as e:
+            # The first import is still creating them: loaded once it's done.
+            if self.loaded_at is not None or "no such table" not in str(e):
+                raise
+            return
         finally:
             state.close()
             stats.close()
@@ -679,8 +713,15 @@ class Library:
         file_uuids: dict[str, set] = {}
         for uuid, md5 in state.execute("SELECT uuid, md5 FROM id_uuids"):
             file_uuids.setdefault(md5, set()).add(uuid.lower())
-        for md5, src, sig, device in state.execute("SELECT md5, src, sig, device FROM id_facts"):
+        # A link counts while its number is above every unlink's of the same
+        # match (id/store.lua); withdrawn ones aren't shown.
+        unlinked = {(md5, uuids): n for md5, uuids, n in state.execute(
+            "SELECT md5, uuids, max(ifnull(n, 0)) FROM id_facts WHERE src = 'unlink' GROUP BY md5, uuids")}
+        for md5, src, sig, device, uuids, n in state.execute(
+                "SELECT md5, src, sig, device, uuids, ifnull(n, 0) FROM id_facts"):
             e = editions.get(md5)
+            if src == "unlink" or (src == "link" and n <= unlinked.get((md5, uuids), -1)):
+                continue
             if e is not None:
                 e.sources.add(src)
                 e.reported_by.add(device)
@@ -700,7 +741,8 @@ class Library:
         # title) says the text with that MD5 is still there.
         on_disk = {md5 for (md5,) in state.execute(
             "SELECT DISTINCT md5 FROM id_facts WHERE src = 'file'")}
-        by_title = title_groups(group_of, recorded, list(stats.execute(
+        # As the plugin has it: a file with only withdrawn links has no record.
+        by_title = title_groups(group_of, set(file_uuids), list(stats.execute(
             "SELECT DISTINCT md5, title, authors FROM book WHERE md5 IS NOT NULL")))
         for md5 in by_title:
             if md5 in editions:
@@ -799,7 +841,7 @@ class Library:
         for prop, rec in props.get(COLLECTIONS_MD5, {}).items():
             if prop.startswith("coll.") and not rec.deleted and isinstance(rec.value, dict):
                 cid = prop[5:]
-                collections[cid] = Collection(cid, rec.value.get("name") or cid)
+                collections[cid] = Collection(cid, _text(rec.value.get("name")) or cid)
         for b in books.values():
             for cid in b.collections:
                 if cid not in collections:
@@ -832,6 +874,7 @@ class Library:
         with self.lock:
             return self.books, self.by_md5, self.collections, self.annotations, self.daily, self.counts
 
+    @_while_created(list)
     def sessions(self, md5s: list[str]) -> list[dict]:
         """Reading sessions of these files, newest first."""
         conn = self.stats()
@@ -862,6 +905,7 @@ class Library:
         sessions.reverse()
         return sessions
 
+    @_while_created(dict)
     def daily_for(self, md5s: list[str]) -> dict[date, int]:
         conn = self.stats()
         if conn is None or not md5s:
@@ -875,6 +919,7 @@ class Library:
         finally:
             conn.close()
 
+    @_while_created(dict)
     def daily_books(self, start: int, end: int) -> dict[date, dict[str, tuple[int, int]]]:
         """For readings starting in [start, end): {day: {md5: (seconds, pages)}}.
         Pages are the distinct pages of that file seen that day."""
@@ -885,7 +930,7 @@ class Library:
         try:
             for day, md5, secs, pages in conn.execute("""
                     SELECT date(p.start_time, 'unixepoch', 'localtime'), b.md5, sum(p.duration),
-                           count(DISTINCT p.page)
+                           count(DISTINCT p.id_book || ':' || p.page)
                     FROM page_stat_data p JOIN book b ON b.id = p.id_book
                     WHERE p.start_time >= ? AND p.start_time < ? AND b.md5 IS NOT NULL
                     GROUP BY 1, 2""", (start, end)):
@@ -894,11 +939,16 @@ class Library:
             conn.close()
         return out
 
+    @staticmethod
+    def _no_period() -> dict:
+        return {"by_md5": {}, "hours": [0] * 24, "weekdays": [0] * 7}
+
+    @_while_created(lambda: Library._no_period())
     def period_stats(self, start: int, end: int) -> dict:
         """Totals for readings starting in [start, end): by book, hour and weekday."""
         conn = self.stats()
         if conn is None:
-            return {"by_md5": {}, "hours": [0] * 24, "weekdays": [0] * 7}
+            return self._no_period()
         try:
             by_md5 = {m: (s, p) for m, s, p in conn.execute("""
                 SELECT b.md5, sum(p.duration), count(DISTINCT p.id_book || ':' || p.page)

@@ -100,7 +100,12 @@ end
 --- Runs fn(conn) in a write transaction (rolled back if fn raises or the
 -- commit fails), then closes conn.
 function SqlStore.transaction(conn, fn)
-    conn:exec("BEGIN IMMEDIATE;")
+    -- Fails when another process holds the database for too long.
+    local begun, why = pcall(conn.exec, conn, "BEGIN IMMEDIATE;")
+    if not begun then
+        SqlStore.close(conn)
+        error(why, 0)
+    end
     local res = packn(pcall(fn, conn))
     if res[1] then
         local ok, err = pcall(conn.exec, conn, "COMMIT;")

@@ -40,7 +40,8 @@ function Segment.naming(prefix)
     end
     local function seq(n)
         local digits = type(n) == "string" and n:match(pattern)
-        return digits and tonumber(digits)
+        -- More digits than a number holds exactly isn't one of ours.
+        return digits and #digits <= 15 and tonumber(digits) or nil
     end
     return name, seq
 end
@@ -96,10 +97,21 @@ end
 -- What Segment.read returns (as its error) when handlers.stop said to stop.
 Segment.STOPPED = "stopped"
 
+local readFrom
+
 function Segment.read(path, spec, handlers)
-    handlers = handlers or {}
     local f, ferr = io.open(path, "rb")
     if not f then return nil, ferr, "io" end
+    local ok, res, err, kind = pcall(readFrom, f, spec, handlers or {})
+    if not ok then -- a handler raised
+        pcall(f.close, f)
+        error(res, 0)
+    end
+    return res, err, kind
+end
+
+-- Reads the open file f, and closes it.
+readFrom = function(f, spec, handlers)
     local parse = spec.parse or Segment.decodeRecord
     local on_record = handlers[spec.handler]
     local header, trailer, err

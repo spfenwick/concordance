@@ -14,6 +14,7 @@ app's does too.
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -178,6 +179,37 @@ with tempfile.TemporaryDirectory() as tmp:
     load(**recorded, highlights=[(A, "rolling", pos, 5, "d1", "h1", hl("x")), (A, "rolling", pos + "#2", 9, "d2", "h2", hl("x")),
                                  (A, "rolling", pos + "#3", 9, "d2", "h3", hl("x", note="n"))])
     check(len(lib.annotations) == 2, f"exact copies: one; with another note: two (got {len(lib.annotations)})")
+
+# Withdrawn links, and pages in more than one row --------------------------------------
+
+with tempfile.TemporaryDirectory() as folder:
+    A, B = "a" * 32, "b" * 32
+    lib = library.Library(Path(folder))
+    U = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    pair = [(A, "Emma", "Jane Austen"), (B, "Emma", "Jane Austen")]
+    both = [(A, 1, 1000, 60), (B, 1, 2000, 60)]
+    sample_data.write(folder, books=pair, readings=both, recorded=[A], links=[(B, "link", U, 0)])
+    lib.reload()
+    check(lib.by_md5[A] is not lib.by_md5[B] and lib.by_md5[B].editions[0].sources == {"link"}, "a linked file is a book of its own")
+    sample_data.write(folder, books=pair, readings=both, recorded=[A], links=[(B, "link", U, 0), (B, "unlink", U, 0)])
+    lib.reload()
+    book = lib.by_md5[B]
+    e = next(e for e in book.editions if e.md5 == B)
+    check(e.sources == set() and e.reported_by == set(), f"a withdrawn link isn't shown (got {e.sources}, {e.reported_by})")
+    check(book is lib.by_md5[A], "and its file joins by title again")
+    sample_data.write(folder, books=pair, readings=both, recorded=[A], links=[(B, "link", U, 0), (B, "unlink", U, 0), (B, "link", U, 1)])
+    lib.reload()
+    check(lib.by_md5[B].editions[0].sources == {"link"} and lib.by_md5[B] is not lib.by_md5[A], "one made again counts")
+
+    # Two rows of one file (KOReader makes another when the title changes).
+    sample_data.write(folder, books=[(A, "Emma", "Jane Austen"), (B, "Emma!", "Jane Austen")],
+                      readings=[(A, 1, 1000, 60), (B, 1, 2000, 60)])
+    conn = sqlite3.connect(Path(folder) / "statistics.sqlite3")
+    conn.execute("UPDATE book SET md5 = ?", (A,))
+    conn.commit()
+    conn.close()
+    day = next(iter(lib.daily_books(0, 10000).values()))
+    check(day[A][1] == lib.period_stats(0, 10000)["by_md5"][A][1] == 2, f"a day's pages are counted as a period's are (got {day})")
 
 # format_index ---------------------------------------------------------------------------
 

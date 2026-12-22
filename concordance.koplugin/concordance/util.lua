@@ -5,6 +5,18 @@ modules needed, so the tests and the web app's ingest can load it too.
 
 local Util = {}
 
+--- s cut to at most `max` bytes, never in the middle of a UTF-8 character.
+function Util.cutUtf8(s, max)
+    if #s <= max then return s end
+    -- Back to a byte that starts a character (at most 3 before): the cut
+    -- goes before it.
+    for at = max, math.max(0, max - 3), -1 do
+        local b = s:byte(at + 1)
+        if b < 0x80 or b >= 0xC0 then return s:sub(1, at) end
+    end
+    return s:sub(1, max) -- not UTF-8
+end
+
 --- A file's whole contents, or nil if it can't be opened.
 function Util.readFile(path)
     local f = io.open(path, "rb")

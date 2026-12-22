@@ -721,6 +721,9 @@ local asked_moved -- once per KOReader session
 -- come from another device by settings sync).
 function Concordance:askMovedServer()
     if asked_moved then return end
+    -- A book was opened meanwhile: asked back in the file browser.
+    local ReaderUI = package.loaded["apps/reader/readerui"]
+    if ReaderUI and ReaderUI.instance and ReaderUI.instance.document then return end
     local ok, server = pcall(Plugin.movedServer)
     if not ok or not server then return end
     asked_moved = true
@@ -1083,7 +1086,8 @@ function Concordance:menuItems()
         },
     }
     if SettingsEngine.listEmpty(p) then
-        table.insert(settings_sync, 1, {
+        local start
+        start = {
             text = _("Start a list of what to sync…"),
             help_text = _([[settings/concordance/sync.txt lists what settings sync keeps the same. This device has none yet: start one with KOReader's gestures and style tweaks, and ZenOS's and Athenæum's settings if they're here. Edit it later to add more (see Concordance's SETTINGS.md).
 
@@ -1098,6 +1102,10 @@ If your other devices already sync settings, use Sync now instead: it fetches th
                         local ok, err = SettingsEngine.writeStarterList(p)
                         if ok then
                             notify(_("Started. Settings sync → Preview changes shows what a sync would do."))
+                            -- There's a list now: the open menu shows this table.
+                            for i, it in ipairs(settings_sync) do
+                                if it == start then table.remove(settings_sync, i) break end
+                            end
                         else
                             notify(T(_("Couldn't write sync.txt: %1"), tostring(err)))
                         end
@@ -1105,7 +1113,8 @@ If your other devices already sync settings, use Sync now instead: it fetches th
                     end,
                 })
             end,
-        })
+        }
+        table.insert(settings_sync, 1, start)
     end
     if SettingsEngine.isPending(p) then
         table.insert(settings_sync, {

@@ -168,6 +168,18 @@ local function highest(def, names)
     return top
 end
 
+--- The numbers from first to last that have a segment in segs, in order.
+-- Never by counting from first to last: a file named by hand, or a marker
+-- saying it holds up to number 10^14, would keep that going for ever.
+local function numbersIn(segs, first, last)
+    local out = {}
+    for n in pairs(segs) do
+        if n >= first and n <= last then out[#out + 1] = n end
+    end
+    table.sort(out)
+    return out
+end
+
 local function listedNames(entries)
     local set = {}
     for _, e in ipairs(entries) do
@@ -235,8 +247,9 @@ end
 --  streams = { [stream] = true } } }, nil when the server's dates can't be
 --  trusted) and own_check (see above); and pack = { after = { [stream] =
 --  last segment number packed }, delete = { { stream, name, first, last,
---  holders = { name, … } }, … }, deadline (os.time() after which no more
---  segments are gathered for a pack), caps = { stats, ann, book, id } (records
+--  holders = { name, … } }, … }, deadline (the time after which no more
+--  segments are gathered for a pack) by clock (a function giving seconds;
+--  os.time without it), caps = { stats, ann, book, id } (records
 --  at most), packs = { [stream] = { { name, first, last, tier, n (records,
 --  if known) }, … } }, zstd (optional) }; packed = { [device id] = { [stream] =
 --  highest pack number } } of other devices, from their meta.json;
@@ -450,7 +463,7 @@ function NetJob.run(params, transport, report)
                     end
                     if type(meta) == "table" and type(meta.deviceName) == "string" and meta.deviceName ~= "" then
                         result.device_names = result.device_names or {}
-                        result.device_names[id] = meta.deviceName:sub(1, 64)
+                        result.device_names[id] = Util.cutUtf8(meta.deviceName, 64)
                     end
                 end
             end
@@ -791,14 +804,18 @@ function NetJob.maybePacked(entries, dev_seen)
     local names, out = listedNames(entries), {}
     for _, def in pairs(NetJob.STREAMS) do
         local gap = firstFree(function(name) return names[name] end, def.name)
-        local maybe = {}
+        local maybe, seen = {}, {} -- seen: number -> name
+        for name in pairs(dev_seen) do
+            local seq = def.seq(name)
+            if seq then seen[seq] = name end
+        end
         for name in pairs(names) do
             local seq = def.seq(name)
             if seq and seq > gap then maybe[name] = true end
         end
         for _, m in ipairs(NetJob.markers(entries, def)) do
             maybe[m.pack] = true
-            for n = m[2], m[3] do maybe[def.name(n)] = true end
+            for _, n in ipairs(numbersIn(seen, m[2], m[3])) do maybe[seen[n]] = true end
         end
         for name in pairs(maybe) do
             if dev_seen[name] then out[#out + 1] = name end
@@ -887,6 +904,8 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
     result.pack_records = result.pack_records or {}
     local own = NetJob.DEVICES .. "/" .. params.device_id
     local zstd = P.zstd or require("concordance/core/zstd")
+    local clock = P.clock or os.time
+    local function late() return P.deadline ~= nil and clock() > P.deadline end
     local listed = listedNames(own_listing)
     -- An empty file to upload as a marker.
     local empty = params.tmp_dir .. "/marker.empty"
@@ -932,14 +951,12 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                     if listed[h] then held = true end
                 end
                 local left = 0
-                for n = p.first, p.last do
-                    if segs[n] then
-                        if held and transport:delete(own .. "/" .. segs[n].name) then
-                            segs[n] = nil
-                            result.deleted[p.name] = (result.deleted[p.name] or 0) + 1
-                        else
-                            left = left + 1
-                        end
+                for _, n in ipairs(numbersIn(segs, p.first, p.last)) do
+                    if held and transport:delete(own .. "/" .. segs[n].name) then
+                        segs[n] = nil
+                        result.deleted[p.name] = (result.deleted[p.name] or 0) + 1
+                    else
+                        left = left + 1
                     end
                 end
                 result.left[p.name] = left
@@ -951,19 +968,11 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         -- for a pack none of whose segments are left.
         for _, p in ipairs(P.open or {}) do
             if p.stream == stream.id and listed[p.name] then
-                local any = false
-                for n = p.first, p.last do
-                    if segs[n] then any = true break end
-                end
-                if any then putMarker(p.name, p.first, p.last) end
+                if #numbersIn(segs, p.first, p.last) > 0 then putMarker(p.name, p.first, p.last) end
             end
         end
         for _, m in ipairs(NetJob.markers(own_listing, def)) do
-            local any = false
-            for n = m[2], m[3] do
-                if segs[n] then any = true break end
-            end
-            if not any and transport:delete(own .. "/" .. m.name) then listed[m.name] = nil end
+            if #numbersIn(segs, m[2], m[3]) == 0 and transport:delete(own .. "/" .. m.name) then listed[m.name] = nil end
         end
 
         -- The runs of small segments after the last packed one. A run
@@ -1082,13 +1091,24 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         local made_any = false
         while true do
             -- `top` stays what it was before any pack made here.
-            while first <= top and not small(first) do first = first + 1 end
-            if first > top then break end
+            local numbers, at = numbersIn(segs, first, top), 1
+            while numbers[at] and not small(numbers[at]) do at = at + 1 end
+            first = numbers[at]
+            if not first then break end
+            -- n: the first number after the run.
             local run = {}
             local n = first
-            while n <= top and #run < Pack.MAX and (small(n) or (not segs[n] and n <= used_top)) do
-                if segs[n] then table.insert(run, n) end
-                n = n + 1
+            while n <= top and #run < Pack.MAX do
+                if small(n) then
+                    table.insert(run, n)
+                    n, at = n + 1, at + 1
+                elseif not segs[n] and n <= used_top then
+                    -- A gap: on to the next segment, or the end of the
+                    -- numbers used.
+                    n = math.min(numbers[at] or top + 1, used_top + 1)
+                else
+                    break
+                end
             end
             -- Won't grow: ended by a big segment or a pack, or by the pack
             -- just made. Never past the numbers this device has used (a
@@ -1101,7 +1121,7 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                 local last, full, stop
                 local held = 0 -- segments the pack takes in (its range may have gaps)
                 for _, seq in ipairs(run) do
-                    if P.deadline and os.time() > P.deadline then stop = true; break end
+                    if late() then stop = true; break end
                     local got = take(builder, seq, last ~= nil)
                     -- Couldn't download it: stop here, pack what came before.
                     if got == "failed" then stop = true; break end
@@ -1135,7 +1155,7 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         -- isn't in one of them (segments a full pack left behind). Cut into
         -- several, each holds everything in its own span (see the groups).
         for tier = 1, 8 do
-            if P.deadline and os.time() > P.deadline then break end
+            if late() then break end
             local children = {}
             for _, k in ipairs(known) do
                 if k.tier == tier and listed[k.name] then
@@ -1155,9 +1175,7 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             local would = floor + 1
             while segs[would] or listed[def.name(would)] do would = would + 1 end
             local between = (stream.uploaded_seq or 0) > top_child
-            for n = top_child + 1, would - 1 do
-                if segs[n] then between = true break end
-            end
+            if #numbersIn(segs, top_child + 1, would - 1) > 0 then between = true end
             if between then break end
             -- What the span holds, by number: files in no pack's range.
             -- low: where what it holds begins (its own number for a segment
@@ -1173,24 +1191,22 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
                 end
             end
             local units = {}
-            for n = children[1].first, top_child do
-                if segs[n] then
-                    local unit = { seq = n, low = n, takes = true }
-                    for _, k in ipairs(tops) do
-                        if k.seq == n then
-                            unit.low, unit.n, unit.known, unit.takes = k.first, k.n, k, k.tier == tier
-                        elseif k.first <= n and n <= k.last then
-                            unit = nil
-                            break
-                        end
+            for _, n in ipairs(numbersIn(segs, children[1].first, top_child)) do
+                local unit = { seq = n, low = n, takes = true }
+                for _, k in ipairs(tops) do
+                    if k.seq == n then
+                        unit.low, unit.n, unit.known, unit.takes = k.first, k.n, k, k.tier == tier
+                    elseif k.first <= n and n <= k.last then
+                        unit = nil
+                        break
                     end
-                    if unit then
-                        -- Records known from making the pack; for anything
-                        -- else, a file too big to be small counts as full,
-                        -- others as nothing.
-                        unit.n = unit.n or ((segs[n].size or 0) > Pack.SMALL and cap or 0)
-                        units[#units + 1] = unit
-                    end
+                end
+                if unit then
+                    -- Records known from making the pack; for anything
+                    -- else, a file too big to be small counts as full,
+                    -- others as nothing.
+                    unit.n = unit.n or ((segs[n].size or 0) > Pack.SMALL and cap or 0)
+                    units[#units + 1] = unit
                 end
             end
             -- In groups that can't be parted. A pack made here is said to

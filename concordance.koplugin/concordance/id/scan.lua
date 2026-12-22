@@ -29,6 +29,7 @@ so its text isn't read.
 --]]
 
 local IdFormat = require("concordance/id/format")
+local Util = require("concordance/util")
 
 local IdScan = {}
 
@@ -69,6 +70,18 @@ local function unescape(s)
     end))
 end
 
+-- The value of an attribute in a tag's text, in double or single quotes,
+-- or nil. before: what must come before its name ("" for anything).
+local function attribute(tag, before, name)
+    local at = before .. name .. "%s*=%s*"
+    local value = tag:match(at .. '"([^"]+)"') or tag:match(at .. "'([^']+)'")
+    return value and unescape(value)
+end
+
+local function stripComments(xml)
+    return (xml:gsub("<!%-%-.-%-%->", ""))
+end
+
 local function clean(s)
     if not s then return nil end
     s = unescape(s):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
@@ -78,6 +91,7 @@ end
 
 --- What the package file says: { uuids, ids, title, authors }.
 function IdScan.parseOpf(opf)
+    opf = stripComments(opf)
     local info = { uuids = {}, ids = {} }
     local seen = {}
     for attrs, value in opf:gmatch("<[%w]*:?identifier([^>]*)>%s*([^<]-)%s*</[%w]*:?identifier>") do
@@ -87,9 +101,9 @@ function IdScan.parseOpf(opf)
             if not seen[uuid] then seen[uuid] = true; table.insert(info.uuids, uuid) end
         elseif value ~= "" and #info.ids < IdFormat.MAX_IDS then
             -- Calibre 6: <dc:identifier opf:scheme="ISBN">…; Calibre 9: isbn:…
-            local scheme = attrs:match('scheme%s*=%s*"([^"]+)"')
+            local scheme = attribute(attrs, "", "scheme")
             local id = (scheme and not value:find(":", 1, true)) and (scheme:lower() .. ":" .. value) or value
-            id = id:sub(1, 256)
+            id = Util.cutUtf8(id, 256)
             if not seen[id] then seen[id] = true; table.insert(info.ids, id) end
         end
     end
@@ -102,8 +116,8 @@ function IdScan.parseOpf(opf)
         if a then authors[#authors + 1] = a end
     end
     info.authors = #authors > 0 and table.concat(authors, "\n") or nil
-    if info.title then info.title = info.title:sub(1, 1024) end
-    if info.authors then info.authors = info.authors:sub(1, 1024) end
+    if info.title then info.title = Util.cutUtf8(info.title, 1024) end
+    if info.authors then info.authors = Util.cutUtf8(info.authors, 1024) end
     return info
 end
 
@@ -111,8 +125,12 @@ local function dirname(path)
     return path:match("^(.*)/[^/]*$") or ""
 end
 
+local function percentDecode(s)
+    return (s:gsub("%%(%x%x)", function(x) return string.char(tonumber(x, 16)) end))
+end
+
 local function join(dir, href)
-    href = href:gsub("#.*$", ""):gsub("%%(%x%x)", function(x) return string.char(tonumber(x, 16)) end)
+    href = percentDecode((href:gsub("#.*$", "")))
     local parts = {}
     for p in ((dir ~= "" and dir .. "/" or "") .. href):gmatch("[^/]+") do
         if p == ".." then table.remove(parts) elseif p ~= "." then table.insert(parts, p) end
@@ -122,15 +140,16 @@ end
 
 --- The spine's files (archive paths), in reading order.
 function IdScan.spine(opf, opf_path)
+    opf = stripComments(opf)
     local base = dirname(opf_path)
     local hrefs = {}
     for item in opf:gmatch("<[%w:]*item%s[^>]*>") do
-        local id, href = item:match('%sid%s*=%s*"([^"]+)"'), item:match('%shref%s*=%s*"([^"]+)"')
+        local id, href = attribute(item, "%s", "id"), attribute(item, "%s", "href")
         if id and href then hrefs[id] = join(base, href) end
     end
     local files = {}
     for ref in opf:gmatch("<[%w:]*itemref%s[^>]*>") do
-        local file = hrefs[ref:match('idref%s*=%s*"([^"]+)"') or ""]
+        local file = hrefs[attribute(ref, "", "idref") or ""]
         if file then files[#files + 1] = file end
     end
     return files
@@ -236,9 +255,10 @@ function IdScan.ffiArchive(path, tmp_path)
                     -- Gone once closed, even if this process is killed.
                     os.remove(tmp_path)
                     if file then
-                        fn(entry.path, nil, file)
+                        local ok, err = pcall(fn, entry.path, nil, file)
                         file:close()
                         os.remove(tmp_path) -- where an open file can't be removed
+                        if not ok then error(err, 0) end
                     end
                 elseif set[entry.path] then
                     local data = arc:extractToMemory(entry.path)
@@ -258,8 +278,12 @@ function IdScan.scan(path, deps)
     if not arc then return nil, "not an archive" end
     local ok, res, why = pcall(function()
         local container = arc:read("META-INF/container.xml")
-        local opf_path = container and container:match('full%-path%s*=%s*"([^"]+)"')
+        local opf_path = container and attribute(stripComments(container), "", "full%-path")
         local opf = opf_path and arc:read(opf_path)
+        if opf_path and not opf and opf_path:find("%", 1, true) then
+            opf_path = percentDecode(opf_path)
+            opf = arc:read(opf_path)
+        end
         if not opf then return nil, "no package file" end
         local info = IdScan.parseOpf(opf)
         info.md5 = fingerprint

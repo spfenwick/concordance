@@ -84,8 +84,28 @@ end
 
 local function root(state) return state.root or Plugin.root() end
 
+--- The server s as Cloud storage has it now (its address or login may have
+-- been corrected there since s was read), or nil: gone, renamed, or one of
+-- several with its name.
+local function readAgain(s)
+    local same
+    for _i, now in ipairs(Quickstart.servers()) do
+        if now.type == s.type and now.name == s.name then
+            if Plugin.isChosen(now, Plugin.serverChoice(s)) then return now end
+            if same then return nil end
+            same = now
+        end
+    end
+    return same
+end
+
 local function serverStep()
     local step = { id = "concordance_server" }
+
+    -- Back from these screens is to the servers, not the step before.
+    local function toServers(W, state)
+        return {{ text = _("Back"), callback = function() step.show(W, state) end }}
+    end
 
     local function use(W, state, s)
         local function checked(result)
@@ -98,13 +118,17 @@ local function serverStep()
                 text = (result or _("The check was cancelled."))
                     .. "\n\n" .. _("A wrong address or login is corrected in Cloud storage."),
                 choices = {
-                    { text = _("Try again"), callback = function() use(W, state, s) end },
+                    { text = _("Try again"), callback = function()
+                        local now = readAgain(s)
+                        if now then use(W, state, now) else step.show(W, state) end
+                    end },
                     { text = _("Open Cloud storage"), keep_open = true, callback = openCloudStorage },
                     { text = _("Use it anyway"), callback = function()
                         state.server, state.server_unchecked = s, true
                         W:next()
                     end },
                 },
+                no_back = true, nav = toServers(W, state),
             }
         end
         local folder = require("concordance/sync/webdav").join(root(state), "")
@@ -125,6 +149,7 @@ local function serverStep()
                         W:next()
                     end },
                 },
+                no_back = true, nav = toServers(W, state),
             }
         end
         W:test(_("Checking the server…"), checkServer(s, folder), checked)

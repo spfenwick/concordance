@@ -272,8 +272,11 @@ function IdStore:link(list, device)
         for _, l in ipairs(list) do
             local uuids = {}
             for _, u in ipairs(l.uuids or {}) do uuids[#uuids + 1] = IdFormat.normalizeUuid(u) end
-            local r = { md5 = l.md5, src = "link", uuids = IdFormat.sortedUnique(uuids), title = l.title,
-                        authors = l.authors }
+            -- Cut, as read from a file: too long, the whole link would be
+            -- refused, for text that's only shown.
+            local function cut(s) return type(s) == "string" and Util.cutUtf8(s, 1024) or nil end
+            local r = { md5 = l.md5, src = "link", uuids = IdFormat.sortedUnique(uuids), title = cut(l.title),
+                        authors = cut(l.authors) }
             if IdFormat.validRecord(r) then
                 local found = {}
                 local row = q:reset():bind(r.md5):step()

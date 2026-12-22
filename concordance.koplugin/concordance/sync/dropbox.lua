@@ -118,7 +118,11 @@ end
 -- entries } }. Deeper folders aren't given. Errors as list().
 function Dropbox:list_tree(path)
     local p = self:path(path)
-    local prefix = p:lower() .. "/"
+    -- What's below p in a path_lower: the part after as many folders as p
+    -- has. Not by comparing it with p:lower(), which leaves É as it is where
+    -- Dropbox has é.
+    local _, depth = p:gsub("/", "")
+    local below_p = "^" .. ("/[^/]*"):rep(depth) .. "/(.+)$"
     local code, data, body = self.api:rpc("files/list_folder", { path = p, recursive = true })
     local top, below = {}, {} -- below: folder's lower-case name -> entries
     local names = {}          -- folder's lower-case name -> its name
@@ -126,8 +130,8 @@ function Dropbox:list_tree(path)
         if code ~= 200 then return self:fail("list", p, code, data, body) end
         for _, e in ipairs(data.entries or {}) do
             local lower = type(e.path_lower) == "string" and e.path_lower or ""
-            local rel = lower:sub(1, #prefix) == prefix and lower:sub(#prefix + 1) or nil
-            if rel and rel ~= "" and (e[".tag"] == "file" or e[".tag"] == "folder") and type(e.name) == "string" then
+            local rel = lower:match(below_p)
+            if rel and (e[".tag"] == "file" or e[".tag"] == "folder") and type(e.name) == "string" then
                 -- path_lower for where it is; its own name for its case.
                 local dir, leaf = rel:match("^([^/]+)/([^/]+)$")
                 if not rel:find("/", 1, true) then
