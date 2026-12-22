@@ -122,6 +122,7 @@ end
 function QuickstartCore:start(skip_welcome)
     self.steps = self:applicable()
     self.pos = 0
+    self.backward = false -- back here from a step: "Set up now" goes forward again
     if #self.steps == 0 then return false end
     if skip_welcome then
         self.no_welcome = true
