@@ -2,7 +2,7 @@
 The setup wizard's screens and the moves between them, shared by Athenæum
 and Concordance: the same file in both (athenaeum/support/quickstartcore.lua,
 concordance/quickstartcore.lua); keep them the same. Each plugin gives its
-own steps (athenaeum/support/quickstart.lua, concordance/quickstart.lua).
+own steps (athenaeum/library/quickstart.lua, concordance/quickstart.lua).
 
     local W = QuickstartCore.new{
         title = "Set up Athenæum and Concordance",
