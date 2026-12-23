@@ -33,11 +33,23 @@ def duration(seconds: int | float | None, short: bool = False) -> str:
     return f"{h} h {m} min" if m else f"{h} h"
 
 
+def moment(ts: int | float | datetime) -> datetime | None:
+    """A time as a date, or None for one no date can say (after the year 9999)."""
+    if isinstance(ts, datetime):
+        return ts
+    try:
+        return datetime.fromtimestamp(ts)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
 def when(ts: int | float | datetime | None) -> str:
     """A date, relative when recent."""
     if ts is None:
         return ""
-    dt = ts if isinstance(ts, datetime) else datetime.fromtimestamp(ts)
+    dt = moment(ts)
+    if dt is None:
+        return ""
     days = (date.today() - dt.date()).days
     if days == 0:
         return f"today {dt:%H:%M}"
@@ -53,12 +65,13 @@ def when(ts: int | float | datetime | None) -> str:
 def day(ts: int | float | datetime | None) -> str:
     if ts is None:
         return ""
-    dt = ts if isinstance(ts, datetime) else datetime.fromtimestamp(ts)
-    return f"{dt:%-d %b %Y}"
+    dt = moment(ts)
+    return f"{dt:%-d %b %Y}" if dt else ""
 
 
 def clock(ts: int | float | None) -> str:
-    return "" if ts is None else f"{datetime.fromtimestamp(ts):%H:%M}"
+    dt = None if ts is None else moment(ts)
+    return f"{dt:%H:%M}" if dt else ""
 
 
 def percent(v: float | None) -> str:
@@ -70,4 +83,5 @@ def stars(n: int | None) -> str:
 
 
 def day_iso(ts: int | float | None) -> str:
-    return "" if ts is None else datetime.fromtimestamp(ts).date().isoformat()
+    dt = None if ts is None else moment(ts)
+    return dt.date().isoformat() if dt else ""

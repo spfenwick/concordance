@@ -725,6 +725,72 @@ for _, kind in ipairs({ "once", "always" }) do
     check(r.log:find("new.koplugin", 1, true), kind .. ": and in the log")
 end
 
+-- A file deleted here (as another device deleted it), then put back on the
+-- server before the sync ends: it's pulled again, not deleted there.
+for _, how in ipairs({ "starts again", "ends with an error" }) do
+    local dir = base .. "/restored " .. how
+    local function newRemote() return Remote.new({ type = "folder", address = dir, versioner = md5 }, ROOT) end
+    local function rsync(dev, remote)
+        return Engine.sync({ paths = dev.paths, remote = remote or newRemote(), device = dev.name })
+    end
+    local X, Y = device("PX" .. how), device("PY" .. how)
+    local FILE = "/plugins/p.koplugin/main.lua"
+    write(X.paths.list, "/plugins/**\n/styletweaks/**\n")
+    write(X.kodir .. FILE, "v1")
+    rsync(X)
+    rsync(Y)
+    os.remove(X.kodir .. FILE)
+    rsync(X)
+    write(Y.kodir .. "/styletweaks/mine.css", "mine")
+    local remote, lists = newRemote(), 0
+    local get = remote.get
+    remote.get = function(self, path, ...)
+        if path == "manifest.tsv" then
+            lists = lists + 1
+            if lists == 2 then
+                write(X.kodir .. FILE, "v1")
+                rsync(X)
+                if how == "ends with an error" then return nil, "offline" end
+            end
+        end
+        return get(self, path, ...)
+    end
+    r = rsync(Y, remote)
+    if how == "ends with an error" then
+        check(r.fatal and not exists(Y.kodir .. FILE), "a sync that " .. how .. ": deleted here")
+        r = rsync(Y)
+    end
+    check(not r.fatal and r.deleted_server == 0 and read(dir .. ROOT .. "/files" .. FILE) == "v1",
+        "a sync that " .. how .. ": the file put back stays on the server\n" .. r.log)
+    check(read(Y.kodir .. FILE) == "v1", "a sync that " .. how .. ": and is pulled again")
+end
+
+-- Pulled settings put in place while the disk is so full that pending.tsv
+-- can't be written: the next start finishes, and settings can sync again.
+do
+    local Q = device("Full")
+    local function staged(name, text) write(Q.paths.staging .. "/settings/" .. name, text) end
+    staged("a.lua", "new a")
+    staged("b.lua", "new b")
+    write(Q.kodir .. "/settings/a.lua", "old a")
+    write(Q.paths.pending, "copy\tsettings/a.lua\tsync\t\ncopy\tsettings/b.lua\tsync\t\n")
+    local real = io.open
+    io.open = function(path, mode)
+        if mode and mode:sub(1, 1) == "w" and (path:find("b.lua", 1, true) or path:find("pending", 1, true)) then
+            return nil, path .. ": No space left on device", 28
+        end
+        return real(path, mode)
+    end
+    local ran, done, log = pcall(Engine.applyPending, Q.paths)
+    io.open = real
+    check(ran and done == false and read(Q.kodir .. "/settings/a.lua") == "new a", "a full disk: one in place, one not")
+    check(log and log:find("couldn't note what's in place", 1, true), "and the log says so: " .. tostring(log))
+    write(Q.kodir .. "/settings/a.lua", "changed since")
+    check(Engine.applyPending(Q.paths) == true and not Engine.isPending(Q.paths), "finished at the next start")
+    check(read(Q.kodir .. "/settings/a.lua") == "changed since" and read(Q.kodir .. "/settings/b.lua") == "new b",
+        "without touching the one already in place")
+end
+
 -- Discarding pulled settings: files new here, changed and deleted.
 do
     local dir = base .. "/discard"

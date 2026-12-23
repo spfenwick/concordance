@@ -440,10 +440,14 @@ end
 --- Records where segments go (server and folder). When that changes, the
 -- record of what was sent and imported is about the old place, so it's
 -- cleared: everything is sent to, and imported from, the new one.
+-- requeue(), if given, queues what the other streams have for the new place.
 -- Returns true when it cleared something.
-function Store:useLocation(location)
+function Store:useLocation(location, requeue)
     local old = self:_getMeta("location")
     if old == location then return false end
+    -- Before the location is saved: if it fails, the next sync does it all
+    -- again. (After, the new server would never get what wasn't queued.)
+    if old and requeue then requeue() end
     local conn = self:openState()
     withConn(conn, function()
         conn:exec("BEGIN;")

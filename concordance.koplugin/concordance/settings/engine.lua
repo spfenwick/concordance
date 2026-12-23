@@ -659,6 +659,17 @@ local function doneHere(ctx, path, count, line, conflict)
     table.insert(done.lines, line)
 end
 
+-- Notes that a file deleted on another device is now deleted here too, in
+-- the saved state at once: if the sync starts again, or is stopped or ends
+-- with an error, the file may be put back on the server meanwhile. It must
+-- then look new, not like one deleted here, which would delete it there.
+local function forgetDeleted(ctx, result, path)
+    ctx.placed[path] = { kind = "sync" }
+    ctx.state.sync[path] = nil
+    local ok, err = Engine.saveState(ctx.paths, ctx.state)
+    if not ok then fail(result, path, "couldn't note that it's deleted: " .. tostring(err)) end
+end
+
 local function pulledSay(path)
     local staged = Engine.behaviour(path)
     return "  ↓ " .. path .. (staged and " (at the next start)" or "")
@@ -749,6 +760,7 @@ local function syncTwoWay(ctx, result, L, R)
                             newB[path] = b
                             return
                         end
+                        forgetDeleted(ctx, result, path)
                     end
                 end
                 if restart then result.restart = true end
@@ -1300,7 +1312,8 @@ local function runOnce(ctx)
             res.already_there = res.already_there + 1
         end
     end
-    -- From an earlier try of this sync: the files it has put in place here,
+    -- From an earlier try of this sync: the files it has put in place here
+    -- (or deleted, without a hash),
     -- and those that weren't what the file list says (see sendAll).
     for path, p in pairs(ctx.placed) do ctx.state[p.kind][path] = p.h end
     for path, c in pairs(ctx.corrected) do
@@ -1483,10 +1496,20 @@ function Engine.applyPending(paths)
             ok, refused = true, true
         elseif e.op == "copy" then
             local src = paths.staging .. "/" .. e.path
-            Engine.mkdirs(dirname(dest))
-            ok, err = Remote.copyFile(src, dest .. TEMP_SUFFIX)
-            if ok then ok, err = os.rename(dest .. TEMP_SUFFIX, dest) end
-            if ok then os.remove(src) end
+            if not lfs().attributes(src) and lfs().attributes(dest) then
+                -- Put in place at an earlier start, which couldn't write
+                -- pending.tsv (on a full disk). Otherwise it would fail at
+                -- every start, and settings couldn't sync any more.
+                ok = true
+            else
+                Engine.mkdirs(dirname(dest))
+                ok, err = Remote.copyFile(src, dest .. TEMP_SUFFIX)
+                if ok then
+                    ok, err = os.rename(dest .. TEMP_SUFFIX, dest)
+                    if not ok then os.remove(dest .. TEMP_SUFFIX) end
+                end
+                if ok then os.remove(src) end
+            end
         elseif e.op == "delete" then
             os.remove(dest)
             ok = lfs().attributes(dest) == nil
@@ -1500,10 +1523,14 @@ function Engine.applyPending(paths)
         end
         if not ok then table.insert(failed, e) end
     end
+    local saved, save_err
     if #failed > 0 then
-        saveTsv(paths.pending, failed, PENDING_FIELDS)
+        saved, save_err = saveTsv(paths.pending, failed, PENDING_FIELDS)
     else
-        os.remove(paths.pending)
+        saved, save_err = os.remove(paths.pending)
+    end
+    if not saved then
+        table.insert(lines, "  ! couldn't note what's in place (looked at again at the next start): " .. tostring(save_err))
     end
     local log = os.date("%Y-%m-%d %H:%M:%S") .. " put pulled settings in place\n"
         .. table.concat(lines, "\n") .. "\n"

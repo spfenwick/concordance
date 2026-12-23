@@ -125,8 +125,9 @@ code.nowrap { white-space: nowrap; word-break: normal; }
 input[type="search"], select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; min-height: 34px; }
 input[type="search"]:focus, select:focus { border-color: var(--focus); outline: none; }
 button, .button { font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; padding: 7px 14px; cursor: pointer; }
-:root[data-theme="dark"] button:not(.theme) { color: #0d1a2b; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) button:not(.theme) { color: #0d1a2b; } }
+/* :where, so that buttons with their own colours (.theme, .check) keep them. */
+:where(:root[data-theme="dark"]) button { color: #0d1a2b; }
+@media (prefers-color-scheme: dark) { :where(:root:not([data-theme="light"])) button { color: #0d1a2b; } }
 button:disabled { opacity: .6; cursor: default; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 18px; }
 .filters input[type="search"] { flex: 1 1 240px; }

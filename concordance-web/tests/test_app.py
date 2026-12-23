@@ -386,6 +386,48 @@ async def stop_midway() -> tuple[bool, float]:
 gone, took = asyncio.run(stop_midway())
 check(gone and took < 10, f"stopping ends the running import ({took:.1f} s)")
 
+# Data that couldn't be loaded after an import is loaded after a later one,
+# and the problem is shown until then.
+async def reload_fails() -> list:
+    s = main.Syncer(main.library, ["echo", '{"changed": true}'], 60)
+    real, loads, seen = main.library.reload, [], []
+
+    def reload():
+        loads.append(1)
+        if len(loads) < 3:
+            raise RuntimeError("busy")
+        real()
+    main.library.reload = reload
+    try:
+        for _ in range(4):
+            await s.run_once()
+            seen.append((len(loads), bool(s.state.last_error)))
+            s.cmd = ["echo", '{"changed": false}']
+    finally:
+        del main.library.reload
+    return seen
+
+sample_data.write(DATA, books=[(A, "T", "Au")], readings=[(A, 1, NOON, 60)])
+got = asyncio.run(reload_fails())
+check(got == [(1, True), (2, True), (3, False), (3, False)], f"a failed load is tried again (got {got})")
+
+# Times no clock should give: far in the future, and none a date can say.
+sample_data.write(DATA, books=[(A, "T", "Au")], readings=[(A, 1, NOON, 60), (A, 2, 253402250000, 60)],
+                  props=[(A, "status", 2 ** 50, "complete")])
+main.library.reload()
+r = c.get(f"/book/{A}")
+check(r.status_code == 200 and len(r.content) < 200_000, f"a reading in 9999: {r.status_code}, {len(r.content)} bytes")
+check(c.get("/stats").status_code == 200 and c.get("/stats?year=all").status_code == 200, "statistics with a status set far in the future")
+sample_data.write(DATA, books=[(A, "T", "Au")], readings=[(A, 1, NOON, 60), (A, 2, 253402300800 + 86400, 60)])
+main.library.reload()
+check(list(main.library.daily) == [TODAY], "a reading after the year 9999 has no day")
+for path in ("/", "/books", f"/book/{A}", f"/day/{TODAY}", "/stats", "/stats?year=all", "/versions"):
+    check(c.get(path).status_code == 200, f"{path} with a reading after the year 9999")
+for days, scope, most in [(80, "per day", 81), (900, "per week", 131), (2000, "per month", 68), (9000, "per year", 27)]:
+    first = TODAY - timedelta(days=days)
+    svg, got = main._book_chart({first: 60, TODAY: 120}, first, TODAY)
+    check(got == scope and str(svg).count("data-tip") <= most, f"{days} days of reading: {scope}, {str(svg).count('data-tip')} bars")
+
 # Signing in, and headers ----------------------------------------------------------------------
 
 for path in ("/", "/static/app.js", "/nowhere"):

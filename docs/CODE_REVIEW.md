@@ -495,3 +495,225 @@ The open items and nits:
 - **M8:** only on devices where the book is closed, and the place in the book is kept.
 
 The other valid items (M15, H13, the empty cookie and `recorded`) are still open.
+
+---
+
+## Follow-up Review (`v0.92.3` / `08b195c`)
+
+Full-repository review at `08b195c` covering `concordance.koplugin`, `concordance-web`, `tools/`, `scripts/`, `.github/workflows/`, and the test suites.
+
+- **`scripts/test.sh`:** 1,472 checks, 0 failures.
+- **`scripts/test-concordance.sh`:** 3,942 checks across 14 executed suites, 0 failures (`test_concordance_keepalive.lua` skipped).
+- **`concordance-web/tests/test_app.py`:** audited statically (`starlette` not installed on host).
+
+**Result:** No Critical defects remain; all previous Criticals (`C1`–`C4`) and `v0.92.2` regressions (`1`–`5`) remain verified fixed. The 4 remaining open items above (`M15`, `H13`, empty `FORM_COOKIE`, and `recorded` for `superseded`) are still open. Below are **newly identified findings** (`6 High`, `21 Medium`, `14 Low / Hardening`).
+
+### High
+
+#### R2-H1. Settings sync retry deletes a concurrently restored direct file from the server
+- **Location:** [settings/engine.lua](../concordance.koplugin/concordance/settings/engine.lua#L738-L757), [settings/engine.lua](../concordance.koplugin/concordance/settings/engine.lua#L1305)
+- **Problem:** When `fetch()` downloads a direct file (`plugins/`, `patches/`, `fonts/`, `data/dict/`, `styletweaks/`, `sync.txt`), line 644 records `ctx.placed[path] = { kind = kind, h = hash }` so `runOnce()` (line 1305) updates `ctx.state` on retries. When `syncTwoWay` deletes a direct file locally (lines 744–756), it calls `os.remove(full)` and `doneHere(...)` without recording the deletion in `ctx.placed`.
+  - If Device A deletes `P` (`H1`) locally on Try 1, Device B concurrently restores `P` (`H1`) and updates `manifest.tsv`, and Device A retries on Try 2, `runOnce()` reloads `state.tsv` (`sync[P] = H1`), scans disk (`L[P] = nil`), sees `R[P].h = H1`, and queues a remote delete—permanently deleting B's restored file from the server.
+- **Fix:** After `os.remove(full)` succeeds on a direct file (line 752), record `ctx.placed[path] = { kind = "sync", deleted = true }`, and in `runOnce()` (line 1305) apply `ctx.state[p.kind][path] = p.deleted and nil or p.h`.
+
+#### R2-H2. False-pass unit test leaves `Segment.read`'s raising-checker guard (`checked()`) untested
+- **Location:** [test_concordance.lua](../tests/test_concordance.lua#L2777-L2779)
+- **Problem:** The test passes `{ major = 1, book = function() error("boom") end, ... }` without `format` or `versions`. `Segment.read` ([segment.lua](../concordance.koplugin/concordance/core/segment.lua#L145-L146)) immediately fails on line 1 with `"line 1: missing header"`, so `spec.book` is never called, while the assertion checks only that `err` is truthy.
+- **Fix:** Pass `format = Codec.FORMAT, versions = { [Codec.VERSION] = true }` and assert `err:find("boom", 1, true)`.
+
+#### R2-H3. False-pass HTTP assertions in Docker smoke test
+- **Location:** [smoke.sh](../concordance-web/tests/smoke.sh#L44), [smoke.sh](../concordance-web/tests/smoke.sh#L60-L66), [smoke.sh](../concordance-web/tests/smoke.sh#L132-L154)
+- **Problem:**
+  1. `lacks()` (lines 140–142) runs `if curl -sf "$base$1" | grep -qF -- "$2"; then ... else echo "200 $3"; fi` under POSIX `sh` without `pipefail`. If `curl -sf` fails (HTTP 500/404 or connection error), stdout is empty, `grep` exits 1, and `lacks()` prints `"200 $3"` as a pass. Lines 61–66 (`curl -sf "$base$path" | grep -q 'uuid:'`) have the same bug.
+  2. Lines 44, 60, 132, 154 capture `book`, `moby`, and `cover` from `grep -o ... | head -1` without verifying non-empty output; if `grep` matches nothing, subsequent requests hit `/` (HTTP 200) instead of failing.
+- **Fix:** Fetch `body=$(curl -sf "$base$1") || { ...; fail=1; return; }` before `grep`, and assert `[ -n "$book" ]`, `[ -n "$moby" ]`, `[ -n "$cover" ]`.
+
+#### R2-H4. CI/Release workflow hazards: unpinned KOReader HEAD, tag-downgrade of `:latest`/`plugin.json`, and publish ordering
+- **Locations:** [ci.yml](../.github/workflows/ci.yml#L18-L25), [release.yml](../.github/workflows/release.yml#L62-L77), [release.yml](../.github/workflows/release.yml#L86-L170), [test-concordance.sh](../scripts/test-concordance.sh#L22-L30)
+- **Problem:**
+  1. `scripts/test-concordance.sh:22-30` clones `koreader/koreader` and `koreader/koreader-base` at unpinned `--depth 1` HEAD and executes their Lua code during both `ci.yml` and `release.yml`, unlike [Dockerfile](../concordance-web/Dockerfile#L15-L16) which pins `KOREADER_BASE_REV` and `KOREADER_REV`.
+  2. In `release.yml:62-68`, the `refs/tags/*` path has no check that `v$version` isn't already released or older than the current release; pushing an older `vX.Y.Z` tag unconditionally overwrites `ghcr.io/...:latest` (line 108) and `plugin.json` on the rolling `concordance` release (line 170).
+  3. The `image` job pushes `:X.Y.Z` and `:latest` to GHCR *before* `release` creates the GitHub release/tag; if `gh release create` fails, `:latest` is already live with no matching plugin release.
+- **Fix:** Share pinned `KOREADER_REV` / `KOREADER_BASE_REV` between `Dockerfile` and `scripts/test-concordance.sh`; guard `refs/tags/*` against already-released or older versions; only push `:latest` and update rolling `plugin.json` after both the versioned image and `vX.Y.Z` release succeed.
+
+#### R2-H5. `test_concordance_keepalive.lua` silently skipped on every CI run (0% CI coverage)
+- **Locations:** [test_concordance_keepalive.lua](../tests/test_concordance_keepalive.lua#L18-L35), [ci.yml](../.github/workflows/ci.yml#L22)
+- **Problem:** `test_concordance_keepalive.lua` requires `socket.http` from a KOReader emulator build (`KOREADER_EMULATOR`) and exits `0` when absent. `ci.yml` doesn't install `lua-socket` or an emulator, leaving [keepalive.lua](../concordance.koplugin/concordance/sync/keepalive.lua) and real-LuaSocket `settings/remote.lua` tests with 0% CI coverage.
+- **Fix:** Install `lua-socket` in `ci.yml`, let `test_concordance_keepalive.lua` fall back to system `socket.http`/`mime`, and fail CI when any test skips (`CONCORDANCE_NO_SKIP=1`).
+
+#### R2-H6. `tools/concordance-dump.lua` zstd decompression error-handling bugs
+- **Location:** [concordance-dump.lua](../tools/concordance-dump.lua#L515-L538)
+- **Problem:**
+  1. On upstream LuaJIT builds without `LUAJIT_ENABLE_LUA52COMPAT`, `io.popen(...):close()` returns `true` even on non-zero exit; if `zstd -dcq` outputs partial bytes before failing on a corrupt/truncated frame, `concordance-dump.lua` silently accepts truncated output.
+  2. Line 520 (`size < 0xFFFFFFFFFFFFFFFEULL`) conflates `ZSTD_CONTENTSIZE_ERROR` (`-2ULL`) with `ZSTD_CONTENTSIZE_UNKNOWN` (`-1ULL`), falling through to the `zstd` CLI on corrupt frames and reporting a misleading `"no libzstd or zstd command?"`.
+  3. Line 528 omits the `tonumber(got) ~= n` check (`core/zstd.lua:43`), and a valid 0-byte zstd frame under the CLI fallback triggers `out == ""` and reports `"can't decompress"` instead of `"empty file"`.
+- **Fix:** Distinguish `0xFFFFFFFFFFFFFFFEULL` from `0xFFFFFFFFFFFFFFFFULL`, check `tonumber(got) == n`, and capture CLI exit status portably instead of relying on `p:close()`.
+
+### Medium
+
+#### Core, Sync Engine & Domain Stores
+
+- **R2-M1. Tier packing downloads and re-uploads big non-pack segments (and 1-pack runs) as tier-2 packs** — [netjob.lua](../concordance.koplugin/concordance/sync/netjob.lua#L1185-L1201), [netjob.lua](../concordance.koplugin/concordance/sync/netjob.lua#L1273-L1285)
+  - Non-pack segments with `size > Pack.SMALL` (e.g., 20,000-event first-sync segments) start with `takes = true` and get `unit.n = cap` while remaining `takes = true`; because `#g == 1`, lines 1221 and 1268 never mark them `too_big`, so tier-2 downloads and re-uploads them as tier-2 packs (forcing every other device to re-download and re-import them). Similarly, a single tier-1 pack sitting before a `takes = false` boundary flushes as a 1-pack tier-2 pack (zero reduction).
+  - **Fix:** Set `unit.takes = false` for non-pack segments with `(segs[n].size or 0) > Pack.SMALL`, and don't emit a tier pack in `flush()` when the accumulated batch covers fewer than 2 files.
+- **R2-M2. `Store:export()` WAL read race can crash if KOReader resets a book mid-export** — [stats/store.lua](../concordance.koplugin/concordance/stats/store.lua#L215-L256)
+  - `Store:export()` runs in the subprocess concurrently with KOReader's main process and executes `fingerprint(conn)`, `page_stat_data JOIN book`, and `SELECT ... FROM book WHERE md5 = ?` as separate auto-commit read transactions. If a book is deleted between lines 238 and 248, `b` is `nil` and line 249 (`b[1]`) throws.
+  - **Fix:** Wrap the export reads in a single `BEGIN DEFERRED;` ... `COMMIT;` snapshot (and guard `if b then`).
+- **R2-M3. Same-device sibling versions of a book are not marked pending/write after local edits** — [ann/store.lua](../concordance.koplugin/concordance/ann/store.lua#L264-L358), [book/store.lua](../concordance.koplugin/concordance/book/store.lua#L301-L368)
+  - Unlike `importSegment`, `resolveHeld`, and `setBook`, `AnnStore:observe` and `BookStore:_observeIn` don't mark `peersOf`/`groupOf` siblings on the same device as `pending = 1` / `write = 1`, leaving closed sibling sidecars (and file-browser badges) stale until reopened or touched remotely.
+  - **Fix:** Propagate `pending = 1` to `peersOf(conn, md5)` (`WHERE observed = 1`) in `AnnStore:observe` when `recorded`, and call `updateWriteGroups(conn, { [md5] = true })` in `BookStore:_observeIn` when `res.changed > 0`.
+- **R2-M4. `Zstd.decompressFile()` does not catch LuaJIT `ffi.new` OOM** — [zstd.lua](../concordance.koplugin/concordance/core/zstd.lua#L39-L44), [zstd.lua](../concordance.koplugin/concordance/core/zstd.lua#L74-L83)
+  - `ffi.new("uint8_t[?]", n)` raises `"not enough memory"` instead of returning `nil, err`, escaping `Zstd.decompressFile` (which doesn't wrap `Zstd.decompress` in `pcall`) and crashing `NetJob.pack` instead of returning `nil, err, "memory"`.
+  - **Fix:** Wrap `ffi.new` / `Zstd.decompress` in `pcall` and classify OOM as `"memory"`.
+
+#### Settings Sync, Plugin Wiring & UI
+
+- **R2-M5. `settings/remote.lua` `Dropbox:list()` still uses ASCII-only `:lower()` prefix matching** — [settings/remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L306-L310)
+  - Missed H15 parity fix (`sync/dropbox.lua:121-125`). Non-ASCII uppercase/mixed-case folder names under Dropbox (e.g., `/Édition` vs `/édition`) fail `:lower()` comparison, returning `{}` and dropping pull-only entries from `manifest.tsv`.
+  - **Fix:** Strip leading path segments by slash depth matching `sync/dropbox.lua:124-125`.
+- **R2-M6. `settings/remote.lua` `WebDav:keepSending()` ignores renewal `PUT` failures and uses wall-clock `os.time()`** — [settings/remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L114-L118), [settings/remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L505-L537)
+  - Line 533 ignores the renewal `PUT` status code and unconditionally advances `lock.renewed`, letting a failed renewal go stale while uploads continue. Using `os.time()` instead of monotonic uptime also lets backward NTP steps skip renewals past `LOCK_STALE` and forward NTP steps abort downloads in `Remote.request` (lines 114–118) as `"too slow"`.
+  - **Fix:** Use a monotonic `uptime()` helper (as in `updatecore.lua:69-73`) and check for `2xx` on the renewal `PUT`.
+- **R2-M7. `settings/engine.lua` `applyPending()` skips symlink checks, ignores `saveTsv()`/`os.remove()` failures, and leaks `.concordance-tmp`** — [settings/engine.lua](../concordance.koplugin/concordance/settings/engine.lua#L1473-L1512)
+  - Omits `linkedCheck(paths.kodir)` and uses `lfs().attributes` (follows symlinks) on delete; leaks `dest .. TEMP_SUFFIX` if `os.rename` fails; ignores `saveTsv`/`os.remove(paths.pending)` return values after already deleting `src` of earlier entries, which on `ENOSPC` causes permanent startup errors on every subsequent boot.
+  - **Fix:** Check `linkedCheck(paths.kodir)`, use `symlinkattributes`, remove `dest .. TEMP_SUFFIX` on rename failure, check `saveTsv`/`os.remove(paths.pending)`, and defer removing `src` until `pending.tsv` is updated.
+- **R2-M8. `settings/remote.lua` `WebDav:listInto()` XML parser does not trim `<href>` whitespace or drop failed `<propstat>` / self-closing tags** — [settings/remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L588-L591), [settings/remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L616-L636)
+  - Pretty-printed `<d:href>` values break absolute-URL stripping and `folder .. "/"` prefix matching, silently returning `{}` and purging pull-only entries from `manifest.tsv`.
+  - **Fix:** Trim whitespace in `tag()` and strip non-2xx `<propstat>` blocks and self-closing `<get%a+[^>]*/>` tags (matching `sync/webdav.lua:223-242`).
+- **R2-M9. `main.lua` reader lifecycle hooks run `annSync`, `bookSync`, and `collSync` even when disabled in "What to sync"** — [main.lua](../concordance.koplugin/main.lua#L298-L361)
+  - `onReadSettings`, `onReaderReady`, and `onCloseDocument` invoke `bookSync`, `collSync`, and `annSync` unconditionally without checking `Plugin.syncBooks()` / `Plugin.syncHighlights()`, so disabled streams still observe/apply changes and can pop up `askHeld()`.
+  - **Fix:** Guard `bookSync`/`collSync` with `Plugin.syncBooks()` and `annSync` with `Plugin.syncHighlights()`.
+- **R2-M10. `quickstart.lua` `"Connect and check"` races with Cancel / Back / double-tap while Wi-Fi connects** — [quickstart.lua](../concordance.koplugin/concordance/quickstart.lua#L136-L154)
+  - `"Connect and check"` uses `keep_open = true` and schedules `NetworkMgr:runWhenOnline(...)`; if the user cancels, chooses `"Use it without checking"`, or double-taps while connecting, the callback later closes whatever dialog is active and resurrects or double-advances the wizard.
+  - **Fix:** Capture `local dialog` from `W:screen{...}`, guard against double-tap, and check `if W.cancelled or W.dialog ~= dialog then return end` inside `runWhenOnline`.
+
+#### Concordance Web & Ingest
+
+- **R2-M11. Dark-mode CSS specificity bug makes the top-bar "Check for new data" button unreadable** — [style.css](../concordance-web/app/static/style.css#L98-L100), [style.css](../concordance-web/app/static/style.css#L128-L129), [base.html](../concordance-web/app/templates/base.html#L38-L43)
+  - `:root[data-theme="dark"] button:not(.theme)` and `:root:not([data-theme="light"]) button:not(.theme)` (specificity `(0,3,1)`) override `.check button` (`(0,1,1)`), painting `#0d1a2b` text on `#1a1a19` background (~1.07:1 contrast).
+  - **Fix:** Wrap the theme-root selectors in `:where(...)` or exclude `.check button`.
+- **R2-M12. `ingest.lua` truncates `deviceName` mid-UTF-8 codepoint, corrupting `devices.json` and wiping `/status` devices** — [ingest.lua](../concordance-web/ingest/ingest.lua#L135), [main.py](../concordance-web/app/main.py#L520-L525)
+  - `m.deviceName:sub(1, 64)` can emit invalid UTF-8 into `devices.json`, causing `main.py:523` (`read_text()`) to raise `UnicodeDecodeError` (caught as `ValueError`) and return `[]`, hiding all devices on `/status` and `/versions`.
+  - **Fix:** Use `Util.cutUtf8(m.deviceName, 64)`.
+- **R2-M13. Unbounded week iteration in `_book_chart()` can allocate huge SVGs and stall the event loop** — [main.py](../concordance-web/app/main.py#L307-L325), [main.py](../concordance-web/app/main.py#L338-L340)
+  - When `span > 90` days, `_book_chart()` emits `(last - start).days // 7 + 1` weekly SVG bars synchronously on the event loop with no cap (a mis-set `1970-01-01` or `9999-12-31` reading generates thousands to ~416,000 bars).
+  - **Fix:** Fall back to monthly (e.g. `> 156` weeks) and yearly (`> 120` months) buckets.
+- **R2-M14. Out-of-range timestamps break `library.reload()` and return HTTP 500 on pages** — [library.py](../concordance-web/app/library.py#L854-L857), [library.py](../concordance-web/app/library.py#L915-L966), [formatting.py](../concordance-web/app/formatting.py#L40-L73), [main.py](../concordance-web/app/main.py#L495)
+  - Timestamps `>= 253402300800` (allowed by segment validators up to `2^53 - 1`) make SQLite's `date()`/`strftime()` return `NULL`, crashing `date.fromisoformat(None)` / `hours[None]` / `(None + 6) % 7` in `library.py`; `formatting.py` and `main.py:495` also call `datetime.fromtimestamp(ts)` without catching `(OSError, OverflowError, ValueError)`.
+  - **Fix:** Skip `None` date/hour/weekday rows in `library.py`, and use a safe `_fromtimestamp(ts)` helper in `formatting.py` and `main.py`.
+- **R2-M15. Transient `library.reload()` failure leaves newly imported data permanently unloaded and clears the error** — [sync.py](../concordance-web/app/sync.py#L107-L116)
+  - If Run 2 imports segments (`changed = True`) and `library.reload()` fails transiently while `library.loaded_at` is already set, Run 3 sees `changed = False`, clears `st.last_error = ""`, and skips `library.reload()`, leaving Run 2's data unloaded with a green status dot.
+  - **Fix:** Track `self._needs_reload = True` whenever a reload is needed and clear it only after `reload()` succeeds.
+- **R2-M16. Saving updated CWA credentials for the same URL does not refresh or purge cached catalog/covers** — [main.py](../concordance-web/app/main.py#L733-L738)
+  - Changing `cwa_username` or `cwa_password` on the same `cwa_url` skips `cwa.forget()` and leaves `cwa.read_at` fresh, so no crawl runs despite the `"Reading the catalog for covers…"` banner and the previous account's catalog/covers stay served.
+  - **Fix:** Call `cwa.forget()` when either `url` or `user` changes; clear `cwa.read_at = None` under `cwa.lock` when re-saving or updating only the password.
+- **R2-M17. `Settings.update()` mutates in-memory state before disk write succeeds, leaks `.tmp`, and raises HTTP 500 on `OSError`** — [settings.py](../concordance-web/app/settings.py#L46-L55), [main.py](../concordance-web/app/main.py#L708-L736)
+  - `self.values.update(...)` runs before writing `settings.tmp` / `os.replace()`. On `ENOSPC`/permission error, memory diverges from disk, `settings.tmp` is leaked, and `settings_save()` returns HTTP 500 before `cwa.forget()` runs.
+  - **Fix:** Write `new_values = {**self.values, ...}` to `tmp` inside `try/except OSError` (unlinking `tmp` on error), assign `self.values = new_values` only after `os.replace()` succeeds, and catch `OSError` in `settings_save()`.
+
+#### Tools & Test Infrastructure
+
+- **R2-M18. `support.lua` `startWebDav` port collision, silent readiness timeout, and leaked `rclone` daemons** — [support.lua](../tests/concordance/support.lua#L395), [support.lua](../tests/concordance/support.lua#L431-L451)
+  - Picks a port from a transient subshell `$$` without checking availability, continues silently after readiness timeout, crashes if `pidfile` wasn't written, doesn't ensure `server.stop()` on uncaught test errors, and doesn't retry `poll`/`recv`/`send` on `EINTR`.
+- **R2-M19. `tools/concordance-dump.lua` filename matching, line-1 heading, `--dates`, and CLI edge cases** — [concordance-dump.lua](../tools/concordance-dump.lua#L546-L549), [concordance-dump.lua](../tools/concordance-dump.lua#L592-L665)
+  - `segmentFiles` matches unanchored `%.jsonl` (picking up `.tmp`/`.bak`), a malformed line 1 suppresses `# <path>` headings for later valid lines, `dateOf` encodes out-of-range timestamps as `"null"` instead of falling back to `v`, `--` is rejected as an unknown option, and empty/unreadable directories silently exit `0`.
+- **R2-M20. Test runner temp leaks, `$LUA` propagation gaps, and narrow syntax checks** — [test-concordance.sh](../scripts/test-concordance.sh#L32-L56), [test.sh](../scripts/test.sh#L18-L21), [test_library.py](../concordance-web/tests/test_library.py#L66), [test_concordance_dump.lua](../tests/test_concordance_dump.lua#L19-L23)
+  - `test-concordance.sh` never removes script-created `CONCORDANCE_TMP` (leaking DBs and a 33 MB zstd bomb per run); `test_library.py` hardcodes `"luajit"` ignoring `$LUA`; `test_concordance_dump.lua` neither receives nor shell-quotes `$LUA`; syntax checks omit `tools/*.lua`, `concordance-web/ingest/*.lua`, and `tests/**/*.lua`.
+- **R2-M21. `test_library.py` collection-prop parity blind spot, conditional false-pass, and top-level `sys.exit()` breaking `pytest`** — [test_library.py](../concordance-web/tests/test_library.py#L44-L47), [test_library.py](../concordance-web/tests/test_library.py#L152), [test_library.py](../concordance-web/tests/test_library.py#L225), [library.py](../concordance-web/app/library.py#L118-L119)
+  - `library.is_group_prop` checks `prop.startswith("coll.")` instead of `^coll\.[A-Za-z0-9_-]{1,40}$` (diverging from `BookFormat.collId`, and `coll` query params in `book.html:14` / `collections.html:8` aren't `| urlencode`d); line 152 silently passes if `A` is missing from `lib.by_md5`; top-level `sys.exit(...)` breaks `pytest` collection.
+
+### Low / Hardening
+
+1. **R2-L1 (`updatecore.lua`):** `unpack()` ([updatecore.lua](../concordance.koplugin/concordance/updatecore.lua#L210-L239)) caps only header-declared `entry.size`, not actual extracted `#data`; `U.install` ([updatecore.lua](../concordance.koplugin/concordance/updatecore.lua#L473-L480)) runs outside `pcall` before removing `.new.zip` and closing `"Downloading…"`; trailing `/` on `plugin_path` isn't stripped.
+2. **R2-L2 (`settings/engine.lua`):** Step 4 manifest conflict ([settings/engine.lua](../concordance.koplugin/concordance/settings/engine.lua#L1069), [settings/engine.lua](../concordance.koplugin/concordance/settings/engine.lua#L1168-L1170)) retries without setting `ctx.look_at_all = true` (or checking `not ctx.sent[path]`), causing Try 2 to re-upload its own new files and immediately hit `412`.
+3. **R2-L3 (`settings/remote.lua`):** `WebDav:startSending()` ([settings/remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L510-L515)) returns `not lock.made` instead of `not lock.age` for `undated` and ignores `self:delete(LOCK)` errors; `normalizeRoot("/")` ([settings/remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L174-L178)) returns `""`, producing missing leading `/` if ever called without `/Files`.
+4. **R2-L4 (`plugin.lua`):** `Plugin.deviceName()` ([plugin.lua](../concordance.koplugin/concordance/plugin.lua#L189)) uses `host:sub(1, 64)` instead of `Util.cutUtf8`; `useLocation()` + `requeueAll()` ([plugin.lua](../concordance.koplugin/concordance/plugin.lua#L987-L996)) isn't atomic, so a `requeueAll()` failure leaves the new location saved without requeueing `ann`/`book`/`id`.
+5. **R2-L5 (`sync/engine.lua`):** If `d.store.forgetSegments` fails transiently in `_collect` ([sync/engine.lua](../concordance.koplugin/concordance/sync/engine.lua#L751-L768)), `self.status.packs_again` isn't set while `result.downloads` still imports the re-fetched packs without `keep_deleted = true`.
+6. **R2-L6 (`quickstart.lua`):** `readAgain(s)` ([quickstart.lua](../concordance.koplugin/concordance/quickstart.lua#L90-L100)) returns `nil` early on duplicate names before checking `Plugin.isChosen` across all servers; `"Use it anyway"` (line 127) saves stale `s`; `maybeRun()` (line 372) doesn't check `ReaderUI.instance.document`; `checkServer` (line 46) isn't wrapped in `pcall`.
+7. **R2-L7 (Web `"N/A"` metadata):** [library.py](../concordance-web/app/library.py#L631-L652) reads `statistics.sqlite3` first and accepts `"N/A"` placeholders as real titles/authors, shadowing `ann_books`/`book_books`/`id_facts` and listing `"N/A"` on `/authors`.
+8. **R2-L8 (Web `?notice=` spoofing):** [main.py](../concordance-web/app/main.py#L682) echoes raw `?notice=` query text into the banner above the CWA credentials form on `/settings` (map fixed notice codes instead).
+9. **R2-L9 (Web `NaN` sort & stale `by_md5`):** `Book.series_order` ([library.py](../concordance-web/app/library.py#L394-L402)) can return `float("nan")` (breaking Timsort); empty-book pruning ([library.py](../concordance-web/app/library.py#L833-L837)) omits `uuid:` cloud keys from `by_md5` cleanup (301→404).
+10. **R2-L10 (Web SQLite/ingest/sync/form/UI nits):** SQLite URI `f"file:{path}?mode=ro"` ([library.py](../concordance-web/app/library.py#L595), [main.py](../concordance-web/app/main.py#L596)) breaks on `?`/`#`/`%`; `ingest.lua:109` omits `busy_timeout` and line 136 omits finiteness check on `createdAt`; `sync.py:76-89` misses `OSError` / `ProcessLookupError`; `main.py:690` buffers full `request.body()` before `> 64 KB` check and line 704 mutates `cwa.read_at` outside `cwa.lock`; `app.js:11-15` doesn't clamp left-flipped tooltips and line 87 polls 25 min on server restart; dark-mode `button.danger` contrast (~2.6:1); `"1 days"` / `"1 pages"` pluralization.
+11. **R2-L11 (Container & CI):** `main.py:106` now uses `request.url.scheme == "https"` for the `Secure` cookie flag (so `--forwarded-allow-ips *` affects cookie flags too); `compose.yaml` can add `cap_drop: [ALL]`, `no-new-privileges`, `read_only`; `release.yml:60` regex allows `".."`, line 71 conflates `git ls-remote` network failure (`128`) with missing tag (`2`), and line 158 doesn't lowercase `$GITHUB_REPOSITORY_OWNER` in release notes.
+12. **R2-L12 (Scripts & tools):** [sync-dump-codec.sh](../scripts/sync-dump-codec.sh#L12-L21) doesn't verify marker count/order or trap `INT TERM`; [2-concordance-signature-timing.lua](../tools/2-concordance-signature-timing.lua#L55-L112) drifted from `id/scan.lua`; [make_fixture.lua](../concordance-web/tests/make_fixture.lua#L24) doesn't escape single quotes in `os.execute` and hardcodes `NOW = 1794000000`.
+13. **R2-L13 (Test hygiene):** Silent `exit 0` skips across 7 Lua test suites (including silent no-notice skip of real-filesystem `UpdateCore.install` tests in [test_updatecore.lua](../tests/test_updatecore.lua#L285-L341)); [test_app.py](../concordance-web/tests/test_app.py#L39-L40) import-time `TODAY` midnight flake and unquoted `pid_file`; unsynchronized class-level `Handler.hits` in [fake_cwa.py](../concordance-web/tests/fake_cwa.py#L71); `smoke.sh` fixed `sleep 1` for `fake_cwa.py` and missing `INT TERM` trap; GNU-only `base64 -w0` in `test_concordance_settings_dav.lua:39`.
+14. **R2-L14 (Coverage gaps):** `concordance/subprocess.lua` (0% coverage); `updatecore.lua` `fetchManifest`, redirect/HTTPS-downgrade, and SHA-256/rollback paths; `concordance-web/app/sync.py` normal `run_once()` flow; `app/cwa.py` `image_type`, `MAX_COVER`/`MAX_PAGES`/`MAX_SERIES`, and `304` revalidation; `app/main.py` `POST /sync` `next` sanitization and `/cover/{id}` error paths.
+
+### Assessment of the follow-up review
+
+Checked against `08b195c`. "Reproduced", "Read" and the priorities are as in the first assessment. **H1, M7, M11, M13, M14, M15 and L4 are now fixed**; see the end of this section.
+
+**Result:** most are real, but the severities are too high. Only **R2-H1** can lose something of the user's, and it's worse than stated. The other five High findings are about tests, the release workflow and a developer tool: Medium or Low. Fix first: R2-H1, R2-M11 and R2-M15.
+
+#### High
+
+| # | Verdict | Checked | Priority | Notes |
+| --- | --- | --- | --- | --- |
+| **H1** | Valid, worse | Reproduced | 1 | The restored plugin was deleted from the server on the retry. **It also happens without a retry:** a sync deletes the file here, then ends with an error before `state.tsv` is saved. If another device puts the file back before the next sync, that sync deletes it from the server. The suggested fix only covers retries, so the deletion must also be saved when a sync ends with an error. |
+| **H2** | Valid; Low | Reproduced | 2 | A false pass, but the code is right: with a proper header the test gets "bad record: … boom". |
+| **H3** | Part 1 valid, part 2 not; Low | Read | 3 | `lacks()` and the `uuid:` check do pass when the request fails. But an empty `$book`, `$moby` or `$cover` already fails the test: `/highlights.md` is a 404, the home page doesn't list two files, and it isn't a PNG. |
+| **H4** | Partly valid; Medium | Read | 2 | (1) Valid. (2) Narrower: `gh release create` refuses a version that has a release, so `plugin.json` is only replaced by an older version that has none, and devices never install a lower version. `:latest` can go back, as the image is pushed first. (3) Valid. |
+| **H5** | Valid; Medium | The 0.92.3 run's log | 2 | "skipped (needs a KOReader emulator build and rclone)". Ubuntu's `lua-socket` package should do. |
+| **H6** | Partly valid; Low | Read | 3 | It only affects the tool, and only without libzstd or for a frame that doesn't give its size, which the plugin always writes. (1) depends on how LuaJIT was built, and cut-short output is still reported as "no trailer (truncated?)". (2) is a misleading message. In (3), the size check changes nothing, as libzstd checks it. |
+
+#### Medium
+
+| # | Verdict | Checked | Priority | Notes |
+| --- | --- | --- | --- | --- |
+| **M1** | Valid, narrower | Read | 3 | A big segment between packs is copied once more. A first sync's come before the packs, so it's rare. Other devices don't normally download it again: `skipPacked` leaves out a pack holding only what they have. |
+| **M2** | Valid; Low | Read | 3 | The error is caught and the next sync exports again. |
+| **M3** | Valid | Read | 2 | Two files of one book on one device: the closed one keeps its old status or highlights until it's opened or another device's change arrives. |
+| **M4** | Valid; Low | Read | 3 | Sizes are capped at 32 MB. The error is caught further up, so that sync fails and the file isn't recorded as bad. |
+| **M5** | Valid, narrow | Read | 2 | Only when the folder is typed with other capitals than Dropbox shows, outside ASCII. The same fix as for H15. |
+| **M6** | Valid; Low | Read | 3 | Losing the lock takes 15 minutes of failed renewals while uploads work, or a clock set back during a sync. |
+| **M7** | Partly valid | Read | 2 | The part that matters: on a full disk, `pending.tsv` can go on naming files already put in place. Every start then reports an error, and settings sync is refused until the pulled settings are discarded. Links were already checked by the sync itself, so that part is hardening. |
+| **M8** | Valid | Read | 2 | Only on servers that put spaces or line breaks inside `<href>`. No file is lost, but the file list forgets the `<` files. |
+| **M9** | Partly valid; a decision | Read | 2 | Applying changes and asking about deletions while a kind is off is wrong. Recording may be wanted: changes made while it's off are then sent once it's on again. See below. |
+| **M10** | Valid | Read | 3 | `W.cancelled` is set, but nothing looks at it here. |
+| **M11** | Valid | Read | 1 | Not a rare case: the button is dark on dark on every page in dark mode. |
+| **M12** | Valid, rare | Read; the web side reproduced | 3 | Needs a device name over 64 bytes, cut inside a letter. The plugin cuts it the same way (L4). |
+| **M13** | Valid | Reproduced | 2 | A reading in 1970 gives a 550 KB page, which is harmless. One in 9999 gives 77 MB in 4.5 s. |
+| **M14** | Valid, rare | Reproduced | 2 | One time after the year 9999 and the web app never loads new data again. Unlikely, but it stops everything. |
+| **M15** | Valid | Reproduced | 1 | The failed load wasn't tried again, and the error disappeared. |
+| **M16** | Valid | Read | 2 | The message says the catalog is being read, and it isn't. |
+| **M17** | Valid, rare | Read | 3 | |
+| **M18** | Mostly valid; Low | Read | 3 | An `rclone` from a test run hours earlier was still running. |
+| **M19** | Valid; Low | Read | 3 | |
+| **M20** | Valid | Seen | 2 | 12 old test folders are in `/tmp` now, and they filled the disk quota during phase 6. |
+| **M21** | Mostly not | Read | – | Collection IDs are checked by the importer before the web app sees them, so they need no encoding. The tests are scripts, not meant for pytest. The false pass is real, but the next check covers it. |
+
+#### Low
+
+| # | Verdict | Priority | Notes |
+| --- | --- | --- | --- |
+| **L1** | Partly valid | 3 | Worth fixing: a message left open if `install` raises. The rest has no effect: the zip's SHA-256 is checked, and `plugin.path` has no trailing slash. |
+| **L2** | Valid | 3 | Costs one extra try of the five. |
+| **L3** | Not valid | – | `not lock.made` is meant: with a date, the next sync can still work out the age. A failed delete is tried again. Settings sync always adds `/Files` to the folder. |
+| **L4** | Valid | 2 | The second part matters most: after changing the server, a failed `requeueAll` leaves highlights, book data and identity unsent for good. |
+| **L5** | Valid, rare | 3 | Could bring back statistics deleted here. |
+| **L6** | Mostly valid | 3 | "Use it anyway" with an old address is the part to fix. |
+| **L7** | Valid | 2 | Reproduced: "N/A" is listed as an author. |
+| **L8** | Valid | 3 | Reproduced. The text is escaped, so it's only misleading. |
+| **L9** | Valid, rare | 3 | |
+| **L10** | Mostly valid | 3 | All minor. |
+| **L11** | Mostly not | – | A client can only change its own cookie's flag, and the owner's name is already lowercase. The `ls-remote` and `compose.yaml` points are reasonable hardening. |
+| **L12**, **L13** | Mostly valid | 3 | All minor. The timing tool only measures speed. |
+| **L14** | Not checked one by one | 3 | Tests to add along with other changes there, updater first. |
+
+#### Suggested plan
+
+1. **0.92.4:** H1, M11, M15, M14, M13, L4 and M7, each with a test that fails on `08b195c` where one can be written.
+2. **Tests and releases:** H5, H4, H2, H3 and M20. No release needed.
+3. **Next:** M3, M5, M8, M9, M16, L7, and what's still open from before (M15's reading sync parts, H13, the empty cookie and `recorded`).
+4. The rest when working on that code.
+
+**Decided (R2-M9):** when a kind is off in "What to sync", changes made meanwhile are still recorded, and sent once it's on again. Nothing is applied and no deletions are asked about while it's off. Not done yet: it's in step 3.
+
+**Fixed: step 1.** Each has a test that fails on `08b195c`, except M11, which was checked by eye in Firefox, and the device name in L4. Choices made on the way:
+
+- **H1:** a deletion is saved in `state.tsv` as soon as it's made, so it also holds when the sync is cancelled or ends with an error.
+- **M7:** a file that has left `staging/` and is in its place counts as put in place. It isn't written again, as it may have been changed since. The hardening against links isn't done.
+- **L4:** everything is queued before the new location is saved. If that fails, the next sync does it all again.
+- **M13:** a book's chart is by month after three years, by year after ten, and over a century only years with reading are shown.
+- **M14:** a reading after the year 9999 counts in the totals, but has no day.
+- **M15:** a failed load is tried again after every import run, and the problem is shown until it works.

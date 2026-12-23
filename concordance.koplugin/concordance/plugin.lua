@@ -186,7 +186,7 @@ function Plugin.deviceName()
     end)
     if ok and type(host) == "string" then
         host = host:gsub("^%s+", ""):gsub("%s+$", "")
-        if host ~= "" then return host:sub(1, 64) end
+        if host ~= "" then return require("concordance/util").cutUtf8(host, 64) end
     end
     return Device.model
 end
@@ -984,16 +984,14 @@ function Plugin.engine()
             if problem then return false, problem end
             -- Another server or folder: send and import everything there.
             local location = Plugin.serverLocation()
-            local lok, changed = pcall(store.useLocation, store, location)
+            local lok, changed = pcall(store.useLocation, store, location, function()
+                Plugin.annStore():requeueAll()
+                Plugin.bookStore():requeueAll()
+                Plugin.idStore():requeueAll()
+            end)
             if not lok then return false, "state database: " .. tostring(changed) end
             if changed then
                 logger.info("Concordance: server or folder changed, syncing everything with", location)
-                local aok, aerr = pcall(function()
-                    Plugin.annStore():requeueAll()
-                    Plugin.bookStore():requeueAll()
-                    Plugin.idStore():requeueAll()
-                end)
-                if not aok then return false, "state database: " .. tostring(aerr) end
             end
             local stats_settings = G_reader_settings:readSetting("statistics")
             if opts.stats ~= false and stats_settings and stats_settings.is_enabled == false then

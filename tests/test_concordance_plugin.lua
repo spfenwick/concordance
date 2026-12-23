@@ -958,6 +958,27 @@ do
     Pl.onBookChanged = real_changed
 end
 
+-- A change of folder that couldn't queue everything: done again by the next sync.
+do
+    local books = P.bookStore()
+    local real = books.requeueAll
+    books.requeueAll = function() error("disk I/O error") end
+    P.settings().root = "/Later"
+    P.saveSettings()
+    plugin:onConcordanceStatistics()
+    loop:run(60)
+    local said = shown[#shown].text or ""
+    check(said:find("disk I/O error", 1, true), "queueing for a new folder failed: said so: " .. said)
+    books.requeueAll = nil
+    check(books.requeueAll == real, "(the real one again)")
+    plugin:onConcordanceAnnotations()
+    loop:run(60)
+    st = P.deviceState().status
+    check(not st.last_error and (st.ann_uploaded or 0) > 0 and (st.book_uploaded or 0) > 0,
+        "then everything is sent there: " .. tostring(st.ann_uploaded) .. " highlights, " .. tostring(st.book_uploaded)
+        .. " book records, " .. tostring(st.last_error))
+end
+
 server.stop()
 -- Reset device ID
 item("More", "Troubleshooting", "Reset device ID").callback()

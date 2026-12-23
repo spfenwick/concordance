@@ -37,6 +37,7 @@ class Syncer:
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
+        self._unloaded = False  # imported data the library hasn't loaded yet
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
@@ -108,8 +109,11 @@ class Syncer:
                     st.last_error = ""
                 # A failed run may still have imported some segments first.
                 if result.get("changed") or proc.returncode != 0 or self.library.loaded_at is None:
+                    self._unloaded = True
+                if self._unloaded:  # if it fails, tried again after every run
                     try:
                         await asyncio.to_thread(self.library.reload)
+                        self._unloaded = False
                     except Exception as e:
                         log.exception("loading the data failed")
                         st.last_error = f"Loading the imported data failed: {e!r}"

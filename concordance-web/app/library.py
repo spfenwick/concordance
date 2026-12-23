@@ -115,6 +115,15 @@ def _while_created(empty):
     return wrap
 
 
+def _day(text: str | None) -> date | None:
+    """A day as SQLite gives it, or None: it has none for a time after the
+    year 9999 (from a damaged or foreign file)."""
+    try:
+        return date.fromisoformat(text or "")
+    except ValueError:
+        return None
+
+
 def is_group_prop(prop: str) -> bool:
     return prop in GROUP_PROPS or prop.startswith("coll.")
 
@@ -854,7 +863,8 @@ class Library:
         for day, secs in stats.execute("""
                 SELECT date(start_time, 'unixepoch', 'localtime'), sum(duration)
                 FROM page_stat_data GROUP BY 1"""):
-            daily[date.fromisoformat(day)] = secs
+            if d := _day(day):
+                daily[d] = secs
 
         annotations.sort(key=lambda a: a.created or datetime.min, reverse=True)
         counts = {
@@ -912,10 +922,10 @@ class Library:
             return {}
         try:
             marks = ",".join("?" * len(md5s))
-            return {date.fromisoformat(d): s for d, s in conn.execute(f"""
+            return {day: s for d, s in conn.execute(f"""
                 SELECT date(p.start_time, 'unixepoch', 'localtime'), sum(p.duration)
                 FROM page_stat_data p JOIN book b ON b.id = p.id_book
-                WHERE b.md5 IN ({marks}) GROUP BY 1""", md5s)}
+                WHERE b.md5 IN ({marks}) GROUP BY 1""", md5s) if (day := _day(d))}
         finally:
             conn.close()
 
@@ -934,7 +944,8 @@ class Library:
                     FROM page_stat_data p JOIN book b ON b.id = p.id_book
                     WHERE p.start_time >= ? AND p.start_time < ? AND b.md5 IS NOT NULL
                     GROUP BY 1, 2""", (start, end)):
-                out.setdefault(date.fromisoformat(day), {})[md5] = (secs or 0, pages or 0)
+                if d := _day(day):
+                    out.setdefault(d, {})[md5] = (secs or 0, pages or 0)
         finally:
             conn.close()
         return out
@@ -958,12 +969,14 @@ class Library:
             for h, s in conn.execute("""
                     SELECT CAST(strftime('%H', start_time, 'unixepoch', 'localtime') AS INTEGER), sum(duration)
                     FROM page_stat_data WHERE start_time >= ? AND start_time < ? GROUP BY 1""", (start, end)):
-                hours[h] = s
+                if h is not None:
+                    hours[h] = s
             weekdays = [0] * 7  # Monday first
             for w, s in conn.execute("""
                     SELECT CAST(strftime('%w', start_time, 'unixepoch', 'localtime') AS INTEGER), sum(duration)
                     FROM page_stat_data WHERE start_time >= ? AND start_time < ? GROUP BY 1""", (start, end)):
-                weekdays[(w + 6) % 7] = s
+                if w is not None:
+                    weekdays[(w + 6) % 7] = s
         finally:
             conn.close()
         return {"by_md5": by_md5, "hours": hours, "weekdays": weekdays}

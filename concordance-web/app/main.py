@@ -304,6 +304,26 @@ async def groups_page(request: Request):
                   sort=sort, sorts=GROUP_SORTS, total=len(books), catalog=cwa.configured)
 
 
+def _long_book_chart(daily: dict[date, int], first: date, last: date):
+    """Years of reading, by month, or by year from ten years on. A device's
+    clock can be far off, so over a century only the years with reading."""
+    totals: dict[tuple[int, int], int] = {}
+    by_month = last.year - first.year <= 10
+    for d, s in daily.items():
+        key = (d.year, d.month if by_month else 1)
+        totals[key] = totals.get(key, 0) + s
+    if by_month:
+        keys = [(y, m) for y in range(first.year, last.year + 1) for m in range(1, 13)
+                if (first.year, first.month) <= (y, m) <= (last.year, last.month)]
+        items = [(f"{date(y, m, 1):%b %Y}", totals.get((y, m), 0), f"{date(y, m, 1):%B %Y}") for y, m in keys]
+    else:
+        years = range(first.year, last.year + 1) if last.year - first.year <= 100 else sorted(y for y, _ in totals)
+        items = [(str(y), totals.get((y, 1), 0), str(y)) for y in years]
+    unit = "month" if by_month else "year"
+    return charts.bars(items, label_every=max(1, len(items) // 8), aria=f"Reading time per {unit}",
+                       width=960, height=200), f"per {unit}"
+
+
 def _book_chart(daily: dict[date, int], first: date, last: date):
     span = (last - first).days + 1
     if span <= 90:
@@ -313,6 +333,8 @@ def _book_chart(daily: dict[date, int], first: date, last: date):
             items.append((f"{d:%-d %b}", daily.get(d, 0), f"{d:%a %-d %b %Y}"))
         return charts.bars(items, label_every=max(1, span // 8), aria="Reading time per day",
                            width=960, height=200), "per day"
+    if span > 3 * 366:
+        return _long_book_chart(daily, first, last)
     weeks: dict[date, int] = {}
     for d, s in daily.items():
         monday = d - timedelta(days=d.weekday())
@@ -492,7 +514,7 @@ async def stats_page(request: Request):
     days_read = sum(1 for s in in_range.values() if s)
     _, longest = streaks(in_range, end)
     finished = [b for b in books.values() if b.status == "complete" and b.props.get("status")
-                and start <= datetime.fromtimestamp(b.props["status"].updated).date() <= end]
+                and (at := formatting.moment(b.props["status"].updated)) and start <= at.date() <= end]
     tiles = [
         ("Time read", formatting.duration(total)),
         ("Days with reading", str(days_read)),
