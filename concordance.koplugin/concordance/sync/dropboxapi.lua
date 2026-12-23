@@ -12,13 +12,15 @@ statistics and annotation sync's transport (sync/dropbox.lua).
     api:auth()                              -> true | nil, err
     api:rpc(endpoint, args)                 -> code, data, body | nil, err
     api:download(path, local_path)          -> code, result, body | nil, err
+    api:listFolder(args, each)              -> code, data, body, page | nil, err
+                                               (every page: see there)
     api:upload(local_path, args)            -> code, data, body | nil, err
                                                (args: Dropbox's, with path)
 
 `request(opts)` sends one HTTP request. opts: url, method, headers, body
 (a string), source_path (upload a file), sink_path (download into a file).
 It returns code (a number), headers (lower-case keys), body; or nil, err.
-DropboxApi.httpRequest makes one from LuaSocket's http.request{}.
+Http.requester makes one (sync/http.lua).
 
 `path` is Dropbox's: "/a/b", or "" for the root. data is the response's
 JSON (an empty table if it had none). For download, result is the
@@ -31,7 +33,7 @@ and once with a new token after an expired one (401). Credentials only go
 into the Authorization header and are never logged or put in errors.
 --]]
 
-local Json = require("concordance/core/json")
+local Codec = require("concordance/core/codec")
 local Util = require("concordance/util")
 
 local DropboxApi = {}
@@ -44,6 +46,34 @@ DropboxApi.TOKEN = "https://api.dropbox.com/oauth2/token"
 DropboxApi.MAX_TRIES = 4
 --- The longest wait before a retry, in seconds, whatever Retry-After says.
 DropboxApi.MAX_WAIT = 30
+
+--- JSON in ASCII, everything else as \u escapes: Dropbox-API-Arg is an
+-- HTTP header.
+function DropboxApi.encode(v)
+    return (Codec.encode(v):gsub("[\127-\255]+", function(s)
+        local out, i = {}, 1
+        while i <= #s do
+            local c = s:byte(i)
+            local len = c < 0x80 and 1 or c < 0xE0 and 2 or c < 0xF0 and 3 or 4
+            local cp = len == 1 and c or c % 2 ^ (7 - len)
+            for k = 1, len - 1 do cp = cp * 64 + (s:byte(i + k) or 0x80) % 64 end
+            if cp < 0x10000 then
+                out[#out + 1] = string.format("\\u%04x", cp)
+            else
+                cp = cp - 0x10000
+                out[#out + 1] = string.format("\\u%04x\\u%04x", 0xD800 + math.floor(cp / 0x400), 0xDC00 + cp % 0x400)
+            end
+            i = i + len
+        end
+        return table.concat(out)
+    end))
+end
+
+--- JSON from Dropbox: the value, or nil and an error.
+function DropboxApi.decode(s)
+    return Codec.decode(s, true)
+end
+local decode = DropboxApi.decode
 
 function DropboxApi.new(opts)
     local self = setmetatable({}, DropboxApi)
@@ -89,7 +119,7 @@ function DropboxApi:auth()
             },
             body = "grant_type=refresh_token&refresh_token=" .. urlEncode(server.password or ""),
         }
-        local data = code == 200 and Json.decode(resp or "")
+        local data = code == 200 and decode(resp or "")
         if not (type(data) == "table" and type(data.access_token) == "string" and data.access_token ~= "") then
             return nil, "Dropbox login failed (" .. tostring(code or err) .. ")"
         end
@@ -146,13 +176,31 @@ function DropboxApi:rpc(endpoint, args)
                 ["Authorization"] = "Bearer " .. token,
                 ["Content-Type"] = "application/json",
             },
-            body = Json.encode(args),
+            body = DropboxApi.encode(args),
         }
     end, function(code, _, body)
-        local data = Json.decode(body or "")
+        local data = decode(body or "")
         data = type(data) == "table" and data or {}
         return DropboxApi.summary(data, body), data, body
     end)
+end
+
+--- Lists a folder (args: files/list_folder's), all its pages: each(entry)
+-- is called with every file and folder. Returns the last call's code, data
+-- and body: 200, or the error that ended it, and which page that was (a
+-- folder not found on the first isn't there; later, it went away meanwhile).
+function DropboxApi:listFolder(args, each)
+    local page = 1
+    local code, data, body = self:rpc("files/list_folder", args)
+    while code == 200 do
+        for _, e in ipairs(data.entries or {}) do
+            if e[".tag"] == "file" or e[".tag"] == "folder" then each(e) end
+        end
+        if not data.has_more then break end
+        page = page + 1
+        code, data, body = self:rpc("files/list_folder/continue", { cursor = data.cursor })
+    end
+    return code, data, body, page
 end
 
 --- Downloads path into local_path: code, result (the file's metadata), body.
@@ -163,19 +211,19 @@ function DropboxApi:download(path, local_path)
             method = "GET",
             headers = {
                 ["Authorization"] = "Bearer " .. token,
-                ["Dropbox-API-Arg"] = Json.encode({ path = path }),
+                ["Dropbox-API-Arg"] = DropboxApi.encode({ path = path }),
             },
             sink_path = local_path,
         }
     end, function(code, headers)
         if code == 200 then
-            local result = Json.decode(type(headers) == "table" and headers["dropbox-api-result"] or "")
+            local result = decode(type(headers) == "table" and headers["dropbox-api-result"] or "")
             return "", type(result) == "table" and result or {}, nil
         end
         -- The error went into the file.
         local text = Util.readFile(local_path) or ""
         os.remove(local_path)
-        return DropboxApi.summary(Json.decode(text), text), {}, text
+        return DropboxApi.summary(decode(text), text), {}, text
     end)
 end
 
@@ -189,91 +237,15 @@ function DropboxApi:upload(local_path, args)
             headers = {
                 ["Authorization"] = "Bearer " .. token,
                 ["Content-Type"] = "application/octet-stream",
-                ["Dropbox-API-Arg"] = Json.encode(args),
+                ["Dropbox-API-Arg"] = DropboxApi.encode(args),
             },
             source_path = local_path,
         }
     end, function(code, _, body)
-        local data = Json.decode(body or "")
+        local data = decode(body or "")
         data = type(data) == "table" and data or {}
         return DropboxApi.summary(data, body), data, body
     end)
-end
-
---- A request function (see above) over LuaSocket's http.request{} (or
--- sync/keepalive.lua's), counting into counter's bytes_up, bytes_down and
--- requests.
-function DropboxApi.httpRequest(http, counter)
-    counter = counter or {}
-    counter.bytes_up, counter.bytes_down, counter.requests = counter.bytes_up or 0, counter.bytes_down or 0,
-        counter.requests or 0
-    return function(opts)
-        local headers = {}
-        for k, v in pairs(opts.headers or {}) do headers[k] = v end
-        local src_file, makeSource
-        if opts.body then
-            headers["Content-Length"] = tostring(#opts.body)
-            makeSource = function()
-                local sent = false
-                return function()
-                    if sent then return nil end
-                    sent = true
-                    counter.bytes_up = counter.bytes_up + #opts.body
-                    return opts.body
-                end
-            end
-        elseif opts.source_path then
-            local size = Util.fileSize(opts.source_path)
-            if not size then return nil, "can't read " .. opts.source_path end
-            headers["Content-Length"] = tostring(size)
-            makeSource = function()
-                if src_file then src_file:close() end
-                src_file = io.open(opts.source_path, "rb")
-                return function()
-                    if not src_file then return nil end
-                    local chunk = src_file:read(16384)
-                    if chunk then
-                        counter.bytes_up = counter.bytes_up + #chunk
-                        return chunk
-                    end
-                    src_file:close()
-                    src_file = nil
-                    return nil
-                end
-            end
-        elseif opts.method == "POST" then
-            headers["Content-Length"] = "0"
-        end
-        local out, finish, parts = nil, nil, {}
-        if opts.sink_path then
-            out, finish = Util.fileSink(opts.sink_path)
-            if not out then return nil, "can't write " .. opts.sink_path end
-        end
-        local sink = function(chunk)
-            if chunk then
-                counter.bytes_down = counter.bytes_down + #chunk
-                if out then return out(chunk) end
-                parts[#parts + 1] = chunk
-            end
-            return 1
-        end
-        counter.requests = counter.requests + 1
-        local ok, code, rheaders = http.request{
-            url = opts.url, method = opts.method, headers = headers,
-            source = makeSource and makeSource(), sink = sink, retry_source = makeSource,
-        }
-        if src_file then src_file:close() end
-        if out then
-            local written, werr = finish()
-            if not written then ok, code = nil, werr end
-        end
-        if not ok then return nil, tostring(code) end
-        code = tonumber(code)
-        if not code then return nil, "no response" end
-        local lower = {}
-        for k, v in pairs(rheaders or {}) do lower[tostring(k):lower()] = v end
-        return code, lower, table.concat(parts)
-    end
 end
 
 return DropboxApi

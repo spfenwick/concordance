@@ -19,13 +19,12 @@ local T = require("ffi/util").template
 
 local Plugin = require("concordance/plugin")
 local QuickstartCore = require("concordance/quickstartcore")
+local Util = require("concordance/util")
 
 local Quickstart = {
     -- Set by main.lua: start the first sync after Finish.
     afterSync = nil,
 }
-
-local function serverName(s) return Plugin.serverLabel(s) end
 
 --- Where a server is, as shown: a WebDAV server's address (without any
 -- user:password@); "Dropbox" for Dropbox, whose address is its app key and
@@ -35,9 +34,25 @@ local function where(s)
     return require("concordance/sync/webdav").redact(s.address or "")
 end
 
---- The Dropbox and WebDAV servers in Cloud storage.
-function Quickstart.servers()
-    return Plugin.servers()
+--- Asks for the folder on the server, showing input; save(folder) gets
+-- what was typed, or nil for nothing.
+function Quickstart.askFolder(input, save)
+    local InputDialog = require("ui/widget/inputdialog")
+    local dialog
+    dialog = InputDialog:new{
+        title = _("Folder on the server"),
+        input = input,
+        buttons = {{
+            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = _("Save"), is_enter_default = true, callback = function()
+                local folder = dialog:getInputText():gsub("^%s+", ""):gsub("%s+$", "")
+                UIManager:close(dialog)
+                save(folder ~= "" and folder or nil)
+            end },
+        }},
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
 end
 
 --- In a subprocess: whether the server answers, and what's in the folder.
@@ -48,16 +63,7 @@ local function checkServer(s, root)
         local http = require("socket.http")
         local sok, socketutil = pcall(require, "socketutil")
         if sok then socketutil:set_timeout(socketutil.LARGE_BLOCK_TIMEOUT, socketutil.LARGE_TOTAL_TIMEOUT) end
-        local transport
-        if s.type == "dropbox" then
-            transport = require("concordance/sync/dropbox").new{
-                server = s, http = http, root = root,
-                base64 = function(text) return require("ffi/sha2").bin_to_base64(text) end,
-            }
-        else
-            transport = require("concordance/sync/webdav").new{ http = http, address = s.address or "",
-                username = s.username, password = s.password, root = root }
-        end
+        local transport = Plugin.makeTransport(s, { http = http, root = root })
         local entries, err, code = transport:list("")
         if sok then socketutil:reset_timeout() end
         if entries then
@@ -89,7 +95,7 @@ local function root(state) return state.root or Plugin.root() end
 -- several with its name.
 local function readAgain(s)
     local same
-    for _i, now in ipairs(Quickstart.servers()) do
+    for _i, now in ipairs(Plugin.servers()) do
         if now.type == s.type and now.name == s.name then
             if Plugin.isChosen(now, Plugin.serverChoice(s)) then return now end
             if same then return nil end
@@ -114,7 +120,7 @@ local function serverStep()
                 return W:next()
             end
             W:screen{
-                heading = T(_("%1 didn't answer as expected"), serverName(s)),
+                heading = T(_("%1 didn't answer as expected"), Plugin.serverLabel(s)),
                 text = (result or _("The check was cancelled."))
                     .. "\n\n" .. _("A wrong address or login is corrected in Cloud storage."),
                 choices = {
@@ -131,12 +137,12 @@ local function serverStep()
                 no_back = true, nav = toServers(W, state),
             }
         end
-        local folder = require("concordance/sync/webdav").join(root(state), "")
+        local folder = Util.trimSlashes(root(state))
         local NetworkMgr = require("ui/network/manager")
         if not NetworkMgr:isConnected() then
             return W:screen{
                 heading = _("Not connected"),
-                text = T(_("Checking %1 needs Wi-Fi."), serverName(s)),
+                text = T(_("Checking %1 needs Wi-Fi."), Plugin.serverLabel(s)),
                 choices = {
                     { text = _("Connect and check"), keep_open = true, callback = function()
                         NetworkMgr:runWhenOnline(function()
@@ -156,7 +162,7 @@ local function serverStep()
     end
 
     function step.show(W, state)
-        local list = Quickstart.servers()
+        local list = Plugin.servers()
         local heading = _("Sync server")
         local note = _("Use the same server on every device: a WebDAV server with the same address and username, a Dropbox server with the same name in Cloud storage.")
         if #list == 0 then
@@ -174,7 +180,7 @@ local function serverStep()
             local s = list[1]
             return W:screen{
                 heading = heading,
-                text = T(_("Use %1?\n%2"), serverName(s), where(s)) .. "\n\n" .. note,
+                text = T(_("Use %1?\n%2"), Plugin.serverLabel(s), where(s)) .. "\n\n" .. note,
                 choices = {{ text = _("Use it"), callback = function() use(W, state, s) end }},
                 nav = {{ text = _("Skip"), callback = function() state.server = nil W:skipStep() end }},
             }
@@ -183,7 +189,7 @@ local function serverStep()
         local chosen = Plugin.settings().server
         for _i, s in ipairs(list) do
             table.insert(choices, {
-                text = serverName(s) .. (Plugin.isChosen(s, chosen) and "  ✓" or ""),
+                text = Plugin.serverLabel(s) .. (Plugin.isChosen(s, chosen) and "  ✓" or ""),
                 callback = function() use(W, state, s) end,
             })
         end
@@ -199,7 +205,7 @@ local function serverStep()
         if not state.server then return nil end
         local extra = state.server_unchecked and _("(not checked)")
             or state.server_found == "synced" and _("(other devices have synced there)") or nil
-        return T(_("Sync server: %1"), serverName(state.server)) .. (extra and (" " .. extra) or "")
+        return T(_("Sync server: %1"), Plugin.serverLabel(state.server)) .. (extra and (" " .. extra) or "")
     end
 
     function step.finish(state)
@@ -225,23 +231,10 @@ local function folderStep()
                     W:next()
                 end },
                 { text = _("Change…"), keep_open = true, callback = function()
-                    local InputDialog = require("ui/widget/inputdialog")
-                    local dialog
-                    dialog = InputDialog:new{
-                        title = _("Folder on the server"),
-                        input = root(state),
-                        buttons = {{
-                            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
-                            { text = _("Save"), is_enter_default = true, callback = function()
-                                local r = dialog:getInputText():gsub("^%s+", ""):gsub("%s+$", "")
-                                UIManager:close(dialog)
-                                state.root = r ~= "" and r or Plugin.DEFAULT_ROOT
-                                step.show(W, state)
-                            end },
-                        }},
-                    }
-                    UIManager:show(dialog)
-                    dialog:onShowKeyboard()
+                    Quickstart.askFolder(root(state), function(r)
+                        state.root = r or Plugin.DEFAULT_ROOT
+                        step.show(W, state)
+                    end)
                 end },
             },
         }

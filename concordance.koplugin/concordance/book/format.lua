@@ -94,11 +94,6 @@ BookFormat.CLOSED_PROPS[BookFormat.PROGRESS] = true
 -- Reading position).
 BookFormat.POSITION = "pos"
 
---- The position property for a kind ("rolling" or "paging").
-function BookFormat.positionProp(kind)
-    return BookFormat.POSITION .. "." .. kind
-end
-
 --- The kind of a position property, or nil.
 function BookFormat.positionKind(prop)
     local kind = type(prop) == "string" and prop:match("^pos%.(%a+)$")
@@ -247,9 +242,7 @@ function BookFormat.recordLine(r)
     return head .. "}"
 end
 
-function BookFormat.trailerLine(nbooks, nrecords)
-    return string.format('{"t":"end","books":%d,"records":%d}', nbooks, nrecords)
-end
+BookFormat.trailerLine = AnnFormat.trailerLine
 
 local function validRecord(rec)
     if not isToken(rec.md5) then return nil, "bad md5" end

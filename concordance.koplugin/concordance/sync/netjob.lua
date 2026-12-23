@@ -218,23 +218,10 @@ function NetJob.markers(entries, def)
     return out
 end
 
---- An HTTP date (RFC 1123, as WebDAV servers give them) in seconds since
--- the epoch, or nil.
-function NetJob.parseHttpDate(s)
-    if type(s) ~= "string" then return nil end
-    local d, mon, y, h, mi, sec = s:match("(%d+) (%a%a%a) (%d%d%d%d) (%d%d):(%d%d):(%d%d)")
-    local months = { Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6, Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12 }
-    local m = months[mon or ""]
-    if not m then return nil end
-    y, d = tonumber(y), tonumber(d)
-    -- Days from the civil date (no time zones: the dates are GMT).
-    local yy = m <= 2 and y - 1 or y
-    local era = math.floor(yy / 400)
-    local yoe = yy - era * 400
-    local doy = math.floor((153 * (m + (m > 2 and -3 or 9)) + 2) / 5) + d - 1
-    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
-    local days = era * 146097 + doe - 719468
-    return days * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(sec)
+-- A JSON file's value, or nil.
+local function readJson(path)
+    local text = Util.readFile(path)
+    return text and Codec.decode(text) or nil
 end
 
 --- params: device_id, pending = { path, size } | nil, meta_path,
@@ -330,14 +317,14 @@ function NetJob.run(params, transport, report)
         end
         dev_entries = {}
     end
-    local server_time = NetJob.parseHttpDate(dev_entries.server_date)
+    local server_time = Util.httpDate(dev_entries.server_date)
     local ids, own_exists = {}, false
     local dates = {} -- id -> { modified, reliable }
     for _, d in ipairs(dev_entries) do
         if d.is_dir and NetJob.validDeviceId(d.name) then
             ids[#ids + 1] = d.name
             if d.name == own_id then own_exists = true end
-            local t = NetJob.parseHttpDate(d.modified)
+            local t = Util.httpDate(d.modified)
             dates[d.name] = { modified = d.modified,
                               reliable = t and server_time and t <= server_time - NetJob.DATE_MARGIN or false }
         end
@@ -442,9 +429,7 @@ function NetJob.run(params, transport, report)
                     asked = asked + 1
                     local path = params.tmp_dir .. "/name-meta.json.part"
                     local ok, info, code = transport:get(NetJob.DEVICES .. "/" .. id .. "/meta.json", path)
-                    local f = ok and io.open(path, "rb")
-                    local meta = f and Codec.decode(f:read("*a"))
-                    if f then f:close() end
+                    local meta = ok and readJson(path) or nil
                     os.remove(path)
                     if ok or code == 404 then
                         -- "-": none there yet (read when a full listing shows one).
@@ -493,9 +478,7 @@ function NetJob.run(params, transport, report)
     local function readOwnMeta()
         local path = params.tmp_dir .. "/own-meta.json.part"
         local ok, gerr, gcode = transport:get(own .. "/meta.json", path)
-        local f = ok and io.open(path, "rb")
-        local meta = f and Codec.decode(f:read("*a"))
-        if f then f:close() end
+        local meta = ok and readJson(path) or nil
         os.remove(path)
         if type(meta) == "table" and type(meta.packed) == "table" then
             for k, v in pairs(meta.packed) do
@@ -531,9 +514,7 @@ function NetJob.run(params, transport, report)
     -- packs than it made).
     local function writeOwnMeta()
         local path, wrote, werr = params.meta_path, true, nil
-        local f = io.open(path, "rb")
-        local meta = f and Codec.decode(f:read("*a"))
-        if f then f:close() end
+        local meta = readJson(path)
         if type(meta) == "table" then
             local raised = false
             for k, v in pairs(packed_floor) do
@@ -733,7 +714,7 @@ function NetJob.run(params, transport, report)
 
         for _, id in ipairs(result.devices) do
             if downloaded >= budget then result.remote_more = true; break end
-            local dev_seen, dev_bad = seen[id] or {}, stream.bad[id] or {}
+            local dev_seen = seen[id] or {}
             local entries = listings[id]
             local whole = true -- nothing failed or was put off for this folder
             if entries then
@@ -1177,14 +1158,18 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
         -- several, each holds everything in its own span (see the groups).
         for tier = 1, 8 do
             if late() then break end
-            local children = {}
+            -- The packs there that no other's range holds.
+            local tops, children = {}, {}
             for _, k in ipairs(known) do
-                if k.tier == tier and listed[k.name] then
+                if listed[k.name] then
                     local inside = false
                     for _, q in ipairs(known) do
                         if q ~= k and q.first <= k.seq and k.seq <= q.last then inside = true break end
                     end
-                    if not inside then children[#children + 1] = k end
+                    if not inside then
+                        tops[#tops + 1] = k
+                        if k.tier == tier then children[#children + 1] = k end
+                    end
                 end
             end
             if #children < Pack.MIN then break end
@@ -1201,16 +1186,6 @@ function NetJob.pack(params, transport, result, streams, own_listing, update, fl
             -- What the span holds, by number: files in no pack's range.
             -- low: where what it holds begins (its own number for a segment
             -- in no pack). Packs of other tiers aren't taken in.
-            local tops = {}
-            for _, k in ipairs(known) do
-                if listed[k.name] then
-                    local inside = false
-                    for _, q in ipairs(known) do
-                        if q ~= k and q.first <= k.seq and k.seq <= q.last then inside = true break end
-                    end
-                    if not inside then tops[#tops + 1] = k end
-                end
-            end
             local units = {}
             for _, n in ipairs(numbersIn(segs, children[1].first, top_child)) do
                 local unit = { seq = n, low = n, takes = true }

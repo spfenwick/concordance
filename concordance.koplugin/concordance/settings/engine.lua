@@ -214,15 +214,20 @@ end
 
 local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 
+-- Whether a path has no empty, "." or ".." part (so no leading / either).
+local function plainParts(path)
+    for part in (path .. "/"):gmatch("([^/]*)/") do
+        if part == "" or part == "." or part == ".." then return false end
+    end
+    return true
+end
+
 -- Why a pattern (after the leading /, braces expanded) can't be used, or nil.
 local function badPattern(alt)
     if alt == "" then return "no file named" end
     if alt:sub(-1) == "/" then return "ends with /: use /** for the files in a folder" end
     if alt:find("[\t\r\n]") then return "tabs and line breaks can't be synced" end
-    for part in (alt .. "/"):gmatch("([^/]*)/") do
-        if part == "" or part == "." or part == ".." then return "not a plain path" end
-    end
-    return nil
+    return not plainParts(alt) and "not a plain path" or nil
 end
 
 --- Rules from the lines of the list: one rclone-style pattern per line,
@@ -368,11 +373,7 @@ end
 -- used if they are: one with ".." could reach outside KOReader's folder,
 -- or the files that are never synced.
 local function safePath(path)
-    if type(path) ~= "string" or path == "" or path:find("%c") then return false end
-    for part in (path .. "/"):gmatch("([^/]*)/") do
-        if part == "" or part == "." or part == ".." then return false end
-    end
-    return true
+    return type(path) == "string" and not path:find("%c") and plainParts(path)
 end
 Engine.safePath = safePath
 
@@ -464,7 +465,7 @@ end
 function Engine.writeStarterList(paths)
     local dir = paths.list:match("^(.*)/[^/]+$")
     if dir and lfs().attributes(dir, "mode") ~= "directory" then lfs().mkdir(dir) end
-    return require("concordance/util").writeFile(paths.list, Engine.starterList(paths))
+    return Util.writeFile(paths.list, Engine.starterList(paths))
 end
 
 function Engine.isPending(paths)
@@ -710,6 +711,19 @@ local function syncTwoWay(ctx, result, L, R)
         if restart then result.restart = true end
         return true
     end
+    -- conflict: the one this settles, if any (see doneHere).
+    local function pullAndRecord(path, r, b, conflict)
+        say(result, pulledSay(path))
+        local ok, err = pull(path, r)
+        if ok then
+            result.downloaded = result.downloaded + 1
+            doneHere(ctx, path, "downloaded", pulledSay(path), conflict)
+            newB[path] = r.h
+        else
+            fail(result, path, err)
+            newB[path] = b
+        end
+    end
     -- copy: where to keep the version it replaces (a conflict).
     local function push(path, l, b, copy)
         say(result, "  ↑ " .. path)
@@ -735,16 +749,7 @@ local function syncTwoWay(ctx, result, L, R)
         elseif lh == b or (not lh and not b) then
             -- Changed on the server only.
             if rh then
-                say(result, pulledSay(path))
-                local ok, err = pull(path, r)
-                if ok then
-                    result.downloaded = result.downloaded + 1
-                    doneHere(ctx, path, "downloaded", pulledSay(path))
-                    newB[path] = r.h
-                else
-                    fail(result, path, err)
-                    newB[path] = b
-                end
+                pullAndRecord(path, r, b)
             else
                 say(result, "  ✕ " .. path .. " (deleted on another device)")
                 local staged, restart = Engine.behaviour(path)
@@ -816,7 +821,7 @@ local function syncTwoWay(ctx, result, L, R)
                 if not preview then
                     copy = conflictCopy(ctx, path)
                     if keep_server then
-                        local ok, err = Remote.copyFile(full, copy)
+                        local ok, err = Util.copyFile(full, copy)
                         if not ok then
                             fail(result, path, err)
                             newB[path] = b
@@ -830,16 +835,7 @@ local function syncTwoWay(ctx, result, L, R)
                     .. conflict.kept)
             end
             if keep_server then
-                say(result, pulledSay(path))
-                local ok, err = pull(path, r)
-                if ok then
-                    result.downloaded = result.downloaded + 1
-                    doneHere(ctx, path, "downloaded", pulledSay(path), lh and conflict)
-                    newB[path] = r.h
-                else
-                    fail(result, path, err)
-                    newB[path] = b
-                end
+                pullAndRecord(path, r, b, lh and conflict)
             else
                 push(path, l, b, copy)
             end
@@ -869,12 +865,14 @@ local function syncPullOnly(ctx, result, rules, L)
     local dirs = {}
     for _, rule in ipairs(rules.pull) do dirs[rule.exact and dirname(rule.base) or rule.base] = true end
     local R, listed = {}, {}
-    for _, dir in ipairs(sortedKeys(dirs)) do
-        local covered = false
-        for done in pairs(listed) do
-            if done == "" or dir:sub(1, #done + 1) == done .. "/" then covered = true end
+    local function inListed(path)
+        for dir in pairs(listed) do
+            if dir == "" or path:sub(1, #dir + 1) == dir .. "/" then return true end
         end
-        if not covered then
+        return false
+    end
+    for _, dir in ipairs(sortedKeys(dirs)) do
+        if not inListed(dir) then
             local files, err = ctx.remote:list(joinPath(FILES, dir))
             if not files then
                 table.insert(result.errors, dir .. ": " .. tostring(err))
@@ -891,12 +889,6 @@ local function syncPullOnly(ctx, result, rules, L)
                 end
             end
         end
-    end
-    local function inListed(path)
-        for dir in pairs(listed) do
-            if dir == "" or path:sub(1, #dir + 1) == dir .. "/" then return true end
-        end
-        return false
     end
 
     local M = ctx.manifest
@@ -1100,7 +1092,7 @@ local function sendAll(ctx, result)
                     say(result, "  ! " .. path .. ": another version was on the server, saved in conflicts/")
                 end
                 if send.copy then
-                    local copied, copy_err = Remote.copyFile(tmp, send.copy)
+                    local copied, copy_err = Util.copyFile(tmp, send.copy)
                     if not copied then
                         fail(result, path, copy_err)
                         newB[path] = send.b
@@ -1503,7 +1495,7 @@ function Engine.applyPending(paths)
                 ok = true
             else
                 Engine.mkdirs(dirname(dest))
-                ok, err = Remote.copyFile(src, dest .. TEMP_SUFFIX)
+                ok, err = Util.copyFile(src, dest .. TEMP_SUFFIX)
                 if ok then
                     ok, err = os.rename(dest .. TEMP_SUFFIX, dest)
                     if not ok then os.remove(dest .. TEMP_SUFFIX) end
@@ -1579,7 +1571,6 @@ function Engine.discardPending(paths)
     return true
 end
 
-Engine.readFile = readFile
 Engine.writeFile = writeFile
 
 return Engine

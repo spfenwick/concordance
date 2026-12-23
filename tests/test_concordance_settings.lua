@@ -49,6 +49,9 @@ local function touch(path, t) lfs.touch(path, t, t) end
 
 local Engine = require("concordance/settings/engine")
 local Remote = require("concordance/settings/remote")
+local DropboxApi = require("concordance/sync/dropboxapi")
+local Util = require("concordance/util")
+require("tests/concordance/folder_remote")
 
 -- Patterns ------------------------------------------------------------------
 
@@ -101,15 +104,15 @@ local function U(hex) return "\\" .. "u" .. hex end
 local fonts_path = "/Fonts/" .. string.char(0xC3, 0x89) .. " " .. string.char(0xC3, 0xBC) .. " "
     .. string.char(0xE5, 0xAD, 0x97) .. ".ttf"
 local emoji = string.char(0xF0, 0x9F, 0x98, 0x80)
-check(Remote.jsonEncode({ path = fonts_path })
+check(DropboxApi.encode({ path = fonts_path })
     == '{"path":"/Fonts/' .. U"00c9" .. " " .. U"00fc" .. " " .. U"5b57" .. '.ttf"}',
-    "JSON escapes non-ASCII: " .. Remote.jsonEncode({ path = fonts_path }))
-check(Remote.jsonEncode({ p = emoji }) == '{"p":"' .. U"d83d" .. U"de00" .. '"}', "JSON surrogate pairs")
-local decoded = Remote.jsonDecode([[{"a": [1, 2.5, true, null, "x"], "b": {}}]])
+    "JSON escapes non-ASCII: " .. DropboxApi.encode({ path = fonts_path }))
+check(DropboxApi.encode({ p = emoji }) == '{"p":"' .. U"d83d" .. U"de00" .. '"}', "JSON surrogate pairs")
+local decoded = DropboxApi.decode([[{"a": [1, 2.5, true, null, "x"], "b": {}}]])
 check(decoded and decoded.a[1] == 1 and decoded.a[2] == 2.5 and decoded.a[3] == true, "JSON decode")
-local d2 = Remote.jsonDecode('{"s": "x\\"' .. U"00e9" .. U"d83d" .. U"de00" .. '\\n"}')
+local d2 = DropboxApi.decode('{"s": "x\\"' .. U"00e9" .. U"d83d" .. U"de00" .. '\\n"}')
 check(d2 and d2.s == 'x"' .. string.char(0xC3, 0xA9) .. emoji .. "\n", "JSON decode escapes")
-check(Remote.jsonDecode("{bad") == nil, "JSON decode error")
+check(DropboxApi.decode("{bad") == nil, "JSON decode error")
 
 -- Manifest --------------------------------------------------------------------
 
@@ -969,7 +972,7 @@ do
     check(not code and err == "too slow", "a trickling download is given up: " .. tostring(err))
     answers = { { 200, seconds = 20, chunks = { big, big, big, big, big, big } } }
     code = Remote.request{ url = "https://a.example/f", method = "GET", sink_path = file }
-    check(code == 200 and Remote.jsonEncode and lfs.attributes(file, "size") == 6 * #big, "a big one may take longer")
+    check(code == 200 and lfs.attributes(file, "size") == 6 * #big, "a big one may take longer")
     os.time = real_time -- luacheck: ignore
     for _, name in ipairs(names) do package.loaded[name] = was[name] end
 end
@@ -1014,6 +1017,13 @@ responses = {
 local listed = db:list("fonts")
 check(listed and listed["a.ttf"] and listed["a.ttf"].fp == "h1" and listed["sub/b.ttf"].size == 4,
     "Dropbox listing, any case, two pages")
+responses = { { 200, body = [[{"entries": [], "has_more": true, "cursor": "c"}]] },
+    { 409, body = [[{"error_summary": "path/not_found/"}]] } }
+local cut, cut_err = db:list("fonts")
+check(cut == nil and cut_err:find("not_found", 1, true), "a folder that goes away while it's listed is an error, not an empty one")
+responses = { { 409, body = [[{"error_summary": "path/not_found/"}]] } }
+cut = db:list("fonts")
+check(cut and next(cut) == nil, "one that isn't there is empty")
 do -- a folder typed with other capitals than Dropbox has, outside ASCII
     local other = Remote.new({ type = "dropbox", password = "refresh", address = "key:secret" }, "/" .. "\195\137dition/Files")
     responses = { { 200, body = [[{"access_token": "tok", "expires_in": 14400}]] },
@@ -1131,7 +1141,7 @@ do
         return { date = "Wed, 01 Mar 2028 00:10:00 GMT",
             ["last-modified"] = age == 0 and "Wed, 01 Mar 2028 00:10:00 GMT" or "Tue, 29 Feb 2028 23:50:00 GMT" }
     end
-    check(Remote.httpDate(dates(0).date) - Remote.httpDate(dates(1)["last-modified"]) == 1200, "dates over a leap day")
+    check(Util.httpDate(dates(0).date) - Util.httpDate(dates(1)["last-modified"]) == 1200, "dates over a leap day")
     requests, responses = {}, { { 412 } }
     check(dav:startSending(start) and not dav.lock and requests[1].headers["If-Match"], "a server that checks needs no lock")
     requests, responses = {}, { { 201 }, { 204 }, { 201 }, { 201 }, { 200, body = "aa11\nKobo\n", headers = dates(0) } }
@@ -1198,7 +1208,6 @@ local cs_servers = {
     { name = "Mine", type = "folder", address = server_dir, versioner = md5 },
     { name = "Box", type = "dropbox", password = "x", address = "k:s" },
 }
-Remote.TYPES.folder = "Folder"
 -- LuaSettings: Cloud storage's servers, and other files read with dofile
 -- and written as a Lua table.
 local function serialize(v)
@@ -1288,6 +1297,7 @@ end
 
 local plugin = loadPlugin()
 local Settings = require("concordance/plugin")
+Settings.TYPES.folder = "Folder"
 check(Settings.deviceState().device_id == "abcdef0123456789" and Settings.deviceState().status.last_success == 7,
     "device ID and status read")
 check(Settings.settings().allow_wifi == true, "settings read")

@@ -76,25 +76,16 @@ export CONCORDANCE_TMP
     concordance.koplugin/*.lua concordance.koplugin/concordance/*.lua concordance.koplugin/concordance/*/*.lua \
     tools/*.lua tests/*.lua tests/concordance/*.lua concordance-web/ingest/*.lua concordance-web/tests/*.lua
 
-what=${1:-all}
-case "$what" in
-    unit) "$lua_bin" tests/test_concordance.lua && "$lua_bin" tests/test_concordance_ann.lua && "$lua_bin" tests/test_concordance_book.lua && "$lua_bin" tests/test_concordance_coll.lua && "$lua_bin" tests/test_concordance_hist.lua && "$lua_bin" tests/test_concordance_id.lua && "$lua_bin" tests/test_concordance_versions.lua && "$lua_bin" tests/test_concordance_converge.lua && "$lua_bin" tests/test_concordance_dump.lua && "$lua_bin" tests/test_concordance_problems.lua ;;
+run() { # test names, in order: tests/test_concordance<name>.lua
+    for name in "$@"; do "$lua_bin" "tests/test_concordance$name.lua"; done
+}
+units() { run "" _ann _book _coll _hist _id _versions _converge _dump _problems; }
+
+case "${1:-all}" in
+    unit) units ;;
     bench) "$lua_bin" tests/bench_concordance.lua ;;
     *)
-        "$lua_bin" tests/test_concordance.lua
-        "$lua_bin" tests/test_concordance_ann.lua
-        "$lua_bin" tests/test_concordance_book.lua
-        "$lua_bin" tests/test_concordance_coll.lua
-        "$lua_bin" tests/test_concordance_hist.lua
-        "$lua_bin" tests/test_concordance_id.lua
-        "$lua_bin" tests/test_concordance_versions.lua
-        "$lua_bin" tests/test_concordance_converge.lua
-        "$lua_bin" tests/test_concordance_integration.lua
-        "$lua_bin" tests/test_concordance_settings_dav.lua
-        "$lua_bin" tests/test_concordance_keepalive.lua
-        "$lua_bin" tests/test_concordance_plugin.lua
-        "$lua_bin" tests/test_concordance_dump.lua
-        "$lua_bin" tests/test_concordance_problems.lua
-        "$lua_bin" tests/test_concordance_ingest.lua
+        units
+        run _integration _settings_dav _keepalive _plugin _ingest
         ;;
 esac

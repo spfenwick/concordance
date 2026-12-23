@@ -1,6 +1,6 @@
 --[[--
-The server side of Settings sync: small Dropbox and WebDAV clients, and a
-plain folder (used by the tests), all with the same methods. Paths are
+The server side of Settings sync: small Dropbox and WebDAV clients with the
+same methods (the tests add a plain folder: Remote.clients). Paths are
 relative to the sync folder on the server and use "/".
 
     remote:get(path, local_path)        → true, version | nil, "not_found" or error
@@ -27,15 +27,11 @@ This runs in a separate process during a sync, so it doesn't touch the UI.
 --]]--
 
 local DropboxApi = require("concordance/sync/dropboxapi")
-local Json = require("concordance/core/json")
+local Http = require("concordance/sync/http")
+local SyncDav = require("concordance/sync/webdav") -- reading listings, and logins in addresses
 local Util = require("concordance/util")
 
 local Remote = {}
-
--- JSON (core/json.lua) ---------------------------------------------------
-
-Remote.jsonEncode = Json.encode
-Remote.jsonDecode = Json.decode
 
 -- HTTP ------------------------------------------------------------------
 
@@ -82,71 +78,29 @@ local MAX_REDIRECTS = 5
 --- Redirects are only followed for GET (see Remote.redirect).
 --- (Replaced in the tests.)
 function Remote.request(opts)
-    local http = require("socket.http")
-    local ltn12 = require("ltn12")
-    local socket = require("socket")
+    local request = Http.requester(require("socket.http"))
     local socketutil = require("socketutil")
 
-    local function once(url, base_headers)
-        local headers = {}
-        for k, v in pairs(base_headers) do headers[k] = v end
-        local source, in_file
-        if opts.source_path then
-            in_file = io.open(opts.source_path, "rb")
-            if not in_file then return nil, "can't read " .. opts.source_path end
-            headers["Content-Length"] = tostring(fileSize(opts.source_path))
-            source = function() return in_file:read(16384) end
-        elseif opts.body then
-            headers["Content-Length"] = tostring(#opts.body)
-            source = ltn12.source.string(opts.body)
-        end
-        local out_file
-        if opts.sink_path then
-            out_file = io.open(opts.sink_path, "wb")
-            if not out_file then
-                if in_file then in_file:close() end
-                return nil, "can't write " .. opts.sink_path
-            end
-        end
-        local chunks, received, started = {}, 0, nil
-        local function sink(chunk)
-            if not chunk then return 1 end
-            started = started or os.time()
-            received = received + #chunk
-            local took = os.time() - started
-            if took > socketutil.FILE_TOTAL_TIMEOUT and received / took < Remote.MIN_SPEED then
-                return nil, "too slow"
-            end
-            if out_file then
-                local ok, err = out_file:write(chunk)
-                if not ok then return nil, "can't write " .. opts.sink_path .. ": " .. tostring(err) end
-            else
-                chunks[#chunks + 1] = chunk
-            end
-            return 1
-        end
+    local function once(url, headers)
+        local received, started = 0, nil
         socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
-        local code, resp_headers, status = socket.skip(1, http.request{
-            url = url,
-            method = opts.method,
-            headers = headers,
-            source = source,
-            sink = sink,
+        local code, resp_headers, body = request{
+            url = url, method = opts.method, headers = headers,
+            body = opts.body, source_path = opts.source_path, sink_path = opts.sink_path,
             -- LuaSocket would send the login along to any server.
             redirect = false,
-        })
+            check = function(n)
+                started = started or os.time()
+                received = received + n
+                local took = os.time() - started
+                if took > socketutil.FILE_TOTAL_TIMEOUT and received / took < Remote.MIN_SPEED then
+                    return nil, "too slow"
+                end
+                return true
+            end,
+        }
         socketutil:reset_timeout()
-        if in_file then in_file:close() end
-        if out_file then
-            local closed, err = out_file:close()
-            if not closed and type(code) == "number" then
-                return nil, "can't write " .. opts.sink_path .. ": " .. tostring(err)
-            end
-        end
-        if type(code) ~= "number" then
-            return nil, tostring(status or code)
-        end
-        return code, resp_headers or {}, table.concat(chunks)
+        return code, resp_headers, body
     end
 
     local url, headers = opts.url, opts.headers or {}
@@ -167,7 +121,6 @@ local function base64(s)
     return require("ffi/sha2").bin_to_base64(s)
 end
 
-local readFile = Util.readFile
 local joinPath = Util.joinPath
 
 --- "/KOReader/Settings/" → "/KOReader/Settings"; "" and "/" → "".
@@ -255,7 +208,7 @@ end
 function Dropbox:get(rel, local_path)
     local code, result, text = self.api:download(self:path(rel), local_path)
     if code == 200 then return true, result.rev end
-    if code == 409 and DropboxApi.isNotFound(summary(Json.decode(text or ""), text)) then
+    if code == 409 and DropboxApi.isNotFound(summary(DropboxApi.decode(text or ""), text)) then
         return nil, "not_found"
     end
     if not code then return nil, result end
@@ -299,26 +252,18 @@ function Dropbox:list(rel)
     -- differently, and lower() leaves É as it is.
     local _, depth = prefix:gsub("/", "")
     local below = "^" .. ("/[^/]*"):rep(depth) .. "/(.+)$"
-    local code, data, body = self.api:rpc("files/list_folder", { path = prefix, recursive = true })
-    if code == 409 and DropboxApi.isNotFound(summary(data, body)) then return {} end
     local files = {}
-    while true do
-        if not code then return nil, data end
-        if code ~= 200 then
-            return nil, "listing failed (" .. tostring(code) .. ") " .. summary(data, body)
+    local code, data, body, page = self.api:listFolder({ path = prefix, recursive = true }, function(entry)
+        local path = entry[".tag"] == "file" and (entry.path_display or ""):match(below)
+        if path then
+            files[path] = { size = tonumber(entry.size), fp = entry.content_hash or entry.rev }
         end
-        for _, entry in ipairs(data.entries or {}) do
-            local path = entry[".tag"] == "file" and (entry.path_display or ""):match(below)
-            if path then
-                files[path] = {
-                    size = tonumber(entry.size), fp = entry.content_hash or entry.rev,
-                }
-            end
-        end
-        if not data.has_more then break end
-        code, data, body = self.api:rpc("files/list_folder/continue", { cursor = data.cursor })
-    end
-    return files
+    end)
+    if code == 200 then return files end
+    if not code then return nil, data end
+    -- Only from the first page: later, it went away while it was listed.
+    if page == 1 and code == 409 and DropboxApi.isNotFound(summary(data, body)) then return {} end
+    return nil, "listing failed (" .. tostring(code) .. ") " .. summary(data, body)
 end
 
 function Dropbox:mkdirs()
@@ -334,13 +279,7 @@ end
 local WebDav = {}
 WebDav.__index = WebDav
 
-local function encodePath(path)
-    return (path:gsub("[^%w%-%._~/]", function(c) return string.format("%%%02X", c:byte()) end))
-end
-
-local function decodePath(path)
-    return (path:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
-end
+local encodePath = SyncDav.encodePath
 
 function WebDav:url(rel)
     return self.address .. encodePath(joinPath(self.root, rel))
@@ -432,22 +371,7 @@ local LOCK = "sending.lock"
 Remote.LOCK_STALE = 15 * 60
 local LOCK_RENEW = 60
 
-local MONTHS = { Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6, Jul = 7, Aug = 8, Sep = 9,
-    Oct = 10, Nov = 11, Dec = 12 }
-
--- An HTTP date in seconds (only good for comparing two), or nil. Not with
--- os.time, which would use the device's time zone and summer time.
-local function httpDate(text)
-    local d, m, y, H, M, S = (text or ""):match("(%d+) (%a+) (%d+) (%d+):(%d+):(%d+)")
-    m = MONTHS[m]
-    if not m then return nil end
-    d, y = tonumber(d), tonumber(y)
-    if m <= 2 then y, m = y - 1, m + 12 end
-    local days = 365 * y + math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400)
-        + math.floor((153 * (m - 3) + 2) / 5) + d
-    return days * 86400 + H * 3600 + M * 60 + S
-end
-Remote.httpDate = httpDate
+local httpDate = Util.httpDate
 
 -- The lock on the server: its token and the device's name, when it was made
 -- or renewed (nil if the server doesn't say), and its age (nil without the
@@ -481,7 +405,7 @@ function WebDav:startSending(opts)
         if code and code >= 200 and code <= 299 then self:delete(probe) end
     end
     local tmp = "sending-" .. opts.token .. ".tmp"
-    local lock_url = self:url(LOCK):gsub("^(%a[%w+.-]*://)[^/]*@", "%1")
+    local lock_url = SyncDav.redact(self:url(LOCK))
     local text = opts.token .. "\n" .. (opts.device or ""):gsub("%c", " ") .. "\n"
     for _ = 1, 3 do
         local code, resp = self:send("PUT", tmp, { body = text })
@@ -557,55 +481,6 @@ end
 
 -- Listing ------------------------------------------------------------------
 
-local PROPFIND = [[<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop>]]
-    .. [[<d:resourcetype/><d:getcontentlength/><d:getetag/><d:getlastmodified/></d:prop></d:propfind>]]
-
-local XML_ENTITIES = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'" }
-
-local function utf8Char(n)
-    if n < 0x80 then return string.char(n) end
-    if n < 0x800 then return string.char(0xC0 + math.floor(n / 64), 0x80 + n % 64) end
-    if n < 0x10000 then
-        return string.char(0xE0 + math.floor(n / 4096), 0x80 + math.floor(n / 64) % 64, 0x80 + n % 64)
-    end
-    return string.char(0xF0 + math.floor(n / 262144), 0x80 + math.floor(n / 4096) % 64,
-        0x80 + math.floor(n / 64) % 64, 0x80 + n % 64)
-end
-
--- What isn't an entity is left as it is.
-local function xmlText(text)
-    return (text:gsub("&(#?)(%w+);", function(hash, name)
-        if hash == "" then return XML_ENTITIES[name] end
-        local hex = name:match("^[xX](%x+)$")
-        local n = hex and tonumber(hex, 16) or name:match("^%d+$") and tonumber(name)
-        return n and n > 0 and n <= 0x10FFFF and utf8Char(n) or nil
-    end))
-end
-
--- Whether a listing's entry is a folder: <collection/>, with any prefix,
--- but not a property such as <iscollection>.
-local function isCollection(block)
-    return (block:find("<collection[%s/>]") or block:find("<[%w_.-]+:collection[%s/>]")) ~= nil
-end
-
--- A property's text, if it has any.
-local function tag(block, name)
-    local text = block:match("<[^>]-" .. name .. "[^>]*>(.-)</[^>]-" .. name .. ">")
-    text = text and text:match("^%s*(.-)%s*$") -- some servers indent the text too
-    if text and text ~= "" then return xmlText(text) end
-end
-
--- A listing's entry without what says nothing about the file: properties
--- the server doesn't have for it (a propstat that isn't 2xx), and empty ones
--- (<getetag/>), which would have the text up to the next closing tag.
-local function dropEmpty(block)
-    block = block:gsub("<[%w_.-]*:?propstat[%s>].-</[%w_.-]*:?propstat>", function(propstat)
-        local code = propstat:match("status[^>]*>%s*HTTP/%S+%s+(%d+)")
-        if code and code:sub(1, 1) ~= "2" then return "" end
-    end)
-    return (block:gsub("<[%w_.-]*:?get%a+[^>]*/>", ""))
-end
-
 -- What the server said, briefly, for an error message.
 local function serverSays(body)
     local text = (body or ""):gsub("<[^>]*>", " "):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
@@ -618,36 +493,26 @@ function WebDav:listInto(rel, files, base_len, depth)
         url = self:url(rel):gsub("/*$", "/"),
         method = "PROPFIND",
         headers = self:authHeaders{ ["Depth"] = "1", ["Content-Type"] = "application/xml" },
-        body = PROPFIND,
+        body = SyncDav.PROPFIND,
     }
     if code == 404 then return true end
     if code ~= 207 then
         return nil, "listing " .. joinPath(self.root, rel) .. " failed (" .. tostring(code or err) .. ")"
             .. (code and serverSays(body) or "")
     end
-    -- Where hrefs start, as a decoded path: the server may give full URLs.
-    local folder = decodePath(self.address:match("^%a+://[^/]+(.*)$") or "")
-        .. joinPath(self.root, rel)
-    folder = folder:gsub("/+$", "")
-    for block in body:gmatch("<[^>]-response[^>]*>(.-)</[^>]-response>") do
-        block = dropEmpty(block)
-        local href = tag(block, "href")
-        if href then
-            href = decodePath((href:gsub("^%a+://[^/]+", ""))):gsub("/+$", "")
-            if href ~= folder and href:sub(1, #folder + 1) == folder .. "/" then
-                local child = href:sub(#folder + 2)
-                local child_rel = joinPath(rel, child)
-                if isCollection(block) then
-                    if depth < 32 then
-                        local ok, list_err = self:listInto(child_rel, files, base_len, depth + 1)
-                        if not ok then return nil, list_err end
-                    end
-                else
-                    local size = tonumber(tag(block, "getcontentlength") or "")
-                    local fp = tag(block, "getetag")
-                        or (tostring(size) .. ":" .. (tag(block, "getlastmodified") or ""))
-                    files[child_rel:sub(base_len + 1)] = { size = size, fp = fp }
+    local folder = SyncDav.hrefPath(self:url(rel))
+    local prefix = folder == "" and "" or folder .. "/"
+    for _, e in ipairs(SyncDav.parseMultistatus(body)) do
+        if e.path ~= folder and e.path:sub(1, #prefix) == prefix then
+            local child_rel = joinPath(rel, e.path:sub(#prefix + 1))
+            if e.is_dir then
+                if depth < 32 then
+                    local ok, list_err = self:listInto(child_rel, files, base_len, depth + 1)
+                    if not ok then return nil, list_err end
                 end
+            else
+                files[child_rel:sub(base_len + 1)] = { size = e.size,
+                    fp = e.etag or tostring(e.size) .. ":" .. (e.modified or "") }
             end
         end
     end
@@ -662,142 +527,43 @@ function WebDav:list(rel)
     return files
 end
 
--- A plain folder ---------------------------------------------------------
-
-local Folder = {}
-Folder.__index = Folder
-
-local function lfs() return require("libs/libkoreader-lfs") end
-
-local function mkdirs(path)
-    local sofar = path:sub(1, 1) == "/" and "" or "."
-    for part in path:gmatch("[^/]+") do
-        sofar = sofar .. "/" .. part
-        if not lfs().attributes(sofar) then lfs().mkdir(sofar) end
-    end
-end
-
--- Returns true, or nil and an error (with the partial copy removed).
-local function copyFile(from, to)
-    local src = io.open(from, "rb")
-    if not src then return nil, "can't read " .. from end
-    local dst = io.open(to, "wb")
-    if not dst then src:close() return nil, "can't write " .. to end
-    local ok, err = true, nil
-    while ok do
-        local chunk = src:read(65536)
-        if not chunk then break end
-        ok, err = dst:write(chunk)
-    end
-    src:close()
-    local closed, close_err = dst:close()
-    if not ok or not closed then
-        os.remove(to)
-        return nil, "can't write " .. to .. ": " .. tostring(err or close_err)
-    end
-    return true
-end
-Remote.copyFile = copyFile
-
-function Folder:full(rel) return joinPath(self.dir, rel) end
-
-function Folder:version(rel)
-    local attr = lfs().attributes(self:full(rel))
-    if not attr then return nil end
-    return self.versioner and self.versioner(self:full(rel)) or (attr.size .. ":" .. attr.modification)
-end
-
-function Folder:get(rel, local_path)
-    if not lfs().attributes(self:full(rel), "mode") then return nil, "not_found" end
-    local ok, err = copyFile(self:full(rel), local_path)
-    if not ok then return nil, err end
-    return true, self:version(rel)
-end
-
-function Folder:put(rel, local_path, opts)
-    opts = opts or {}
-    local current = self:version(rel)
-    if (opts.version and current ~= opts.version) or (opts.create and current) then
-        return nil, "conflict"
-    end
-    mkdirs(self:full(rel):match("^(.*)/[^/]+$"))
-    local ok, err = copyFile(local_path, self:full(rel))
-    if not ok then return nil, err end
-    return true, self:version(rel)
-end
-
-function Folder:delete(rel, opts)
-    local current = self:version(rel)
-    if opts and opts.version and current and current ~= opts.version then return nil, "conflict" end
-    os.remove(self:full(rel))
-    return true
-end
-
-function Folder:list(rel)
-    local files = {}
-    local function walk(sub)
-        local dir = self:full(joinPath(rel, sub))
-        if lfs().attributes(dir, "mode") ~= "directory" then return end
-        for name in lfs().dir(dir) do
-            if name ~= "." and name ~= ".." then
-                local child = joinPath(sub, name)
-                local attr = lfs().attributes(dir .. "/" .. name)
-                if attr.mode == "directory" then walk(child)
-                else
-                    files[child] = { size = attr.size, fp = self.dropbox_like
-                        and Remote.dropboxContentHash(dir .. "/" .. name, dir .. "/.hash")
-                        or attr.size .. ":" .. attr.modification }
-                end
-            end
-        end
-    end
-    walk("")
-    return files
-end
-
-function Folder:mkdirs() return true end
-
-function Folder:contentHash(local_path, tmp_path)
-    return Remote.dropboxContentHash(local_path, tmp_path)
-end
-
 -- -------------------------------------------------------------------------
 
-Remote.TYPES = { dropbox = "Dropbox", webdav = "WebDAV" }
+--- By server type: makes its client, given the server and the folder root
+-- ("/a/b", or "").
+Remote.clients = {}
+
+function Remote.clients.dropbox(server, root)
+    local api = DropboxApi.new{
+        server = server,
+        -- Looked up at each request: the tests replace Remote.request.
+        request = function(opts) return Remote.request(opts) end,
+        base64 = base64,
+        sleep = function(seconds)
+            local ok, socket = pcall(require, "socket")
+            if ok and socket.sleep then socket.sleep(seconds) end
+        end,
+    }
+    return setmetatable({ server = server, root = root, api = api }, Dropbox)
+end
+
+function Remote.clients.webdav(server, root)
+    -- A login in the address (https://user:password@…) is used when the
+    -- server has no username, as in sync/webdav.lua.
+    local address, username, password = SyncDav.splitLogin(server.address or "")
+    if server.username and server.username ~= "" then
+        username, password = server.username, server.password
+    end
+    return setmetatable({
+        server = server, root = root, made = {}, username = username, password = password,
+        address = address:gsub("/+$", ""),
+    }, WebDav)
+end
 
 --- A client for a Cloud storage server under the folder root.
 function Remote.new(server, root)
-    root = normalizeRoot(root)
-    if server.type == "dropbox" then
-        local api = DropboxApi.new{
-            server = server,
-            -- Looked up at each request: the tests replace Remote.request.
-            request = function(opts) return Remote.request(opts) end,
-            base64 = base64,
-            sleep = function(seconds)
-                local ok, socket = pcall(require, "socket")
-                if ok and socket.sleep then socket.sleep(seconds) end
-            end,
-        }
-        return setmetatable({ server = server, root = root, api = api }, Dropbox)
-    elseif server.type == "webdav" then
-        -- A login in the address (https://user:password@…) is used when the
-        -- server has no username, as in sync/webdav.lua.
-        local address, username, password = require("concordance/sync/webdav").splitLogin(server.address or "")
-        if server.username and server.username ~= "" then
-            username, password = server.username, server.password
-        end
-        return setmetatable({
-            server = server, root = root, made = {}, username = username, password = password,
-            address = address:gsub("/+$", ""),
-        }, WebDav)
-    elseif server.type == "folder" then
-        local folder = setmetatable({ dir = server.address .. root, versioner = server.versioner,
-            dropbox_like = server.dropbox_like }, Folder)
-        -- Like Dropbox, list files with their content hash (for the tests).
-        if not server.dropbox_like then folder.contentHash = false end
-        return folder
-    end
+    local client = Remote.clients[server.type]
+    if client then return client(server, normalizeRoot(root)) end
     return nil, "Settings sync doesn't support " .. tostring(server.type) .. " servers"
 end
 

@@ -62,3 +62,12 @@
   {%- endfor %}
 </nav>
 {%- endmacro %}
+
+{# items: (label, value) pairs #}
+{% macro tiles(items, label='', small=false) -%}
+<section class="tiles{% if small %} small{% endif %}"{% if label %} aria-label="{{ label }}"{% endif %}>
+  {%- for name, value in items %}
+  <div class="tile"><div class="tile-label">{{ name }}</div><div class="tile-value">{{ value }}</div></div>
+  {%- endfor %}
+</section>
+{%- endmacro %}

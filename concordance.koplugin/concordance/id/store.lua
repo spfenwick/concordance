@@ -398,26 +398,13 @@ function IdStore:export(opts)
     end)
 end
 
-local INSERT_SEEN = [[
-    INSERT OR REPLACE INTO seen_segments (device_id, name, size, etag, imported_at, events)
-    VALUES (?, ?, ?, ?, ?, ?);
-]]
-
 --- After a confirmed upload: what the segment holds is sent, and the
 -- segment is seen.
 function IdStore:markExported(path, device_id, name, size, etag, now)
-    return self:_tx(function(conn)
-        local del = conn:prepare("DELETE FROM id_outbox WHERE md5 = ? AND fact = ?;")
-        local header, err = IdFormat.readSegment(path, { record = function(r)
-            del:reset():bind(r.md5, IdFormat.factKey(r)):step()
-        end })
-        del:close()
-        if not header then error(err, 0) end
-        local stmt = conn:prepare(INSERT_SEEN)
-        stmt:bind(device_id, name, size, etag, now, header.records):step()
-        stmt:close()
-        return header.records
-    end)
+    return self:_markSent(IdFormat.readSegment, path,
+        { device_id = device_id, name = name, size = size, etag = etag, now = now },
+        "DELETE FROM id_outbox WHERE md5 = ? AND fact = ?;",
+        function(r) return r.md5, IdFormat.factKey(r) end)
 end
 
 --- Every fact is to be sent again (a new server or folder).
@@ -434,7 +421,7 @@ end
 -- transaction.
 function IdStore:importSegment(path, device_id, name, size, etag, now)
     local summary = { records = 0, applied = 0 }
-    local ok, res, err = pcall(self._tx, self, function(conn)
+    return self:_importTx(function(conn)
         local unsend = conn:prepare("DELETE FROM id_outbox WHERE md5 = ? AND fact = ?;")
         local header, rerr, rkind = IdFormat.readSegment(path, { record = function(r)
             summary.records = summary.records + 1
@@ -444,15 +431,10 @@ function IdStore:importSegment(path, device_id, name, size, etag, now)
             unsend:reset():bind(r.md5, key):step()
         end })
         unsend:close()
-        if not header then error(rkind == "io" and rerr or { format = rerr }, 0) end
-        local stmt = conn:prepare(INSERT_SEEN)
-        stmt:bind(device_id, name, size, etag, now, header.records):step()
-        stmt:close()
+        if not header then SqlStore.badSegment(rerr, rkind) end
+        SqlStore.putSeen(conn, device_id, name, size, etag, now, header.records)
         return summary
     end)
-    if ok then return res end
-    if type(res) == "table" and res.format then return nil, res.format, "format" end
-    return nil, tostring(res or err), "db"
 end
 
 -- Groups --------------------------------------------------------------------------------
@@ -501,6 +483,25 @@ local function usedFacts(conn)
     return out, catalog
 end
 
+--- Sets of things that belong together: find(x) gives the one standing for
+-- x's set (its smallest), union(a, b) joins theirs.
+local function forest()
+    local parent = {}
+    local function find(x)
+        parent[x] = parent[x] or x
+        while parent[x] ~= x do
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        end
+        return x
+    end
+    local function union(a, b)
+        local ra, rb = find(a), find(b)
+        if ra ~= rb then if ra < rb then parent[rb] = ra else parent[ra] = rb end end
+    end
+    return find, union
+end
+
 --- MD5s that belong together. Two files sharing a UUID are the same book
 -- when there's no sign they aren't, or a sign they are:
 --   - their titles agree (or one has none), or
@@ -519,22 +520,6 @@ end
 -- (ok, unless they hold more than MAX_GROUP bodies), and with ok = false
 -- the sets of files that share UUIDs but weren't all joined.
 local function computeGroups(conn)
-    local function forest()
-        local parent = {}
-        local function find(x)
-            parent[x] = parent[x] or x
-            while parent[x] ~= x do
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            end
-            return x
-        end
-        local function union(a, b)
-            local ra, rb = find(a), find(b)
-            if ra ~= rb then if ra < rb then parent[rb] = ra else parent[ra] = rb end end
-        end
-        return find, union
-    end
     local used, catalog = usedFacts(conn)
     -- What's known of each MD5.
     local info, carriers = {}, {}
@@ -659,21 +644,11 @@ local function computePositions(conn, groups)
     end
     local out = {}
     for _, g in ipairs(groups) do
-        local parent = {}
-        local function find(x)
-            while parent[x] ~= x do x = parent[x] end
-            return x
-        end
+        local find, union = forest()
         local by_sig = {}
         for _, md5 in ipairs(g.md5s) do
-            parent[md5] = md5
             for sig in pairs(sigs[md5] or {}) do
-                if by_sig[sig] then
-                    local ra, rb = find(by_sig[sig]), find(md5)
-                    if ra ~= rb then if ra < rb then parent[rb] = ra else parent[ra] = rb end end
-                else
-                    by_sig[sig] = md5
-                end
+                if by_sig[sig] then union(by_sig[sig], md5) else by_sig[sig] = md5 end
             end
         end
         local sets = {}
@@ -769,15 +744,7 @@ end
 -- group and same body signature), sorted. Empty when this MD5 has no
 -- signature or isn't in a group.
 function IdStore:positionPeers(md5)
-    return self:_read(function(conn)
-        local stmt = conn:prepare([[
-            SELECT g.md5 FROM id_pos me JOIN id_pos g ON g.grp = me.grp AND g.md5 <> me.md5
-            WHERE me.md5 = ? ORDER BY g.md5;]])
-        stmt:bind(md5)
-        local out = {}
-        for _, r in ipairs(rows(stmt)) do out[#out + 1] = r[1] end
-        return out
-    end)
+    return self:_read(function(conn) return SqlStore.positionPeers(conn, md5) end)
 end
 
 -- Status --------------------------------------------------------------------------------
@@ -803,14 +770,14 @@ function IdStore:uuids(md5s)
 end
 
 function IdStore:counts()
-    local groups = self:groups()
-    local versions, editions, held = 0, 0, 0
-    for _, g in ipairs(groups) do
-        if not g.ok then held = held + 1
-        elseif g.sigs > 1 then editions = editions + 1
-        else versions = versions + 1 end
-    end
     return self:_read(function(conn)
+        local groups = computeGroups(conn)
+        local versions, editions, held = 0, 0, 0
+        for _, g in ipairs(groups) do
+            if not g.ok then held = held + 1
+            elseif g.sigs > 1 then editions = editions + 1
+            else versions = versions + 1 end
+        end
         return {
             files = num(conn:rowexec("SELECT count(DISTINCT md5) FROM id_facts;")),
             scanned = num(conn:rowexec("SELECT count(*) FROM id_scanned;")),

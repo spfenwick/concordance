@@ -14,11 +14,13 @@ opened with that engine.
 --]]
 
 local AnnFormat = require("concordance/ann/format")
+local LiveSync = require("concordance/livesync")
 local Problems = require("concordance/problems")
 local Util = require("concordance/util")
 
 local AnnSync = {}
 AnnSync.__index = AnnSync
+LiveSync.methods(AnnSync)
 
 --- First CREngine DOM version with normalised XPointers; books on an older
 -- one are left out (their XPointers don't transfer).
@@ -29,7 +31,7 @@ AnnSync.SCAN_CHUNK = 20
 -- ui_manager (UIManager), and optionally readerUI() (the open
 -- ReaderUI or nil), event (ui/event), docsettings, readhistory, lfs,
 -- confirm(opts) (shows the held-deletion question), saveScanned(time),
--- enabled() (see _enabled), incognito() (ZenOS's incognito mode is on: the open book isn't read or
+-- enabled() (see livesync.lua), incognito() (ZenOS's incognito mode is on: the open book isn't read or
 -- written, nor closed books written)
 function AnnSync.new(deps)
     local self = setmetatable({ deps = deps }, AnnSync)
@@ -37,26 +39,7 @@ function AnnSync.new(deps)
     return self
 end
 
---- Whether this kind is on in "What to sync" (deps.enabled; on without it).
--- While it's off, changes made here are still recorded, and sent once it's
--- on again, but nothing is applied and nothing is asked.
-function AnnSync:_enabled()
-    return self.deps.enabled == nil or self.deps.enabled() == true
-end
-function AnnSync:_readerUI()
-    if self.deps.readerUI then return self.deps.readerUI() end
-    local ok, ReaderUI = pcall(require, "apps/reader/readerui")
-    return ok and ReaderUI.instance or nil
-end
-
 --- The open book's identity: { md5, kind, title, authors, path }, or nil and why.
---- Whether ZenOS's incognito mode is on (deps.incognito).
-function AnnSync:_incognito()
-    if not self.deps.incognito then return false end
-    local ok, on = pcall(self.deps.incognito)
-    return ok and on == true
-end
-
 function AnnSync:bookOf(ui)
     -- Read in incognito mode: not recorded, and nothing applied to it.
     if self:_incognito() then return nil, "incognito mode" end
@@ -101,17 +84,42 @@ function AnnSync:observe(ui)
     return res, book
 end
 
---- Is the user in the middle of something with the reader (a dialog, a selection)?
-function AnnSync:_busy(ui)
-    local um = self.deps.ui_manager
-    if um and um.getTopmostVisibleWidget and um:getTopmostVisibleWidget() ~= (ui.dialog or ui) then return true end
-    local hl = ui.highlight
-    return hl ~= nil and (hl.selected_text ~= nil or hl.hold_pos ~= nil)
-end
-
 local function counts(annotation)
     if annotation.getNumberOfHighlightsAndNotes then return annotation:getNumberOfHighlightsAndNotes() end
     return 0, 0
+end
+
+--- Makes the changes store:plan() asks for in an annotation list. Items
+-- are changed in place, so anything holding one sees the new version; keep:
+-- { [field] = true } for fields left as they are. Returns what it
+-- touched: the items as they were and are, those removed and those added.
+local function carryOut(ops, list, keep)
+    local touched, removals = {}, {}
+    for _, op in ipairs(ops) do
+        if op.op == "replace" then
+            local item, old = list[op.index], {}
+            for k, v in pairs(item) do old[k] = v end
+            for k in pairs(old) do
+                if not keep[k] then item[k] = nil end
+            end
+            for k, v in pairs(op.item) do item[k] = v end
+            touched[#touched + 1] = old
+            touched[#touched + 1] = item
+        elseif op.op == "remove" then
+            removals[#removals + 1] = op.index
+        end
+    end
+    table.sort(removals, function(a, b) return a > b end)
+    for _, index in ipairs(removals) do
+        touched[#touched + 1] = table.remove(list, index)
+    end
+    for _, op in ipairs(ops) do
+        if op.op == "add" then
+            table.insert(list, op.item)
+            touched[#touched + 1] = op.item
+        end
+    end
+    return touched
 end
 
 --- Brings the open book's list in line with the merged state. Call
@@ -130,34 +138,7 @@ function AnnSync:apply(ui, force)
         return 0
     end
     local hl0, notes0 = counts(ui.annotation)
-    local touched = {}
-    local removals = {}
-    for _, op in ipairs(ops) do
-        if op.op == "replace" then
-            local item = list[op.index]
-            local old = {}
-            for k, v in pairs(item) do old[k] = v end
-            touched[#touched + 1] = old
-            -- In place, so anything holding the item sees the new version.
-            for k in pairs(item) do
-                if not AnnFormat.LOCAL_FIELDS[k] then item[k] = nil end
-            end
-            for k, v in pairs(op.item) do item[k] = v end
-            touched[#touched + 1] = item
-        elseif op.op == "remove" then
-            removals[#removals + 1] = op.index
-        end
-    end
-    table.sort(removals, function(a, b) return a > b end)
-    for _, index in ipairs(removals) do
-        touched[#touched + 1] = table.remove(list, index)
-    end
-    for _, op in ipairs(ops) do
-        if op.op == "add" then
-            table.insert(list, op.item)
-            touched[#touched + 1] = op.item
-        end
-    end
+    local touched = carryOut(ops, list, AnnFormat.LOCAL_FIELDS)
     -- KOReader's own refresh after outside changes: page numbers, then sort.
     if ui.annotation.updateAnnotations then
         ui.annotation:updateAnnotations(true, true)
@@ -242,40 +223,13 @@ function AnnSync:afterSync(run)
         if (run.ann_affected and run.ann_affected[id]) or self.deps.store:isPending(book.md5, book.kind) then
             self:observe(ui)
             local n, why = self:apply(ui)
-            if not n and why == "busy" then self:_applyLater(0) end
+            if not n and why == "busy" then self:_applyLater() end
         end
     end
     if not self:writeAll(function() self:askHeld() end) then self:askHeld() end
 end
 
 -- Closed books -------------------------------------------------------------------------------
-
---- The open book's file, or nil. Asked for again before each closed book is
--- read or written: that's done over many UI ticks, and one of them can be
--- opened in between. KOReader then has its list in memory and saves that
--- one, so what was written into the sidecar would look removed here.
-function AnnSync:_openFile()
-    local ui = self:_readerUI()
-    return ui and ui.document and ui.document.file
-end
-
---- Starts work that takes many UI ticks: sets self[flag], and clears it
--- again if fn fails (left set, the work would be refused until a restart).
--- Returns fn's result, or nil if it failed.
-function AnnSync:_start(flag, fn, id, what)
-    self[flag] = true
-    local ok, res = pcall(fn)
-    if ok then return res end
-    self[flag] = false
-    self.log.warn("Concordance:", what, "-", res)
-    Problems.report(id, what, res)
-end
-
-function AnnSync:_bookList()
-    if self.deps.booklist then return self.deps.booklist end
-    local ok, BookList = pcall(require, "ui/widget/booklist")
-    return ok and BookList or nil
-end
 
 --- Writes the merged state of (md5, kind) into a closed book's sidecar.
 -- The sidecar's own changes are recorded first, so nothing made there is
@@ -305,25 +259,12 @@ function AnnSync:writeClosed(path, md5, kind)
     }
     local ops = deps.store:plan(md5, kind, list)
     if #ops == 0 then return 0, res.held end
-    local removals = {}
-    for _, op in ipairs(ops) do
-        if op.op == "replace" then
-            local item = list[op.index]
-            for k in pairs(item) do item[k] = nil end
-            for k, v in pairs(op.item) do item[k] = v end
-            if kind == "paging" then item.pageno = item.page end
-        elseif op.op == "remove" then
-            removals[#removals + 1] = op.index
+    if kind == "paging" then
+        for _, op in ipairs(ops) do
+            if op.item then op.item.pageno = op.item.page end
         end
     end
-    table.sort(removals, function(a, b) return a > b end)
-    for _, index in ipairs(removals) do table.remove(list, index) end
-    for _, op in ipairs(ops) do
-        if op.op == "add" then
-            if kind == "paging" then op.item.pageno = op.item.page end
-            table.insert(list, op.item)
-        end
-    end
+    carryOut(ops, list, {})
     ds:saveSetting("annotations", list)
     -- KOReader recomputes page numbers and sorts the list on the next open.
     ds:saveSetting("annotations_externally_modified", true)
@@ -374,33 +315,15 @@ function AnnSync:writeAll(done)
     return true
 end
 
-AnnSync.RETRY_DELAY = 2   -- s between tries while the user is busy (a menu, a dialog)
-AnnSync.RETRY_TRIES = 90  -- then leave it for the next sync, close or open
-
 --- Applies to the open book once the user isn't busy any more.
-function AnnSync:_applyLater(tries)
-    if self.retrying and tries == 0 then return end
-    self.retrying = true
-    self.deps.schedule(AnnSync.RETRY_DELAY, function()
+function AnnSync:_applyLater()
+    self:_retryWhileBusy(function()
         local ui = self:_readerUI()
         local book = ui and self:bookOf(ui)
-        if not book or not self.deps.store:isPending(book.md5, book.kind) then
-            self.retrying = false
-            return
-        end
-        local ok, n, why = pcall(function()
-            self:observe(ui)
-            return self:apply(ui)
-        end)
-        if ok and not n and why == "busy" and tries + 1 < AnnSync.RETRY_TRIES then
-            return self:_applyLater(tries + 1)
-        end
-        if not ok then
-            self.log.warn("Concordance: applying annotations failed:", n)
-            Problems.report("ann:apply", "Applying highlights and bookmarks failed", n)
-        end
-        self.retrying = false
-    end)
+        if not book or not self.deps.store:isPending(book.md5, book.kind) then return 0 end
+        self:observe(ui)
+        return self:apply(ui)
+    end, "ann:apply", "Applying highlights and bookmarks failed")
 end
 
 -- Held deletions ------------------------------------------------------------------------

@@ -113,10 +113,10 @@ end
 
 -- Streams, in import order: identity first, so groups are known before the rest.
 local STREAMS = {
-    { name = "id", prefix = "id", store = stores.id, seq = IdFormat.segmentSeq, bad_version = IdFormat.BAD_VERSION },
-    { name = "book", prefix = "book", store = stores.book, seq = BookFormat.segmentSeq, bad_version = BookFormat.BAD_VERSION },
-    { name = "ann", prefix = "ann", store = stores.ann, seq = AnnFormat.segmentSeq, bad_version = AnnFormat.BAD_VERSION },
-    { name = "stats", prefix = "seg", store = stores.stats, seq = Codec.segmentSeq, bad_version = nil },
+    { name = "id", store = stores.id, seq = IdFormat.segmentSeq, bad_version = IdFormat.BAD_VERSION },
+    { name = "book", store = stores.book, seq = BookFormat.segmentSeq, bad_version = BookFormat.BAD_VERSION },
+    { name = "ann", store = stores.ann, seq = AnnFormat.segmentSeq, bad_version = AnnFormat.BAD_VERSION },
+    { name = "stats", store = stores.stats, seq = Codec.segmentSeq, bad_version = nil },
 }
 
 -- What's on the server ----------------------------------------------------------------

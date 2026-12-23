@@ -31,6 +31,7 @@ local T = require("ffi/util").template
 local Plugin = require("concordance/plugin")
 -- Loaded now: Athenæum finds it here, to run these steps in its wizard.
 local Quickstart = require("concordance/quickstart")
+local Util = require("concordance/util")
 local SettingsEngine = require("concordance/settings/engine")
 local Updater = require("concordance/updatecore").new{
     name = "concordance",
@@ -493,14 +494,17 @@ end
 -- the file browser to a book).
 local settings_running = false
 
+-- What a restart is for: pulled settings waiting for it, or new files.
+local function restartText(pending)
+    return pending and _("Pulled settings are put in place when KOReader restarts.")
+        or _("The new files are used after KOReader restarts.")
+end
+
 -- Offers the restart when pulled settings wait for it, however the sync
 -- that pulled them ended.
 local function offerRestart(restart)
-    if SettingsEngine.isPending(settingsPaths()) then
-        UIManager:askForRestart(_("Pulled settings are put in place when KOReader restarts."))
-    elseif restart then
-        UIManager:askForRestart(_("The new files are used after KOReader restarts."))
-    end
+    local pending = SettingsEngine.isPending(settingsPaths())
+    if pending or restart then UIManager:askForRestart(restartText(pending)) end
 end
 
 --- opts (to settle conflicts): { resolve = "server", "here" or "newest",
@@ -681,8 +685,7 @@ function Concordance:reportSettings(result, preview, previous)
     if #(result.errors or {}) > 0 then
         self:showLog(T(_("Sync finished with %1 errors"), #result.errors), log)
         if result.restart then
-            UIManager:askForRestart(result.pending and _("Pulled settings are put in place when KOReader restarts.")
-                or _("The new files are used after KOReader restarts."))
+            UIManager:askForRestart(restartText(result.pending))
         end
         return
     end
@@ -695,9 +698,7 @@ function Concordance:reportSettings(result, preview, previous)
             table.concat(lines, "\n"), settingsPaths().conflicts))
     end
     if result.restart then
-        UIManager:askForRestart(summary .. "\n\n"
-            .. (result.pending and _("Pulled settings are put in place when KOReader restarts.")
-                or _("The new files are used after KOReader restarts.")))
+        UIManager:askForRestart(summary .. "\n\n" .. restartText(result.pending))
     elseif changes == 0 and (result.already_there or 0) == 0 and (result.held_later or 0) == 0 then
         notify(_("Settings already up to date."))
     else
@@ -923,28 +924,11 @@ function Concordance:serverMenu()
 end
 
 function Concordance:editRoot(touchmenu_instance)
-    local InputDialog = require("ui/widget/inputdialog")
-    local dialog
-    dialog = InputDialog:new{
-        title = _("Folder on the server"),
-        input = Plugin.root(),
-        buttons = {{
-            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
-            {
-                text = _("Save"),
-                is_enter_default = true,
-                callback = function()
-                    local root = dialog:getInputText():gsub("^%s+", ""):gsub("%s+$", "")
-                    Plugin.settings().root = root ~= "" and root or nil
-                    Plugin.saveSettings()
-                    UIManager:close(dialog)
-                    if touchmenu_instance then touchmenu_instance:updateItems() end
-                end,
-            },
-        }},
-    }
-    UIManager:show(dialog)
-    dialog:onShowKeyboard()
+    Quickstart.askFolder(Plugin.root(), function(root)
+        Plugin.settings().root = root
+        Plugin.saveSettings()
+        if touchmenu_instance then touchmenu_instance:updateItems() end
+    end)
 end
 
 local function heldCount()
@@ -954,14 +938,8 @@ local function heldCount()
 end
 
 function Concordance:showSettingsLog(p)
-    local file = io.open(p.log, "r")
-    local log = file and file:read("*a")
-    if file then file:close() end
-    local apply = io.open(p.apply_log, "r")
-    if apply then
-        log = (log or "") .. "\n" .. apply:read("*a")
-        apply:close()
-    end
+    local log, applied = Util.readFile(p.log), Util.readFile(p.apply_log)
+    if applied then log = (log or "") .. "\n" .. applied end
     self:showLog(_("Settings sync log"), log or _("No settings sync has run yet."))
 end
 

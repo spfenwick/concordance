@@ -44,18 +44,9 @@ function Zstd.decompress(data, max_size)
     return ffi.string(buf, n)
 end
 
-local function readAll(path)
-    local f, err = io.open(path, "rb")
-    if not f then return nil, err end
-    local data, rerr = f:read("*a")
-    f:close()
-    if not data then return nil, rerr or "couldn't read it" end
-    return data
-end
-
 --- Compresses in_path to out_path. Returns the compressed size, or nil, err.
 function Zstd.compressFile(in_path, out_path, level)
-    local data, err = readAll(in_path)
+    local data, err = Util.readFile(in_path)
     if not data then return nil, err end
     local packed, cerr = Zstd.compress(data, level)
     if not packed then return nil, cerr end
@@ -70,7 +61,7 @@ end
 -- as on a full disk) or "memory". Only the first says anything about the
 -- file.
 function Zstd.decompressFile(in_path, out_path, max_size)
-    local data, err = readAll(in_path)
+    local data, err = Util.readFile(in_path)
     if not data then return nil, err, "read" end
     local plain, derr = Zstd.decompress(data, max_size)
     if not plain then

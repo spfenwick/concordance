@@ -30,6 +30,8 @@ autorename off.
 Credentials only go into the Authorization header; they are never logged.
 --]]
 
+local Codec = require("concordance/core/codec")
+local Http = require("concordance/sync/http")
 local Util = require("concordance/util")
 
 local WebDav = {}
@@ -50,6 +52,7 @@ local function base64(s)
 end
 WebDav._base64 = base64
 
+--- A path as it goes into a URL, and back.
 local function urlEncodePath(path)
     return (path:gsub("[^%w%-%._~/]", function(c) return string.format("%%%02X", c:byte()) end))
 end
@@ -58,26 +61,21 @@ local function urlDecode(s)
     return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
 end
 
-local entities = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'" }
-local function xmlUnescape(s)
-    return (s:gsub("&(#?x?)(%w+);", function(kind, v)
-        if kind == "" then return entities[v] end
-        local n = kind == "#x" and tonumber(v, 16) or tonumber(v)
-        return n and n < 128 and string.char(n) or nil
+WebDav.encodePath = urlEncodePath
+
+local ENTITIES = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'" }
+
+-- What isn't an entity is left as it is.
+local function xmlUnescape(text)
+    return (text:gsub("&(#?)(%w+);", function(hash, name)
+        if hash == "" then return ENTITIES[name] end
+        local hex = name:match("^[xX](%x+)$")
+        local n = hex and tonumber(hex, 16) or name:match("^%d+$") and tonumber(name)
+        return n and n > 0 and n <= 0x10FFFF and Codec.utf8Char(n) or nil
     end))
 end
 
-local function trimSlashes(s)
-    return (s:gsub("^/+", ""):gsub("/+$", ""))
-end
-
-local function joinRel(a, b)
-    a, b = trimSlashes(a or ""), trimSlashes(b or "")
-    if a == "" then return b end
-    if b == "" then return a end
-    return a .. "/" .. b
-end
-WebDav.join = joinRel
+local trimSlashes, joinRel = Util.trimSlashes, Util.joinRel
 
 --- Strips user:password@ from a URL, for log messages. Up to the last @
 -- before the path: a password typed as it is can hold one.
@@ -99,7 +97,6 @@ end
 --  username, password, root (folder under address), http (socket.http), logger (optional), random (optional, () -> string)
 function WebDav.new(opts)
     local self = setmetatable({}, WebDav)
-    self.http = assert(opts.http, "http module")
     -- Without the login: the address is sent in Destination headers too.
     local address, user, password = WebDav.splitLogin(assert(opts.address, "address"))
     self.address = address:gsub("/+$", "")
@@ -110,7 +107,7 @@ function WebDav.new(opts)
     if user and user ~= "" then self.auth = "Basic " .. base64(user .. ":" .. password) end
     self.log = opts.logger
     self.random = opts.random or function() return string.format("%08x", math.random(0, 0x7fffffff)) end
-    self.bytes_up, self.bytes_down, self.requests = 0, 0, 0
+    self.send = Http.requester(assert(opts.http, "http module"), self) -- counts bytes_up, bytes_down, requests
     return self
 end
 
@@ -121,87 +118,22 @@ function WebDav:url(path, is_dir)
     return url
 end
 
--- One HTTP request. opts: method, path|url, is_dir, headers, body (string),
--- file (upload path), sink_path (download path).
+-- One HTTP request. opts: method, path|url, is_dir, and headers, body,
+-- source_path and sink_path as in sync/http.lua.
 -- Returns code, headers, body; or nil, err.
 function WebDav:request(opts)
-    local url = opts.url or self:url(opts.path or "", opts.is_dir)
-    local headers = opts.headers or {}
-    if self.auth then headers["Authorization"] = self.auth end
-    local src_file
-    -- The request body's source; made again if the request is sent again
-    -- (see sync/keepalive.lua).
-    local makeSource
-    if opts.body then
-        headers["Content-Length"] = tostring(#opts.body)
-        self.bytes_up = self.bytes_up + #opts.body
-        makeSource = function()
-            local sent = false
-            return function()
-                if sent then return nil end
-                sent = true
-                return opts.body
-            end
-        end
-    elseif opts.file then
-        local f, err = io.open(opts.file, "rb")
-        if not f then return nil, err end
-        local size = f:seek("end")
-        f:close()
-        headers["Content-Length"] = tostring(size)
-        makeSource = function()
-            if src_file then src_file:close() end
-            src_file = io.open(opts.file, "rb")
-            return function()
-                if not src_file then return nil end
-                local chunk = src_file:read(16384)
-                if chunk then
-                    self.bytes_up = self.bytes_up + #chunk
-                    return chunk
-                end
-                src_file:close()
-                src_file = nil
-                return nil
-            end
-        end
+    opts.url = opts.url or self:url(opts.path or "", opts.is_dir)
+    opts.headers = opts.headers or {}
+    if self.auth then opts.headers["Authorization"] = self.auth end
+    local code, headers, body = self.send(opts)
+    if not code then
+        if self.log then self.log.warn("Concordance: WebDAV", opts.method, redact(opts.url), "failed:", headers) end
+        return nil, headers
     end
-    local source = makeSource and makeSource()
-    local body_parts, out, finish = {}, nil, nil
-    if opts.sink_path then
-        out, finish = Util.fileSink(opts.sink_path)
-        if not out then
-            if src_file then src_file:close() end
-            return nil, finish
-        end
+    if self.log and code >= 400 then
+        self.log.dbg("Concordance: WebDAV", opts.method, redact(opts.url), "->", code)
     end
-    local sink = function(chunk)
-        if chunk then
-            self.bytes_down = self.bytes_down + #chunk
-            if out then return out(chunk) end
-            body_parts[#body_parts + 1] = chunk
-        end
-        return 1
-    end
-    self.requests = self.requests + 1
-    local ok, code, rheaders, status = self.http.request{
-        url = url, method = opts.method, headers = headers, source = source, sink = sink,
-        retry_source = makeSource,
-    }
-    if src_file then src_file:close() end
-    if out then
-        local written, werr = finish()
-        if not written then ok, code = nil, werr end
-    end
-    if not ok then
-        local err = tostring(code)
-        if self.log then self.log.warn("Concordance: WebDAV", opts.method, redact(url), "failed:", err) end
-        return nil, err
-    end
-    code = tonumber(code)
-    if self.log and (not code or code >= 400) then
-        self.log.dbg("Concordance: WebDAV", opts.method, redact(url), "->", status or code)
-    end
-    return code, rheaders or {}, table.concat(body_parts)
+    return code, headers, body
 end
 
 local function fail(code, what)
@@ -209,14 +141,19 @@ local function fail(code, what)
     return nil, string.format("HTTP %s", tostring(code)), code
 end
 
-local PROPFIND_BODY = '<?xml version="1.0" encoding="utf-8"?>'
+--- What to ask of a listing, for parseMultistatus.
+WebDav.PROPFIND = '<?xml version="1.0" encoding="utf-8"?>'
     .. '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:getetag/><D:getlastmodified/></D:prop></D:propfind>'
 
+--- The path of a listing's href (or a URL): decoded, without the server,
+-- nor slashes at either end.
 local function hrefPath(href)
     href = xmlUnescape(href)
     href = href:gsub("^%a[%w+.-]*://[^/]*", "") -- absolute URL -> path
     return (trimSlashes(urlDecode(href)):gsub("/+", "/"))
 end
+
+WebDav.hrefPath = hrefPath
 
 -- A propstat block whose status isn't 2xx lists properties the server
 -- doesn't have for the file: their values mean nothing.
@@ -225,6 +162,8 @@ local function dropFailed(propstat)
     if code and code:sub(1, 1) ~= "2" then return "" end
 end
 
+--- A listing's entries: { { path (see hrefPath), name, is_dir, size, etag,
+-- modified }, … }, the folder itself among them.
 local function parseMultistatus(body)
     local entries = {}
     -- Every server has its own namespace prefixes: none are needed here.
@@ -235,7 +174,8 @@ local function parseMultistatus(body)
             item = item:gsub("<propstat[%s>].-</propstat>", dropFailed)
             -- <getetag/>: no value; without this, the tags after it would be.
             item = item:gsub("<get%a+[^>]*/>", "")
-            local is_dir = item:find("<collection[^>]*/>") or item:find("<collection[^>]*>%s*</")
+            -- Not a property such as <iscollection>.
+            local is_dir = item:find("<collection[%s/>]") ~= nil
             local size = item:match("<getcontentlength[^>]*>%s*(%d+)%s*<")
             local etag = item:match("<getetag[^>]*>%s*(.-)%s*</")
             local modified = item:match("<getlastmodified[^>]*>%s*(.-)%s*</")
@@ -243,7 +183,7 @@ local function parseMultistatus(body)
             entries[#entries + 1] = {
                 path = p,
                 name = p:match("([^/]+)$") or p,
-                is_dir = is_dir and true or false,
+                is_dir = is_dir,
                 size = tonumber(size),
                 etag = etag and etag ~= "" and xmlUnescape(etag) or nil,
                 modified = modified ~= "" and modified or nil,
@@ -252,17 +192,18 @@ local function parseMultistatus(body)
     end
     return entries
 end
+WebDav.parseMultistatus = parseMultistatus
 
 function WebDav:propfind(path, is_dir, depth)
     local url = self:url(path, is_dir)
     local code, headers_or_err, body = self:request{
-        method = "PROPFIND", url = url, body = PROPFIND_BODY,
+        method = "PROPFIND", url = url, body = WebDav.PROPFIND,
         headers = { ["Depth"] = depth, ["Content-Type"] = "application/xml; charset=utf-8" },
     }
     if code ~= 207 then return fail(code, headers_or_err) end
     local entries = parseMultistatus(body)
     -- The server's clock, to tell whether a folder's date can be relied on.
-    entries.server_date = type(headers_or_err) == "table" and (headers_or_err.date or headers_or_err.Date) or nil
+    entries.server_date = headers_or_err.date
     return entries, hrefPath(url)
 end
 
@@ -293,7 +234,7 @@ function WebDav:get(path, local_path)
 end
 
 function WebDav:put(path, local_path)
-    local code, err = self:request{ method = "PUT", path = path, file = local_path }
+    local code, err = self:request{ method = "PUT", path = path, source_path = local_path }
     if not code or code < 200 or code > 299 then return fail(code, err) end
     return true
 end

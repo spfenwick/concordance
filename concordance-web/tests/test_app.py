@@ -312,7 +312,7 @@ check("month=1969-11" not in c.get("/?month=1969-12").text, "the first month has
 # With no readings at all, and with one on the last day there is.
 snap = main.snapshot
 for daily, day, want in [({}, TODAY, 200), ({}, TODAY + timedelta(days=1), 404), ({date.max: 60}, date.max, 200)]:
-    main.snapshot = lambda daily=daily: (*snap()[:4], daily, snap()[5])
+    main.snapshot = lambda daily=daily: snap()._replace(daily=daily)
     r = c.get(f"/day/{day}")
     check(r.status_code == want, f"/day/{day} with {len(daily)} days of reading: {want} (got {r.status_code})")
 main.snapshot = snap

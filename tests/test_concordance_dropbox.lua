@@ -8,11 +8,12 @@
 
 package.path = "concordance.koplugin/?.lua;" .. package.path
 
-local Json = require("concordance/core/json")
 local DropboxApi = require("concordance/sync/dropboxapi")
 local Dropbox = require("concordance/sync/dropbox")
 local NetJob = require("concordance/sync/netjob")
 local Codec = require("concordance/core/codec")
+local Http = require("concordance/sync/http")
+local Json = Codec
 
 local failures, count = 0, 0
 local function check(cond, msg)
@@ -357,7 +358,7 @@ do
     check(not leaked, "the app secret only goes into the login: " .. tostring(leaked and fake.secret_seen[leaked]))
 end
 
--- httpRequest: LuaSocket's interface ----------------------------------------------------
+-- sync/http.lua: LuaSocket's interface ----------------------------------------------------
 
 do
     local seen
@@ -377,21 +378,21 @@ do
         return 1, 200, { ["Dropbox-API-Result"] = "{}" }, "HTTP/1.1 200 OK"
     end }
     local counter = {}
-    local request = DropboxApi.httpRequest(http, counter)
+    local request = Http.requester(http, counter)
     local src = TMP .. "/up2.bin"
     writeFile(src, "abcdef")
     local code, headers, body = request{ url = "https://x/2/files/upload", method = "POST", source_path = src, headers = { A = "1" } }
-    check(code == 200 and body == "reply" and headers["dropbox-api-result"] == "{}", "httpRequest: response, headers in lower case")
-    check(seen.sent == "abcdef" and seen.headers["Content-Length"] == "6" and seen.retry_source, "httpRequest: file upload, sent again if need be")
-    check(counter.bytes_up == 6 and counter.bytes_down == 5 and counter.requests == 1, "httpRequest: counted")
+    check(code == 200 and body == "reply" and headers["dropbox-api-result"] == "{}", "the request: response, headers in lower case")
+    check(seen.sent == "abcdef" and seen.headers["Content-Length"] == "6" and seen.retry_source, "the request: file upload, sent again if need be")
+    check(counter.bytes_up == 6 and counter.bytes_down == 5 and counter.requests == 1, "the request: counted")
     request{ url = "https://x/2/files/delete_v2", method = "POST", body = "{}" }
-    check(seen.headers["Content-Length"] == "2" and seen.sent == "{}", "httpRequest: a body")
+    check(seen.headers["Content-Length"] == "2" and seen.sent == "{}", "the request: a body")
     local dst = TMP .. "/down2.bin"
     request{ url = "https://x/2/files/download", method = "GET", sink_path = dst }
-    check(readFile(dst) == "reply", "httpRequest: download into a file")
+    check(readFile(dst) == "reply", "the request: download into a file")
     if io.open("/dev/full", "rb") then -- Linux: a device where every write fails
         local got, err = request{ url = "https://x/2/files/download", method = "GET", sink_path = "/dev/full" }
-        check(got == nil and err and err:find("can't write", 1, true), "httpRequest: a full disk is an error (" .. tostring(err) .. ")")
+        check(got == nil and err and err:find("can't write", 1, true), "the request: a full disk is an error (" .. tostring(err) .. ")")
     end
 end
 

@@ -254,20 +254,25 @@ local function writeFileAtomic(path, data)
     assert(Util.writeFile(path, data))
 end
 
-local function listDir(dir)
-    local names = {}
+-- LuaFileSystem, or nil.
+local function getLfs()
     local ok, lfs = pcall(require, "libs/libkoreader-lfs")
     if not ok then ok, lfs = pcall(require, "lfs") end
-    if ok and lfs.attributes(dir, "mode") == "directory" then
+    return ok and lfs or nil
+end
+
+local function listDir(dir)
+    local names, lfs = {}, getLfs()
+    if lfs and lfs.attributes(dir, "mode") == "directory" then
         for name in lfs.dir(dir) do
             if name ~= "." and name ~= ".." then names[#names + 1] = name end
         end
     end
-    return names, ok and lfs
+    return names
 end
 
 local function ensureDir(dir)
-    local _, lfs = listDir(dir)
+    local lfs = getLfs()
     if lfs and lfs.attributes(dir, "mode") ~= "directory" then
         local path = ""
         for part in dir:gmatch("[^/]+") do

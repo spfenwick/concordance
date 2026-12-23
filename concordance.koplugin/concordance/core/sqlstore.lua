@@ -55,18 +55,6 @@ function SqlStore.close(conn)
     conn:close()
 end
 
---- Every row of stmt; closes it.
-function SqlStore.rows(stmt)
-    local out = {}
-    local r = stmt:step()
-    while r do
-        out[#out + 1] = r
-        r = stmt:step()
-    end
-    stmt:close()
-    return out
-end
-
 --- Every row of a statement from prep() (left open, for the next use).
 function SqlStore.cachedRows(stmt)
     local out = {}
@@ -75,6 +63,13 @@ function SqlStore.cachedRows(stmt)
         out[#out + 1] = r
         r = stmt:step()
     end
+    return out
+end
+
+--- Every row of stmt; closes it.
+function SqlStore.rows(stmt)
+    local out = SqlStore.cachedRows(stmt)
+    stmt:close()
     return out
 end
 
@@ -117,11 +112,69 @@ function SqlStore.transaction(conn, fn)
     return unpack(res, 2, res.n)
 end
 
+-- Tables more than one store uses (see core/schema.lua) ---------------------
+
+SqlStore.INSERT_SEEN = [[
+    INSERT OR REPLACE INTO seen_segments (device_id, name, size, etag, imported_at, events)
+    VALUES (?, ?, ?, ?, ?, ?);
+]]
+
+--- Records a segment as seen; events: how many records it holds.
+function SqlStore.putSeen(conn, device_id, name, size, etag, now, events)
+    local stmt = conn:prepare(SqlStore.INSERT_SEEN)
+    stmt:bind(device_id, name, size, etag, now, events):step()
+    stmt:close()
+end
+
+--- The other versions of the book whose positions match this one's, sorted.
+function SqlStore.positionPeers(conn, md5)
+    local stmt = SqlStore.prep(conn, [[
+        SELECT g.md5 FROM id_pos me JOIN id_pos g ON g.grp = me.grp AND g.md5 <> me.md5
+        WHERE me.md5 = ? ORDER BY g.md5;]])
+    stmt:bind(md5)
+    local out = {}
+    for _, r in ipairs(SqlStore.cachedRows(stmt)) do out[#out + 1] = r[1] end
+    return out
+end
+
 --- Gives Class _tx(fn) (a write transaction) and _read(fn), each on a
--- connection of its own from self:open().
+-- connection of its own from self:open(), and for a stream's segments
+-- _importTx(fn) and _markSent(...).
 function SqlStore.methods(Class)
     function Class:_tx(fn) return SqlStore.transaction(self:open(), fn) end
     function Class:_read(fn) return SqlStore.withConn(self:open(), fn) end
+
+    --- _tx for importing a segment: what fn returns, or nil, an error and
+    -- "format" (the file is bad: fn raised it with SqlStore.badSegment) or "db".
+    function Class:_importTx(fn)
+        local ok, res = pcall(self._tx, self, fn)
+        if ok then return res end
+        if type(res) == "table" and res.format then return nil, res.format, "format" end
+        return nil, tostring(res), "db"
+    end
+
+    --- After a confirmed upload: takes the records of the segment at path
+    -- (read with readSegment) out of the outbox, and records it as seen.
+    -- seen: { device_id, name, size, etag, now }. del: the DELETE statement;
+    -- values(record): what to bind to it. Returns the number of records.
+    function Class:_markSent(readSegment, path, seen, del, values)
+        return self:_tx(function(conn)
+            local stmt = conn:prepare(del)
+            local header, err = readSegment(path, { record = function(r)
+                stmt:reset():bind(values(r)):step()
+            end })
+            stmt:close()
+            if not header then error(err, 0) end
+            SqlStore.putSeen(conn, seen.device_id, seen.name, seen.size, seen.etag, seen.now, header.records)
+            return header.records
+        end)
+    end
+end
+
+--- Raises a readSegment error (its error and kind) for _importTx: "io" says
+-- nothing about what's in the file.
+function SqlStore.badSegment(err, kind)
+    error(kind == "io" and err or { format = err }, 0)
 end
 
 return SqlStore

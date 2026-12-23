@@ -207,8 +207,7 @@ end
 -- `more` means max_events was reached and another segment is due. After a
 -- confirmed upload of a segment without `more`, call markClean(res.fp).
 function Store:export(opts)
-    local state = self:openState() -- creates the schema on first use
-    state:close()
+    -- (Also creates the schema on first use, for the ATTACH below.)
     local clean = self:_getMeta("clean_fingerprint")
     local conn, err = self:openStats()
     if not conn then return nil, err end
@@ -281,35 +280,23 @@ local UPSERT_EXPORTED = [[
     INSERT INTO exported (md5, page, start_time, duration) VALUES (?, ?, ?, ?)
     ON CONFLICT (md5, page, start_time) DO UPDATE SET duration = max(duration, excluded.duration);
 ]]
-local INSERT_SEEN = [[
-    INSERT OR REPLACE INTO seen_segments (device_id, name, size, etag, imported_at, events)
-    VALUES (?, ?, ?, ?, ?, ?);
-]]
 
 --- After a confirmed upload: records the segment's events as exported, and
 -- the segment as seen (it's this device's own data, nothing to import).
 function Store:markExported(path, device_id, name, size, etag, now)
-    local conn = self:openState()
-    return withConn(conn, function()
-        conn:exec("BEGIN;")
-        local ok, res, err = pcall(function()
-            local up = conn:prepare(UPSERT_EXPORTED)
-            local header, rerr = Codec.readSegment(path, { event = function(e)
-                up:reset():bind(e.md5, e.page, e.start, e.dur):step()
-            end })
-            up:close()
-            if not header then return nil, rerr end
-            conn:prepare(INSERT_SEEN):bind(device_id, name, size, etag, now, header.events):step()
-            return header.events
-        end)
-        if not ok or not res then
-            rollback(conn)
-            if not ok then error(res, 0) end
-            return nil, err
-        end
-        conn:exec("COMMIT;")
-        return res
+    local ok, res = pcall(SqlStore.transaction, self:openState(), function(conn)
+        local up = conn:prepare(UPSERT_EXPORTED)
+        local header, err = Codec.readSegment(path, { event = function(e)
+            up:reset():bind(e.md5, e.page, e.start, e.dur):step()
+        end })
+        up:close()
+        if not header then error({ unreadable = err }, 0) end
+        SqlStore.putSeen(conn, device_id, name, size, etag, now, header.events)
+        return header.events
     end)
+    if ok then return res end
+    if type(res) == "table" and res.unreadable then return nil, res.unreadable end
+    error(res, 0)
 end
 
 --- Records segments as seen without importing them: a pack's (whose
@@ -317,29 +304,20 @@ end
 -- covers. items: { name, size, etag, exact }; with exact, the row is
 -- replaced (size and ETag known), otherwise only added if missing.
 function Store:markSeen(device_id, items, now)
-    local conn = self:openState()
-    return withConn(conn, function()
-        conn:exec("BEGIN;")
-        local ok, err = pcall(function()
-            local put = conn:prepare(INSERT_SEEN)
-            local add = conn:prepare([[
-                INSERT OR IGNORE INTO seen_segments (device_id, name, size, etag, imported_at, events)
-                VALUES (?, ?, NULL, NULL, ?, NULL);]])
-            for _, it in ipairs(items) do
-                if it.exact then
-                    put:reset():bind(device_id, it.name, it.size, it.etag, now, it.events or 0):step()
-                else
-                    add:reset():bind(device_id, it.name, now):step()
-                end
+    return SqlStore.transaction(self:openState(), function(conn)
+        local put = conn:prepare(SqlStore.INSERT_SEEN)
+        local add = conn:prepare([[
+            INSERT OR IGNORE INTO seen_segments (device_id, name, size, etag, imported_at, events)
+            VALUES (?, ?, NULL, NULL, ?, NULL);]])
+        for _, it in ipairs(items) do
+            if it.exact then
+                put:reset():bind(device_id, it.name, it.size, it.etag, now, it.events or 0):step()
+            else
+                add:reset():bind(device_id, it.name, now):step()
             end
-            put:close()
-            add:close()
-        end)
-        if not ok then
-            rollback(conn)
-            error(err, 0)
         end
-        conn:exec("COMMIT;")
+        put:close()
+        add:close()
         return true
     end)
 end
@@ -347,21 +325,12 @@ end
 --- Forgets that these segments were imported, so they are again.
 -- by_device: { [device_id] = { name, … } }.
 function Store:forgetSegments(by_device)
-    local conn = self:openState()
-    return withConn(conn, function()
-        conn:exec("BEGIN;")
-        local ok, err = pcall(function()
-            local del = conn:prepare("DELETE FROM seen_segments WHERE device_id = ? AND name = ?;")
-            for device_id, names in pairs(by_device) do
-                for _, name in ipairs(names) do del:reset():bind(device_id, name):step() end
-            end
-            del:close()
-        end)
-        if not ok then
-            rollback(conn)
-            error(err, 0)
+    return SqlStore.transaction(self:openState(), function(conn)
+        local del = conn:prepare("DELETE FROM seen_segments WHERE device_id = ? AND name = ?;")
+        for device_id, names in pairs(by_device) do
+            for _, name in ipairs(names) do del:reset():bind(device_id, name):step() end
         end
-        conn:exec("COMMIT;")
+        del:close()
     end)
 end
 
@@ -448,20 +417,14 @@ function Store:useLocation(location, requeue)
     -- Before the location is saved: if it fails, the next sync does it all
     -- again. (After, the new server would never get what wasn't queued.)
     if old and requeue then requeue() end
-    local conn = self:openState()
-    withConn(conn, function()
-        conn:exec("BEGIN;")
-        local ok, err = pcall(function()
-            if old then
-                conn:exec("DELETE FROM exported; DELETE FROM seen_segments; DELETE FROM bad_segments;")
-                conn:exec("DELETE FROM meta WHERE key = 'clean_fingerprint';")
-            end
-            local stmt = conn:prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('location', ?);")
-            stmt:bind(location):step()
-            stmt:close()
-            conn:exec("COMMIT;")
-        end)
-        if not ok then rollback(conn); error(err, 0) end
+    SqlStore.transaction(self:openState(), function(conn)
+        if old then
+            conn:exec("DELETE FROM exported; DELETE FROM seen_segments; DELETE FROM bad_segments;")
+            conn:exec("DELETE FROM meta WHERE key = 'clean_fingerprint';")
+        end
+        local stmt = conn:prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('location', ?);")
+        stmt:bind(location):step()
+        stmt:close()
     end)
     return old ~= nil
 end
@@ -1172,7 +1135,7 @@ function Store:importSegments(nextItem, now, opts)
                 item.cursor.books_changed = books_changed
                 break
             elseif s then
-                state:prepare(INSERT_SEEN):bind(item.device, item.name, item.size, item.etag, now, s.events):step()
+                SqlStore.putSeen(state, item.device, item.name, item.size, item.etag, now, s.events)
                 stats:exec("RELEASE segment;")
                 state:exec("RELEASE segment;")
                 imported = imported + 1

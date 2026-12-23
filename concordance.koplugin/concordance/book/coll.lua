@@ -26,14 +26,14 @@ forgotten, and the book is put back in its collections if it comes back.
 --]]
 
 local BookFormat = require("concordance/book/format")
+local LiveSync = require("concordance/livesync")
 local Problems = require("concordance/problems")
 
 local CollSync = {}
 CollSync.__index = CollSync
+LiveSync.methods(CollSync)
 
 CollSync.CHUNK = 25          -- books per UI tick when finding MD5s
-CollSync.RETRY_DELAY = 2     -- s between tries while the user is busy
-CollSync.RETRY_TRIES = 90
 
 local COLLS = BookFormat.COLLECTIONS
 local FAV = BookFormat.FAVORITES
@@ -46,19 +46,6 @@ function CollSync.new(deps)
     self.log = deps.logger
     return self
 end
-
---- Whether this kind is on in "What to sync" (deps.enabled; on without it).
--- While it's off, changes made here are still recorded, and sent once it's
--- on again, but nothing is applied and nothing is asked.
-function CollSync:_enabled()
-    return self.deps.enabled == nil or self.deps.enabled() == true
-end
-
-function CollSync:_mod(dep, name)
-    if self.deps[dep] then return self.deps[dep] end
-    return require(name)
-end
-function CollSync:_lfs() return self:_mod("lfs", "libs/libkoreader-lfs") end
 
 --- KOReader's collections, read again if collection.lua changed.
 function CollSync:_rc()
@@ -82,16 +69,6 @@ function CollSync:_rc()
         rc = setmetatable({ coll = false }, { __index = rc }) -- what follows treats it as no collections
     end
     return rc
-end
-
-function CollSync:_realpath(path)
-    if self.deps.realpath then return self.deps.realpath(path) or path end
-    local ok, ffiUtil = pcall(require, "ffi/util")
-    return ok and ffiUtil.realpath(path) or path
-end
-
-function CollSync:_isFile(path)
-    return self:_lfs().attributes(path, "mode") == "file"
 end
 
 local function propOf(id) return "coll." .. id end
@@ -196,7 +173,7 @@ end
 
 --- path -> md5 for these files, from what's known, finding the rest.
 -- Records what it found. Files that are gone are left out.
-function CollSync:_md5s(paths)
+function CollSync:md5s(paths)
     local store = self.deps.store
     local books, cached = store:files(), store:collFiles()
     local out, found = {}, {}
@@ -222,7 +199,7 @@ function CollSync:_md5s(paths)
 end
 
 --- md5 -> { path, … }: every book file on this device known to the sync.
-function CollSync:_paths()
+function CollSync:paths()
     local out = {}
     local function add(path, md5)
         out[md5] = out[md5] or {}
@@ -233,12 +210,6 @@ function CollSync:_paths()
     for path, f in pairs(self.deps.store:collFiles()) do add(path, f.md5) end
     return out
 end
-
---- path -> md5 for these files (found now if not known: see findMd5s).
-function CollSync:md5s(paths) return self:_md5s(paths) end
-
---- md5 -> { path, … } for every book file on this device known to the sync.
-function CollSync:paths() return self:_paths() end
 
 --- Before a sync: finds the MD5s of books in collections, a chunk per UI
 -- tick (the first time can be many). done() when finished.
@@ -273,7 +244,7 @@ function CollSync:findMd5s(paths, done)
             if not todo[i] then break end
             chunk[#chunk + 1] = todo[i]
         end
-        local cok, err = pcall(self._md5s, self, chunk)
+        local cok, err = pcall(self.md5s, self, chunk)
         if not cok then
             self.log.warn("Concordance: finding books in collections failed:", err)
             Problems.report("coll:find", "Finding the books in collections failed", err)
@@ -320,7 +291,7 @@ function CollSync:observe()
     local list = { { md5 = COLLS, values = cvalues, times = ctimes, now = now, device = device } }
 
     -- Memberships, by book.
-    local md5s = self:_md5s(collectionFiles(rc))
+    local md5s = self:md5s(collectionFiles(rc))
     local books = {}
     for id, name in pairs(ids) do
         local prop = propOf(id)
@@ -343,7 +314,7 @@ function CollSync:observe()
         if md5 ~= COLLS then
             for prop, hash in pairs(props) do
                 if hash ~= "" and not (books[md5] and books[md5].values[prop]) then
-                    paths = paths or self:_paths()
+                    paths = paths or self:paths()
                     local here = false
                     for _, p in ipairs(paths[md5] or {}) do
                         if self:_isFile(p) then here = true; break end
@@ -504,7 +475,7 @@ function CollSync:apply(force, only)
         end
     end
 
-    local paths = self:_paths()
+    local paths = self:paths()
     local md5s = {}
     if only then
         for md5 in pairs(only) do md5s[md5] = true end
@@ -556,24 +527,8 @@ function CollSync:afterSync()
         self.log.warn("Concordance: applying collections failed:", n)
         Problems.report("coll:apply", "Applying collections failed", n)
     elseif not n and why == "busy" then
-        self:_applyLater(0)
+        self:_retryWhileBusy(function() return self:apply() end, "coll:apply", "Applying collections failed")
     end
-end
-
-function CollSync:_applyLater(tries)
-    if self.retrying and tries == 0 then return end
-    self.retrying = true
-    self.deps.schedule(CollSync.RETRY_DELAY, function()
-        local ok, n, why = pcall(self.apply, self)
-        if ok and not n and why == "busy" and tries + 1 < CollSync.RETRY_TRIES then
-            return self:_applyLater(tries + 1)
-        end
-        if not ok then
-            self.log.warn("Concordance: applying collections failed:", n)
-            Problems.report("coll:apply", "Applying collections failed", n)
-        end
-        self.retrying = false
-    end)
 end
 
 --- A book was opened (book data has recorded where it is): put it in the

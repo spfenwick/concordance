@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import spine %}
+{% from "_macros.html" import spine, tiles as tile_row %}
 {% block title %}Statistics {{ label }}{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -10,9 +10,7 @@
   </nav>
 </div>
 
-<section class="tiles" aria-label="Totals for {{ label }}">
-  {% for l, v in tiles %}<div class="tile"><div class="tile-label">{{ l }}</div><div class="tile-value">{{ v }}</div></div>{% endfor %}
-</section>
+{{ tile_row(tiles, "Totals for " ~ label) }}
 
 {% if calendar %}
 <section class="panel">

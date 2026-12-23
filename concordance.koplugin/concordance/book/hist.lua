@@ -34,13 +34,12 @@ Athenaeum's book source; see concordance/identity.lua).
 --]]
 
 local BookFormat = require("concordance/book/format")
+local LiveSync = require("concordance/livesync")
 local Problems = require("concordance/problems")
 
 local HistSync = {}
 HistSync.__index = HistSync
-
-HistSync.RETRY_DELAY = 2     -- s between tries while the user is busy
-HistSync.RETRY_TRIES = 90
+LiveSync.methods(HistSync)
 
 local HIST = BookFormat.HISTORY
 
@@ -57,25 +56,6 @@ function HistSync.new(deps)
     local self = setmetatable({ deps = deps, pending_stale = true }, HistSync)
     self.log = deps.logger
     return self
-end
-
---- Whether this kind is on in "What to sync" (deps.enabled; on without it).
--- While it's off, changes made here are still recorded, and sent once it's
--- on again, but nothing is applied and nothing is asked.
-function HistSync:_enabled()
-    return self.deps.enabled == nil or self.deps.enabled() == true
-end
-
-function HistSync:_lfs() return self.deps.lfs or require("libs/libkoreader-lfs") end
-
-function HistSync:_isFile(path)
-    return type(path) == "string" and self:_lfs().attributes(path, "mode") == "file"
-end
-
-function HistSync:_realpath(path)
-    if self.deps.realpath then return self.deps.realpath(path) or path end
-    local ok, ffiUtil = pcall(require, "ffi/util")
-    return ok and ffiUtil.realpath(path) or path
 end
 
 --- KOReader's history, read again if history.lua changed.
@@ -302,12 +282,6 @@ function HistSync:_waiting()
     return out
 end
 
-local function signature(list)
-    local parts = {}
-    for i, e in ipairs(list) do parts[i] = tostring(e.time) .. "\t" .. e.file end
-    return table.concat(parts, "\n")
-end
-
 --- Keeps the waiting books; tells pending_changed when one was added or its
 -- time changed (ones gone went into the history, whose views are redrawn).
 function HistSync:_setPending(list)
@@ -468,24 +442,8 @@ function HistSync:afterSync()
         self.log.warn("Concordance: applying the history failed:", n)
         Problems.report("hist:apply", "Applying the reading history failed", n)
     elseif not n and why == "busy" then
-        self:_applyLater(0)
+        self:_retryWhileBusy(function() return self:apply() end, "hist:apply", "Applying the reading history failed")
     end
-end
-
-function HistSync:_applyLater(tries)
-    if self.retrying and tries == 0 then return end
-    self.retrying = true
-    self.deps.schedule(HistSync.RETRY_DELAY, function()
-        local ok, n, why = pcall(self.apply, self)
-        if ok and not n and why == "busy" and tries + 1 < HistSync.RETRY_TRIES then
-            return self:_applyLater(tries + 1)
-        end
-        if not ok then
-            self.log.warn("Concordance: applying the history failed:", n)
-            Problems.report("hist:apply", "Applying the reading history failed", n)
-        end
-        self.retrying = false
-    end)
 end
 
 return HistSync

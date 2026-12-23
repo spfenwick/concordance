@@ -27,14 +27,14 @@ data side is concordance/book/store.lua.
 --]]
 
 local BookFormat = require("concordance/book/format")
+local LiveSync = require("concordance/livesync")
 local Problems = require("concordance/problems")
 
 local BookSync = {}
 BookSync.__index = BookSync
+LiveSync.methods(BookSync)
 
 BookSync.CHUNK = 25          -- books per UI tick when reading or writing sidecars
-BookSync.RETRY_DELAY = 2     -- s between tries while the user is busy
-BookSync.RETRY_TRIES = 90
 --- Goes up when a version reads more from sidecars (0.4.2: the reading
 -- progress): signatures recorded before then no longer match, so every
 -- closed book is read once more, not only those that change afterwards.
@@ -51,25 +51,7 @@ function BookSync.new(deps)
     return self
 end
 
-function BookSync:_mod(dep, name)
-    if self.deps[dep] then return self.deps[dep] end
-    return require(name)
-end
 function BookSync:_DocSettings() return self:_mod("docsettings", "docsettings") end
-function BookSync:_lfs() return self:_mod("lfs", "libs/libkoreader-lfs") end
-
---- Whether this kind is on in "What to sync" (deps.enabled; on without it).
--- While it's off, changes made here are still recorded, and sent once it's
--- on again, but nothing is applied and nothing is asked.
-function BookSync:_enabled()
-    return self.deps.enabled == nil or self.deps.enabled() == true
-end
-
-function BookSync:_readerUI()
-    if self.deps.readerUI then return self.deps.readerUI() end
-    local ok, ReaderUI = pcall(require, "apps/reader/readerui")
-    return ok and ReaderUI.instance or nil
-end
 
 --- Sends an event to every widget. While it's being handled,
 -- self.broadcasting is true: a BookMetadataChanged sent from here is
@@ -82,12 +64,6 @@ function BookSync:_broadcast(name, arg)
     local ok, err = pcall(um.broadcastEvent, um, Event:new(name, arg))
     self.broadcasting = false
     if not ok then error(err, 0) end
-end
-
-function BookSync:_bookList()
-    if self.deps.booklist then return self.deps.booklist end
-    local ok, BookList = pcall(require, "ui/widget/booklist")
-    return ok and BookList or nil
 end
 
 -- Reading values ---------------------------------------------------------------------
@@ -161,13 +137,6 @@ local function handmadeValue(items, enabled, kind)
 end
 
 --- The open book: { md5, path, kind, title, authors }, or nil and why.
---- Whether ZenOS's incognito mode is on (deps.incognito).
-function BookSync:_incognito()
-    if not self.deps.incognito then return false end
-    local ok, on = pcall(self.deps.incognito)
-    return ok and on == true
-end
-
 function BookSync:bookOf(ui)
     -- Read in incognito mode: not recorded, and nothing applied to it.
     if self:_incognito() then return nil, "incognito mode" end
@@ -329,13 +298,6 @@ function BookSync:observe(ui)
     end
     if res.skipped > 0 then self.log.warn("Concordance:", res.skipped, "book properties of", book.path, "can't be synced") end
     return res, book
-end
-
-function BookSync:_busy(ui)
-    local um = self.deps.ui_manager
-    if um and um.getTopmostVisibleWidget and um:getTopmostVisibleWidget() ~= (ui.dialog or ui) then return true end
-    local hl = ui.highlight
-    return hl ~= nil and (hl.selected_text ~= nil or hl.hold_pos ~= nil)
 end
 
 local function deepcopy(v)
@@ -593,27 +555,6 @@ function BookSync:writeClosed(path)
     return n
 end
 
---- The open book's file, or nil. Asked for again before each closed book is
--- read or written: that's done over many UI ticks, and one of them can be
--- opened in between. KOReader then has its settings in memory and saves
--- those over what was written.
-function BookSync:_openFile()
-    local ui = self:_readerUI()
-    return ui and ui.document and ui.document.file
-end
-
---- Starts work that takes many UI ticks: sets self[flag], and clears it
--- again if fn fails (left set, the work would be refused until a restart).
--- Returns fn's result, or nil if it failed.
-function BookSync:_start(flag, fn, id, what)
-    self[flag] = true
-    local ok, res = pcall(fn)
-    if ok then return res end
-    self[flag] = false
-    self.log.warn("Concordance:", what, "-", res)
-    Problems.report(id, what, res)
-end
-
 --- Runs fn(path) for each book file that isn't open, a chunk per UI tick,
 -- then done().
 function BookSync:_eachFile(paths, fn, done)
@@ -773,33 +714,19 @@ function BookSync:afterSync(run)
     if book and (not run or not run.book_affected or run.book_affected[book.md5]) then
         self:observe(ui)
         local n, why = self:apply(ui)
-        if not n and why == "busy" then self:_applyLater(0) end
+        if not n and why == "busy" then self:_applyLater() end
     end
     self:writeAll()
 end
 
-function BookSync:_applyLater(tries)
-    if self.retrying and tries == 0 then return end
-    self.retrying = true
-    self.deps.schedule(BookSync.RETRY_DELAY, function()
+--- Applies to the open book once the user isn't busy any more.
+function BookSync:_applyLater()
+    self:_retryWhileBusy(function()
         local ui = self:_readerUI()
-        if not (ui and self:bookOf(ui)) then
-            self.retrying = false
-            return
-        end
-        local ok, n, why = pcall(function()
-            self:observe(ui)
-            return self:apply(ui)
-        end)
-        if ok and not n and why == "busy" and tries + 1 < BookSync.RETRY_TRIES then
-            return self:_applyLater(tries + 1)
-        end
-        if not ok then
-            self.log.warn("Concordance: applying book data failed:", n)
-            Problems.report("book:apply", "Applying book status and details failed", n)
-        end
-        self.retrying = false
-    end)
+        if not (ui and self:bookOf(ui)) then return 0 end
+        self:observe(ui)
+        return self:apply(ui)
+    end, "book:apply", "Applying book status and details failed")
 end
 
 return BookSync

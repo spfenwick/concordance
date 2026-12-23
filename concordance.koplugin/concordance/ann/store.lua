@@ -130,23 +130,12 @@ local function loadMerged(conn, md5, kind)
     return map, n
 end
 
---- The other versions of the book whose positions match this one's.
-local function peersOf(conn, md5)
-    local stmt = prep(conn, [[
-        SELECT g.md5 FROM id_pos me JOIN id_pos g ON g.grp = me.grp AND g.md5 <> me.md5
-        WHERE me.md5 = ? ORDER BY g.md5;]])
-    stmt:bind(md5)
-    local out = {}
-    for _, r in ipairs(cachedRows(stmt)) do out[#out + 1] = r[1] end
-    return out
-end
-
 --- The merged state as it applies to this book: key by key, the winner
 -- across it and its versions with matching positions. Also returns its
 -- own records.
 local function loadEffective(conn, md5, kind)
     local own = loadMerged(conn, md5, kind)
-    local peers = peersOf(conn, md5)
+    local peers = SqlStore.positionPeers(conn, md5)
     if #peers == 0 then return own, own end
     local eff = {}
     for key, m in pairs(own) do eff[key] = m end
@@ -391,7 +380,7 @@ function AnnStore:observe(opts)
             snap, copies = Keys.assign(entries, view, alias, snap, true, kind)
             -- The book's other versions here get them too.
             local peer_pending = prep(conn, "UPDATE ann_books SET pending = 1 WHERE md5 = ? AND kind = ? AND observed = 1;")
-            for _, peer in ipairs(peersOf(conn, md5)) do peer_pending:reset():bind(peer, kind):step() end
+            for _, peer in ipairs(SqlStore.positionPeers(conn, md5)) do peer_pending:reset():bind(peer, kind):step() end
         end
         writeLocal(conn, md5, kind, snap)
         local up = conn:prepare([[UPDATE ann_books SET observed = 1, pending = ?,
@@ -563,7 +552,7 @@ function AnnStore:resolveHeld(md5, kind, answer, now, device)
             -- The other versions of the book here lose them too.
             if n > 0 then
                 local seen = conn:prepare("UPDATE ann_books SET pending = 1 WHERE md5 = ? AND kind = ? AND observed = 1;")
-                for _, peer in ipairs(peersOf(conn, md5)) do seen:reset():bind(peer, kind):step() end
+                for _, peer in ipairs(SqlStore.positionPeers(conn, md5)) do seen:reset():bind(peer, kind):step() end
                 seen:close()
             end
         end
@@ -620,26 +609,13 @@ function AnnStore:export(opts)
     end)
 end
 
-local INSERT_SEEN = [[
-    INSERT OR REPLACE INTO seen_segments (device_id, name, size, etag, imported_at, events)
-    VALUES (?, ?, ?, ?, ?, ?);
-]]
-
 --- After a confirmed upload: what the segment holds is sent (unless it
 -- changed again since), and the segment is seen.
 function AnnStore:markExported(path, device_id, name, size, etag, now)
-    return self:_tx(function(conn)
-        local del = conn:prepare("DELETE FROM ann_outbox WHERE md5 = ? AND kind = ? AND key = ? AND updated <= ?;")
-        local header, err = AnnFormat.readSegment(path, { record = function(r)
-            del:reset():bind(r.md5, r.kind, r.key, r.upd):step()
-        end })
-        del:close()
-        if not header then error(err, 0) end
-        local stmt = conn:prepare(INSERT_SEEN)
-        stmt:bind(device_id, name, size, etag, now, header.records):step()
-        stmt:close()
-        return header.records
-    end)
+    return self:_markSent(AnnFormat.readSegment, path,
+        { device_id = device_id, name = name, size = size, etag = etag, now = now },
+        "DELETE FROM ann_outbox WHERE md5 = ? AND kind = ? AND key = ? AND updated <= ?;",
+        function(r) return r.md5, r.kind, r.key, r.upd end)
 end
 
 --- Everything in the merged state is to be sent again (a new server or
@@ -657,7 +633,7 @@ end
 -- The segment is recorded as seen in the same transaction.
 function AnnStore:importSegment(path, device_id, name, size, etag, now)
     local summary = { records = 0, applied = 0, affected = {} }
-    local ok, res, err = pcall(self._tx, self, function(conn)
+    return self:_importTx(function(conn)
         local q = conn:prepare("SELECT updated, device, hash FROM ann_merged WHERE md5 = ? AND kind = ? AND key = ?;")
         local put = conn:prepare([[
             INSERT OR REPLACE INTO ann_merged (md5, kind, key, updated, device, deleted, hash, fields)
@@ -687,7 +663,7 @@ function AnnStore:importSegment(path, device_id, name, size, etag, now)
             record = onRecord,
         })
         for _, s in ipairs({ q, put, unsend }) do s:close() end
-        if not header then error(rkind == "io" and rerr or { format = rerr }, 0) end
+        if not header then SqlStore.badSegment(rerr, rkind) end
         local pend = conn:prepare("UPDATE ann_books SET pending = 1 WHERE md5 = ? AND kind = ?;")
         local fill = conn:prepare([[UPDATE ann_books SET title = coalesce(title, ?), authors = coalesce(authors, ?)
                                     WHERE md5 = ? AND kind = ?;]])
@@ -701,7 +677,7 @@ function AnnStore:importSegment(path, device_id, name, size, etag, now)
         local seen = conn:prepare("UPDATE ann_books SET pending = 1 WHERE md5 = ? AND kind = ? AND observed = 1;")
         local extra = {}
         for _, a in pairs(summary.affected) do
-            for _, peer in ipairs(peersOf(conn, a.md5)) do
+            for _, peer in ipairs(SqlStore.positionPeers(conn, a.md5)) do
                 local id = peer .. "\0" .. a.kind
                 if not summary.affected[id] then
                     seen:reset():bind(peer, a.kind):step()
@@ -713,14 +689,9 @@ function AnnStore:importSegment(path, device_id, name, size, etag, now)
         for id, a in pairs(extra) do summary.affected[id] = a end
         pend:close()
         fill:close()
-        local stmt = conn:prepare(INSERT_SEEN)
-        stmt:bind(device_id, name, size, etag, now, header.records):step()
-        stmt:close()
+        SqlStore.putSeen(conn, device_id, name, size, etag, now, header.records)
         return summary
     end)
-    if ok then return res end
-    if type(res) == "table" and res.format then return nil, res.format, "format" end
-    return nil, tostring(res or err), "db"
 end
 
 -- Status --------------------------------------------------------------------------------

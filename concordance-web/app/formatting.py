@@ -33,9 +33,9 @@ def duration(seconds: int | float | None, short: bool = False) -> str:
     return f"{h} h {m} min" if m else f"{h} h"
 
 
-def moment(ts: int | float | datetime) -> datetime | None:
-    """A time as a date, or None for one no date can say (after the year 9999)."""
-    if isinstance(ts, datetime):
+def moment(ts: int | float | datetime | None) -> datetime | None:
+    """A time as a date, or None for none, or one no date can say (after the year 9999)."""
+    if ts is None or isinstance(ts, datetime):
         return ts
     try:
         return datetime.fromtimestamp(ts)
@@ -45,8 +45,6 @@ def moment(ts: int | float | datetime) -> datetime | None:
 
 def when(ts: int | float | datetime | None) -> str:
     """A date, relative when recent."""
-    if ts is None:
-        return ""
     dt = moment(ts)
     if dt is None:
         return ""
@@ -63,14 +61,12 @@ def when(ts: int | float | datetime | None) -> str:
 
 
 def day(ts: int | float | datetime | None) -> str:
-    if ts is None:
-        return ""
     dt = moment(ts)
     return f"{dt:%-d %b %Y}" if dt else ""
 
 
 def clock(ts: int | float | None) -> str:
-    dt = None if ts is None else moment(ts)
+    dt = moment(ts)
     return f"{dt:%H:%M}" if dt else ""
 
 
@@ -83,5 +79,5 @@ def stars(n: int | None) -> str:
 
 
 def day_iso(ts: int | float | None) -> str:
-    dt = None if ts is None else moment(ts)
+    dt = moment(ts)
     return dt.date().isoformat() if dt else ""

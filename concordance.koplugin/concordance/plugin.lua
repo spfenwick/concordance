@@ -27,6 +27,7 @@ local IdScan = require("concordance/id/scan")
 local Identity = require("concordance/identity")
 local IdStore = require("concordance/id/store")
 local Store = require("concordance/stats/store")
+local Util = require("concordance/util")
 
 local Plugin = {}
 
@@ -141,7 +142,7 @@ Plugin.autoStats, Plugin.autoAnnotations = Plugin.syncStats, Plugin.syncReading
 function Plugin.exportOnClosingWarning()
     if not Plugin.syncHighlights() then return nil end
     if not (G_reader_settings and G_reader_settings:isTrue("annotations_export_on_closing")) then return nil end
-    local _ = require("concordance/util").gettext
+    local _ = Util.gettext
     return _([[KOReader's "Export annotations on book closing" is on (reader menu → Bookmarks → Bookmark settings). The import that goes with it deletes highlights that aren't in the exported file, which can include highlights Concordance synced from your other devices. Turn it off to keep them.]])
 end
 
@@ -186,7 +187,7 @@ function Plugin.deviceName()
     end)
     if ok and type(host) == "string" then
         host = host:gsub("^%s+", ""):gsub("%s+$", "")
-        if host ~= "" then return require("concordance/util").cutUtf8(host, 64) end
+        if host ~= "" then return Util.cutUtf8(host, 64) end
     end
     return Device.model
 end
@@ -198,10 +199,7 @@ local function ownDir()
 end
 
 local function metaVersion(path)
-    local f = io.open(path, "rb")
-    if not f then return nil end
-    local text = f:read("*a")
-    f:close()
+    local text = Util.readFile(path)
     return text and text:match('version%s*=%s*"([%w%.%-%+]+)"')
 end
 
@@ -243,7 +241,7 @@ end
 
 --- Server types Concordance can use (Dropbox and WebDAV), for everything it
 -- syncs.
-Plugin.TYPES = require("concordance/settings/remote").TYPES
+Plugin.TYPES = { dropbox = "Dropbox", webdav = "WebDAV" }
 
 --- The Dropbox and WebDAV servers set up in Cloud storage (with their credentials).
 function Plugin.servers()
@@ -399,7 +397,7 @@ function Plugin.root()
     return (root and root ~= "") and root or Plugin.DEFAULT_ROOT
 end
 
-local function join(a, b) return require("concordance/sync/webdav").join(a, b) end
+local join = Util.joinRel
 
 --- Settings sync's folder: <root>/Files.
 function Plugin.settingsRoot()
@@ -443,12 +441,14 @@ end
 
 --- The transport for statistics and annotations (sync/webdav.lua or
 -- sync/dropbox.lua), for server, rooted at the folder. opts: http
--- (socket.http's request{}), logger, random (WebDAV's temporary names).
+-- (socket.http's request{}), logger, random (WebDAV's temporary names),
+-- root (another folder than the one chosen).
 function Plugin.makeTransport(server, opts)
+    local root = opts.root or Plugin.remoteRoot()
     if server.type == "dropbox" then
         return require("concordance/sync/dropbox").new{
             server = server, http = opts.http, logger = opts.logger,
-            root = Plugin.remoteRoot(),
+            root = root,
             base64 = function(s) return require("ffi/sha2").bin_to_base64(s) end,
             sleep = function(seconds)
                 local ok, socket = pcall(require, "socket")
@@ -459,7 +459,7 @@ function Plugin.makeTransport(server, opts)
     return require("concordance/sync/webdav").new{
         http = opts.http, logger = opts.logger,
         address = server.address, username = server.username, password = server.password,
-        root = Plugin.remoteRoot(),
+        root = root,
         random = opts.random,
     }
 end

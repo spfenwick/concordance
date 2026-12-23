@@ -34,30 +34,20 @@ How it differs from WebDAV:
 --]]
 
 local DropboxApi = require("concordance/sync/dropboxapi")
+local Http = require("concordance/sync/http")
+local Util = require("concordance/util")
 
 local Dropbox = {}
 Dropbox.__index = Dropbox
 
-local function trimSlashes(s)
-    return (s:gsub("^/+", ""):gsub("/+$", ""))
-end
-
-local function joinRel(a, b)
-    a, b = trimSlashes(a or ""), trimSlashes(b or "")
-    if a == "" then return b end
-    if b == "" then return a end
-    return a .. "/" .. b
-end
-Dropbox.join = joinRel
-
 function Dropbox.new(opts)
     local self = setmetatable({}, Dropbox)
-    self.root = trimSlashes(opts.root or "")
+    self.root = Util.trimSlashes(opts.root or "")
     self.log = opts.logger
     self.bytes_up, self.bytes_down, self.requests = 0, 0, 0
     self.api = DropboxApi.new{
         server = assert(opts.server, "server"),
-        request = opts.request or DropboxApi.httpRequest(assert(opts.http, "http module"), self),
+        request = opts.request or Http.requester(assert(opts.http, "http module"), self),
         base64 = assert(opts.base64, "base64"),
         sleep = opts.sleep,
     }
@@ -67,7 +57,7 @@ end
 --- Dropbox's path for a path under the root: "/root/path", or "" for the
 -- Dropbox root itself.
 function Dropbox:path(path)
-    local rel = joinRel(self.root, path)
+    local rel = Util.joinRel(self.root, path)
     return rel == "" and "" or "/" .. rel
 end
 
@@ -98,18 +88,11 @@ end
 
 function Dropbox:list(path)
     local p = self:path(path)
-    local code, data, body = self.api:rpc("files/list_folder", { path = p })
     local entries = {}
-    while true do
-        if code ~= 200 then return self:fail("list", p, code, data, body) end
-        for _, e in ipairs(data.entries or {}) do
-            if (e[".tag"] == "file" or e[".tag"] == "folder") and type(e.name) == "string" then
-                entries[#entries + 1] = entry(e)
-            end
-        end
-        if not data.has_more then break end
-        code, data, body = self.api:rpc("files/list_folder/continue", { cursor = data.cursor })
-    end
+    local code, data, body = self.api:listFolder({ path = p }, function(e)
+        if type(e.name) == "string" then entries[#entries + 1] = entry(e) end
+    end)
+    if code ~= 200 then return self:fail("list", p, code, data, body) end
     return entries
 end
 
@@ -123,29 +106,22 @@ function Dropbox:list_tree(path)
     -- Dropbox has é.
     local _, depth = p:gsub("/", "")
     local below_p = "^" .. ("/[^/]*"):rep(depth) .. "/(.+)$"
-    local code, data, body = self.api:rpc("files/list_folder", { path = p, recursive = true })
     local top, below = {}, {} -- below: folder's lower-case name -> entries
     local names = {}          -- folder's lower-case name -> its name
-    while true do
-        if code ~= 200 then return self:fail("list", p, code, data, body) end
-        for _, e in ipairs(data.entries or {}) do
-            local lower = type(e.path_lower) == "string" and e.path_lower or ""
-            local rel = lower:match(below_p)
-            if rel and (e[".tag"] == "file" or e[".tag"] == "folder") and type(e.name) == "string" then
-                -- path_lower for where it is; its own name for its case.
-                local dir, leaf = rel:match("^([^/]+)/([^/]+)$")
-                if not rel:find("/", 1, true) then
-                    top[#top + 1] = entry(e)
-                    if e[".tag"] == "folder" then names[rel] = e.name end
-                elseif dir and leaf then
-                    below[dir] = below[dir] or {}
-                    table.insert(below[dir], entry(e))
-                end
-            end
+    local code, data, body = self.api:listFolder({ path = p, recursive = true }, function(e)
+        local rel = type(e.path_lower) == "string" and e.path_lower:match(below_p)
+        if not rel or type(e.name) ~= "string" then return end
+        -- path_lower for where it is; its own name for its case.
+        local dir, leaf = rel:match("^([^/]+)/([^/]+)$")
+        if dir and leaf then
+            below[dir] = below[dir] or {}
+            table.insert(below[dir], entry(e))
+        elseif not rel:find("/", 1, true) then
+            top[#top + 1] = entry(e)
+            if e[".tag"] == "folder" then names[rel] = e.name end
         end
-        if not data.has_more then break end
-        code, data, body = self.api:rpc("files/list_folder/continue", { cursor = data.cursor })
-    end
+    end)
+    if code ~= 200 then return self:fail("list", p, code, data, body) end
     local children = {}
     for dir, entries in pairs(below) do
         if names[dir] then children[names[dir]] = entries end

@@ -38,7 +38,7 @@ from starlette.templating import Jinja2Templates
 
 from . import charts, formatting
 from .cwa import CWA, Client, CWAError, origin, plain_text
-from .library import STATUS_LABELS, Library
+from .library import STATUS_LABELS, Library, Snapshot
 from .settings import Settings
 from .sync import Syncer
 from .version import CONCORDANCE_VERSION, VERSION
@@ -70,20 +70,21 @@ def cover_url(book) -> str | None:
     return f"/cover/{book.id}" if cwa.cover_href(book.uuids) else None
 
 
-def books_url(request: Request, drop: str) -> str:
-    """This Books list without one of its filters."""
-    params = [(k, v) for k, v in request.query_params.multi_items() if k != drop and v]
-    return "/books" + ("?" + urlencode(params) if params else "")
+def query_url(request: Request, **updates) -> str:
+    """This page with parts of its query changed (None: without them)."""
+    params = {**request.query_params, **updates}
+    query = urlencode({k: v for k, v in params.items() if v not in (None, "")})
+    return request.url.path + ("?" + query if query else "")
 
 
-env.globals.update(STATUS_LABELS=STATUS_LABELS, syncer=syncer, cover_url=cover_url, books_url=books_url,
+env.globals.update(STATUS_LABELS=STATUS_LABELS, syncer=syncer, cover_url=cover_url, query_url=query_url,
                    VERSION=VERSION, CONCORDANCE_VERSION=CONCORDANCE_VERSION)
 
 
-def snapshot():
+def snapshot() -> Snapshot:
     """library.snapshot(), with what the catalog says attached to each book."""
     snap = library.snapshot()
-    for b in snap[0].values():
+    for b in snap.books.values():
         b.catalog = cwa.metadata(b.uuids)
     return snap
 
@@ -132,19 +133,22 @@ def streaks(daily: dict[date, int], today: date) -> tuple[int, int]:
     return current, longest
 
 
+def by_book(by_md5, per_md5: dict) -> list[tuple]:
+    """[(book, seconds, pages)], longest first, from {md5: (seconds, pages)}: a
+    book's files together."""
+    rows: dict[str, list] = {}
+    for md5, (secs, pages) in per_md5.items():
+        if b := by_md5.get(md5):
+            row = rows.setdefault(b.id, [b, 0, 0])
+            row[1] += secs
+            row[2] += pages
+    return sorted((tuple(r) for r in rows.values()), key=lambda r: -r[1])
+
+
 def books_by_day(by_md5, start: date, end: date) -> dict[date, list[tuple]]:
-    """{day: [(book, seconds, pages)], longest first} for days in [start, end]."""
-    out = {}
-    for d, per_md5 in library.daily_books(ts(start), ts(end + timedelta(days=1))).items():
-        merged: dict[str, list] = {}
-        for md5, (secs, pages) in per_md5.items():
-            b = by_md5.get(md5)
-            if b:
-                row = merged.setdefault(b.id, [b, 0, 0])
-                row[1] += secs
-                row[2] += pages
-        out[d] = sorted((tuple(r) for r in merged.values()), key=lambda r: -r[1])
-    return out
+    """{day: by_book()'s rows} for days in [start, end]."""
+    return {d: by_book(by_md5, per_md5)
+            for d, per_md5 in library.daily_books(ts(start), ts(end + timedelta(days=1))).items()}
 
 
 def month_calendar(by_md5, month: date, today: date) -> dict:
@@ -167,7 +171,8 @@ def month_calendar(by_md5, month: date, today: date) -> dict:
 # up every other request, and the importer's progress.
 
 async def home(request: Request):
-    books, by_md5, _, annotations, daily, counts = snapshot()
+    snap = snapshot()
+    by_md5, daily = snap.by_md5, snap.daily
     today = date.today()
     try:
         month = date.fromisoformat(request.query_params.get("month", "") + "-01")
@@ -202,10 +207,10 @@ async def home(request: Request):
         ("Streak", f"{current} day{'s' if current != 1 else ''}"),
         ("Longest streak", f"{longest} days"),
     ]
-    recent = sorted((b for b in books.values() if b.last_opened), key=lambda b: -b.last_opened)
+    recent = sorted((b for b in snap.books.values() if b.last_opened), key=lambda b: -b.last_opened)
     reading = [b for b in recent if b.status not in ("complete", "abandoned")][:6]
     return render(request, "home.html", tiles=tiles, reading=reading, recent=recent[:12],
-                  highlights=annotations[:8], counts=counts,
+                  highlights=snap.annotations[:8], counts=snap.counts,
                   calendar=charts.calendar(daily, today, link="/day/"), legend=charts.calendar_legend(),
                   pages_chart=pages_chart, pages_total=sum(v for _, v, _ in page_items),
                   month_cal=month_cal, today=today)
@@ -259,15 +264,13 @@ def group_books(books, names_of) -> list[dict]:
 
 
 async def books_page(request: Request):
-    books, _, collections, _, _, _ = snapshot()
+    snap = snapshot()
     q = request.query_params.get("q", "").strip()
     status = request.query_params.get("status", "")
     coll = request.query_params.get("coll", "")
-    author = request.query_params.get("author", "").strip()
-    series = request.query_params.get("series", "").strip()
-    tag = request.query_params.get("tag", "").strip()
-    sort = request.query_params.get("sort", "") or ("series" if series else "recent")
-    items = list(books.values())
+    sort = request.query_params.get("sort", "") or (
+        "series" if request.query_params.get("series", "").strip() else "recent")
+    items = list(snap.books.values())
     if q:
         terms = q.casefold().split()
         items = [b for b in items if all(t in b.search_text() for t in terms)]
@@ -277,24 +280,22 @@ async def books_page(request: Request):
         items = [b for b in items if b.status == status]
     if coll:
         items = [b for b in items if coll in b.collections]
-    if author:
-        items = [b for b in items if author.casefold() in (a.casefold() for a in b.author_list)]
-    if series:
-        items = [b for b in items if b.series_name.casefold() == series.casefold()]
-    if tag:
-        items = [b for b in items if tag.casefold() in (t.casefold() for t in b.tags)]
+    picked = []
+    for _, names_of, param in GROUPS.values():
+        value = request.query_params.get(param, "").strip()
+        if value:
+            items = [b for b in items if value.casefold() in (n.casefold() for n in names_of(b))]
+            picked.append((param.capitalize(), param, value))
     items.sort(key=SORTS.get(sort, SORTS["recent"])[1])
-    picked = [(label, key, value) for label, key, value in
-              (("Author", "author", author), ("Series", "series", series), ("Tag", "tag", tag)) if value]
     return render(request, "books.html", books=items, q=q, status=status, coll=coll, sort=sort, picked=picked,
-                  sorts=SORTS, collections=sorted(collections.values(), key=lambda c: c.name.casefold()),
-                  total=len(books))
+                  sorts=SORTS, collections=sorted(snap.collections.values(), key=lambda c: c.name.casefold()),
+                  total=len(snap.books))
 
 
 async def groups_page(request: Request):
     kind = request.url.path.strip("/")
     title, names_of, param = GROUPS[kind]
-    books, *_ = snapshot()
+    books = snapshot().books
     sort = request.query_params.get("sort", "name")
     groups = group_books(books.values(), names_of)
     groups.sort(key=GROUP_SORTS.get(sort, GROUP_SORTS["name"])[1])
@@ -348,8 +349,8 @@ def _book_chart(daily: dict[date, int], first: date, last: date):
 
 
 async def book_page(request: Request):
-    _, by_md5, collections, _, _, _ = snapshot()
-    book = by_md5.get(request.path_params["id"])
+    snap = snapshot()
+    book = snap.by_md5.get(request.path_params["id"])
     if book is None:
         raise HTTPException(404, "No such book")
     if book.id != request.path_params["id"]:
@@ -366,15 +367,14 @@ async def book_page(request: Request):
             chapters.append((a.md5, a.chapter, []))
         chapters[-1][2].append(a)
     # A description set in KOReader comes first, then the library's (Calibre-Web).
-    description = plain_text(book.description) or cwa.description(book.uuids)
+    description = plain_text(book.description) or book.catalog.get("desc", "")
     return render(request, "book.html", book=book, sessions=sessions, chart=chart, chart_scope=scope,
-                  chapters=chapters, collections=collections, description=description,
+                  chapters=chapters, collections=snap.collections, description=description,
                   multi=len({a.md5 for a in book.annotations}) > 1)
 
 
 async def book_markdown(request: Request):
-    _, by_md5, _, _, _, _ = snapshot()
-    book = by_md5.get(request.path_params["id"])
+    book = snapshot().by_md5.get(request.path_params["id"])
     if book is None:
         raise HTTPException(404, "No such book")
     lines = [f"# {book.title}", ""]
@@ -409,7 +409,7 @@ COLORS = ("yellow", "orange", "red", "purple", "blue", "cyan", "green", "olive",
 
 
 async def highlights_page(request: Request):
-    _, _, _, annotations, _, _ = snapshot()
+    annotations = snapshot().annotations
     q = request.query_params.get("q", "").strip()
     color = request.query_params.get("color", "")
     notes = request.query_params.get("notes", "")
@@ -446,20 +446,15 @@ async def day_page(request: Request):
         d = date.fromisoformat(request.path_params["day"])
     except ValueError:
         raise HTTPException(404, "Not a date")
-    books, by_md5, _, annotations, daily, _ = snapshot()
+    snap = snapshot()
+    daily = snap.daily
     last = max((date.today(), *daily))  # later than today: a device's clock is ahead
     if not FIRST_DAY <= d <= last:
         raise HTTPException(404, "No reading then")
     end = ts(d + timedelta(days=1)) if d < date.max else ts(d) + 86400
     stats = await asyncio.to_thread(library.period_stats, ts(d), end)
-    read = {}
-    for md5, (secs, pages) in stats["by_md5"].items():
-        b = by_md5.get(md5)
-        if b:
-            t, p = read.get(b.id, (0, 0))
-            read[b.id] = (t + secs, p + pages)
-    rows = sorted(((books[i], t, p) for i, (t, p) in read.items()), key=lambda r: -r[1])
-    made = [a for a in annotations if a.created and a.created.date() == d]
+    rows = by_book(snap.by_md5, stats["by_md5"])
+    made = [a for a in snap.annotations if a.created and a.created.date() == d]
     hours = [(f"{h:02d}", s, f"{h:02d}:00–{h:02d}:59") for h, s in enumerate(stats["hours"])]
     return render(request, "day.html", day=d, rows=rows, total=daily.get(d, 0), highlights=made,
                   hours=charts.bars(hours, height=120, label_every=3, aria="Reading time per hour"),
@@ -468,7 +463,8 @@ async def day_page(request: Request):
 
 
 async def stats_page(request: Request):
-    books, by_md5, _, _, daily, counts = snapshot()
+    snap = snapshot()
+    daily = snap.daily
     today = date.today()
     years = sorted({d.year for d in daily if d <= today} | {today.year}, reverse=True)
     sel = request.query_params.get("year", str(today.year))
@@ -501,19 +497,12 @@ async def stats_page(request: Request):
         label = str(year)
         sel = str(year)
     period = await asyncio.to_thread(library.period_stats, ts(start), ts(end + timedelta(days=1)))
-    per_book: dict[str, list] = {}
-    for md5, (secs, pages) in period["by_md5"].items():
-        b = by_md5.get(md5)
-        if b:
-            row = per_book.setdefault(b.id, [b, 0, 0])
-            row[1] += secs
-            row[2] += pages
-    top = sorted(per_book.values(), key=lambda r: -r[1])
+    top = by_book(snap.by_md5, period["by_md5"])
     in_range = {d: s for d, s in daily.items() if start <= d <= end}
     total = sum(in_range.values())
     days_read = sum(1 for s in in_range.values() if s)
     _, longest = streaks(in_range, end)
-    finished = [b for b in books.values() if b.status == "complete" and b.props.get("status")
+    finished = [b for b in snap.books.values() if b.status == "complete" and b.props.get("status")
                 and (at := formatting.moment(b.props["status"].updated)) and start <= at.date() <= end]
     tiles = [
         ("Time read", formatting.duration(total)),
@@ -530,12 +519,11 @@ async def stats_page(request: Request):
                            aria="Reading time by day of the week", width=420)
     return render(request, "stats.html", years=years, sel=sel, label=label, tiles=tiles, bars=bars,
                   bars_title=bars_title, calendar=cal, legend=charts.calendar_legend(), hours=hours,
-                  weekdays=weekdays, top=top, finished=finished, counts=counts)
+                  weekdays=weekdays, top=top, finished=finished, counts=snap.counts)
 
 
 async def collections_page(request: Request):
-    _, _, collections, _, _, _ = snapshot()
-    items = sorted(collections.values(), key=lambda c: (c.id != "favorites", c.name.casefold()))
+    items = sorted(snapshot().collections.values(), key=lambda c: (c.id != "favorites", c.name.casefold()))
     return render(request, "collections.html", collections=items)
 
 
@@ -601,7 +589,7 @@ def plugin_versions(devices: list[dict]) -> dict[str, list[dict]]:
 
 
 async def versions_page(request: Request):
-    books, *_ = snapshot()
+    books = snapshot().books
     items = sorted((b for b in books.values() if len(b.editions) > 1), key=lambda b: b.title.casefold())
     names = {d.get("id"): d.get("name") for d in await asyncio.to_thread(read_devices)}
     return render(request, "versions.html", books=items, device_names=names,
@@ -630,7 +618,7 @@ def read_segments() -> tuple[list, dict]:
 async def status_page(request: Request):
     devices = await asyncio.to_thread(read_devices)
     bad, seen = await asyncio.to_thread(read_segments)
-    *_, counts = snapshot()
+    counts = snapshot().counts
     names = {d.get("id"): d.get("name") for d in devices}
     return render(request, "status.html", devices=devices, bad=bad, seen=seen, counts=counts,
                   device_names=names, plugin_versions=plugin_versions(devices),
@@ -669,8 +657,7 @@ async def sync_now(request: Request):
 
 
 async def cover(request: Request):
-    _, by_md5, _, _, _, _ = snapshot()
-    book = by_md5.get(request.path_params["id"])
+    book = snapshot().by_md5.get(request.path_params["id"])
     href = book and cwa.cover_href(book.uuids)
     if not href:
         raise HTTPException(404, "No cover")
@@ -698,7 +685,7 @@ async def catalog_loop():
 
 async def settings_page(request: Request, error: str = "", typed: dict | None = None):
     """typed: what was in a form that wasn't saved, to show again."""
-    books, *_ = snapshot()
+    books = snapshot().books
     typed = typed or {k: settings.get(k) for k in ("cwa_url", "cwa_username")}
     return render(request, "settings.html", cwa=cwa, typed=typed, error=error,
                   notice=request.query_params.get("notice", ""),
@@ -726,15 +713,11 @@ async def settings_save(request: Request):
         cwa.read_at = None
         catalog_wake.set()
         return RedirectResponse("/settings?notice=Reading+the+catalog%E2%80%A6", 303)
-    if action == "remove":
-        settings.update(cwa_url="", cwa_username="", cwa_password="")
-        await asyncio.to_thread(cwa.forget)
-        return RedirectResponse("/settings?notice=Covers+turned+off.", 303)
     url = str(form.get("cwa_url", "")).strip()
     user = str(form.get("cwa_username", "")).strip()
     password = str(form.get("cwa_password", ""))
-    if not url:
-        settings.update(cwa_url="", cwa_username=user, cwa_password="")
+    if action == "remove" or not url:
+        settings.update(cwa_url="", cwa_username="" if action == "remove" else user, cwa_password="")
         await asyncio.to_thread(cwa.forget)
         return RedirectResponse("/settings?notice=Covers+turned+off.", 303)
     # An empty password keeps the saved one, unless asked, or for another

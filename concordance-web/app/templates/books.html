@@ -25,7 +25,7 @@
   {% for label, key, value in picked %}
   <input type="hidden" name="{{ key }}" value="{{ value }}">
   <span class="chip picked">{{ label }}: {{ value }}
-    <a href="{{ books_url(request, drop=key) }}" aria-label="Remove {{ label | lower }} filter">×</a></span>
+    <a href="{{ query_url(request, **{key: none}) }}" aria-label="Remove {{ label | lower }} filter">×</a></span>
   {% endfor %}
   <button type="submit">Apply</button>
   {% if q or status or coll or picked %}<a href="/books" class="clear">Clear</a>{% endif %}

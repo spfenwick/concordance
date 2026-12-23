@@ -28,6 +28,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from .formatting import format_index
 
@@ -582,6 +583,16 @@ def _decode(value: str | None):
         return None
 
 
+class Snapshot(NamedTuple):
+    """Everything loaded, as it was at one moment (see Library.snapshot)."""
+    books: dict[str, Book]          # by the book's id
+    by_md5: dict[str, Book]         # by each of its files' MD5
+    collections: dict[str, Collection]
+    annotations: list               # newest first
+    daily: dict[date, int]          # seconds read
+    counts: dict[str, int]
+
+
 class Library:
     def __init__(self, data_dir: Path):
         self.data_dir = Path(data_dir)
@@ -881,9 +892,9 @@ class Library:
 
     # Queries ---------------------------------------------------------------------
 
-    def snapshot(self):
+    def snapshot(self) -> Snapshot:
         with self.lock:
-            return self.books, self.by_md5, self.collections, self.annotations, self.daily, self.counts
+            return Snapshot(self.books, self.by_md5, self.collections, self.annotations, self.daily, self.counts)
 
     @_while_created(list)
     def sessions(self, md5s: list[str]) -> list[dict]:

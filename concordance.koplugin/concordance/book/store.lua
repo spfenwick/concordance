@@ -117,6 +117,8 @@ end
 local packn = SqlStore.packn
 local prep, rows, cachedRows = SqlStore.prep, SqlStore.rows, SqlStore.cachedRows
 
+SqlStore.methods(BookStore)
+
 -- Lists read by files() are kept only until the next write (see files()).
 function BookStore:_tx(fn)
     self.listed = nil
@@ -124,10 +126,6 @@ function BookStore:_tx(fn)
     self.listed = nil
     if not res[1] then error(res[2], 0) end
     return unpack(res, 2, res.n)
-end
-
-function BookStore:_read(fn)
-    return SqlStore.withConn(self:open(), fn)
 end
 
 --- Does record a win over record b (either may be nil)?
@@ -157,25 +155,19 @@ local function groupOf(conn, md5)
     return out
 end
 
---- The versions of the book whose positions match this one's.
-local function positionPeers(conn, md5)
-    local stmt = prep(conn, [[
-        SELECT g.md5 FROM id_pos me JOIN id_pos g ON g.grp = me.grp AND g.md5 <> me.md5
-        WHERE me.md5 = ?;]])
-    stmt:bind(md5)
-    local out = {}
-    for _, r in ipairs(cachedRows(stmt)) do out[r[1]] = true end
-    return out
-end
-
 --- The merged state as it applies to this book: its own records, with
 -- the properties about the book taken from whichever version's record
 -- wins, and those holding positions from whichever version with matching
--- positions.
+-- positions. Also returns its own records, and its versions (see groupOf).
 local function loadEffective(conn, md5)
-    local eff = loadMerged(conn, md5)
+    local own = loadMerged(conn, md5)
+    local eff = {}
+    for prop, m in pairs(own) do eff[prop] = m end
     local group = groupOf(conn, md5)
-    local peers = #group > 1 and positionPeers(conn, md5) or {}
+    local peers = {}
+    if #group > 1 then
+        for _, peer in ipairs(SqlStore.positionPeers(conn, md5)) do peers[peer] = true end
+    end
     for i = 2, #group do
         local same_pos = peers[group[i]]
         for prop, m in pairs(loadMerged(conn, group[i])) do
@@ -185,7 +177,7 @@ local function loadEffective(conn, md5)
             end
         end
     end
-    return eff
+    return eff, own, group
 end
 
 local function loadLocal(conn, md5)
@@ -329,8 +321,7 @@ function BookStore:_observeIn(conn, opts)
         prep(conn, "INSERT OR REPLACE INTO book_files (path, md5, sig) VALUES (?, ?, ?);")
             :bind(opts.path, md5, opts.sig):step()
     end
-    local merged = loadMerged(conn, md5)
-    local eff = loadEffective(conn, md5)
+    local eff, merged, group = loadEffective(conn, md5)
     local loc = loadLocal(conn, md5)
     local res = { changed = 0, skipped = skipped }
 
@@ -383,7 +374,7 @@ function BookStore:_observeIn(conn, opts)
     end
     res.write = updateWrite(conn, md5, eff, loc)
     -- The book's other versions here get the change too.
-    if res.changed > 0 and #groupOf(conn, md5) > 1 then updateWriteGroups(conn, { [md5] = true }) end
+    if res.changed > 0 and #group > 1 then updateWriteGroups(conn, { [md5] = true }) end
     return res
 end
 
@@ -405,7 +396,7 @@ function BookStore:setBook(md5, values, opts)
             up:bind(opts.title, opts.authors, md5):step()
             up:close()
         end
-        local merged, eff = loadMerged(conn, md5), loadEffective(conn, md5)
+        local eff, merged = loadEffective(conn, md5)
         local res = { changed = 0, skipped = skipped }
         for prop, s in pairs(snap) do
             local m = eff[prop]
@@ -835,26 +826,13 @@ function BookStore:export(opts)
     end)
 end
 
-local INSERT_SEEN = [[
-    INSERT OR REPLACE INTO seen_segments (device_id, name, size, etag, imported_at, events)
-    VALUES (?, ?, ?, ?, ?, ?);
-]]
-
 --- After a confirmed upload: what the segment holds is sent (unless it
 -- changed again since), and the segment is seen.
 function BookStore:markExported(path, device_id, name, size, etag, now)
-    return self:_tx(function(conn)
-        local del = conn:prepare("DELETE FROM book_outbox WHERE md5 = ? AND prop = ? AND updated <= ?;")
-        local header, err = BookFormat.readSegment(path, { record = function(r)
-            del:reset():bind(r.md5, r.prop, r.upd):step()
-        end })
-        del:close()
-        if not header then error(err, 0) end
-        local stmt = conn:prepare(INSERT_SEEN)
-        stmt:bind(device_id, name, size, etag, now, header.records):step()
-        stmt:close()
-        return header.records
-    end)
+    return self:_markSent(BookFormat.readSegment, path,
+        { device_id = device_id, name = name, size = size, etag = etag, now = now },
+        "DELETE FROM book_outbox WHERE md5 = ? AND prop = ? AND updated <= ?;",
+        function(r) return r.md5, r.prop, r.upd end)
 end
 
 --- Everything in the merged state is to be sent again (a new server or folder).
@@ -871,7 +849,7 @@ end
 -- recorded as seen in the same transaction.
 function BookStore:importSegment(path, device_id, name, size, etag, now)
     local summary = { records = 0, applied = 0, affected = {} }
-    local ok, res, err = pcall(self._tx, self, function(conn)
+    return self:_importTx(function(conn)
         local q = conn:prepare("SELECT updated, device, hash FROM book_merged WHERE md5 = ? AND prop = ?;")
         local put = conn:prepare([[
             INSERT OR REPLACE INTO book_merged (md5, prop, updated, device, deleted, hash, value)
@@ -900,7 +878,7 @@ function BookStore:importSegment(path, device_id, name, size, etag, now)
             record = onRecord,
         })
         for _, s in ipairs({ q, put, unsend }) do s:close() end
-        if not header then error(rkind == "io" and rerr or { format = rerr }, 0) end
+        if not header then SqlStore.badSegment(rerr, rkind) end
         local fill = conn:prepare([[UPDATE book_books SET title = coalesce(title, ?), authors = coalesce(authors, ?)
                                     WHERE md5 = ?;]])
         for md5 in pairs(summary.affected) do
@@ -910,14 +888,9 @@ function BookStore:importSegment(path, device_id, name, size, etag, now)
         fill:close()
         -- The other versions of these books are affected too.
         summary.affected = updateWriteGroups(conn, summary.affected)
-        local stmt = conn:prepare(INSERT_SEEN)
-        stmt:bind(device_id, name, size, etag, now, header.records):step()
-        stmt:close()
+        SqlStore.putSeen(conn, device_id, name, size, etag, now, header.records)
         return summary
     end)
-    if ok then return res end
-    if type(res) == "table" and res.format then return nil, res.format, "format" end
-    return nil, tostring(res or err), "db"
 end
 
 -- Status --------------------------------------------------------------------------------

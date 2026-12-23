@@ -340,7 +340,7 @@ class CWA:
                 if book is None:
                     continue
                 count += 1
-                key, uuid, _, cover = book
+                key, uuid, cover = book
                 data = self._entry_info(entry)
                 if key and data:
                     info[key] = data
@@ -372,7 +372,7 @@ class CWA:
             url = join(url, nxt)
 
     def _book_entry(self, entry: ET.Element):
-        """(key, uuid, calibre id, cover href) for a book entry, or None for a
+        """(key, uuid, cover href) for a book entry, or None for a
         navigation entry. key is None for a book with neither UUID nor ID."""
         cover = thumb = None
         calibre_id = None
@@ -390,7 +390,7 @@ class CWA:
             return None
         uuid = normalize_uuid(entry.findtext(ATOM + "id") or "")
         key = uuid or (f"id:{calibre_id}" if calibre_id is not None else None)
-        return key, uuid, calibre_id, cover or thumb  # the full image: the thumbnail is small
+        return key, uuid, cover or thumb  # the full image: the thumbnail is small
 
     def _entry_info(self, entry: ET.Element) -> dict:
         """What a book entry says besides its cover: desc, tags, series (if in its text)."""
@@ -512,29 +512,21 @@ class CWA:
 
     # Covers --------------------------------------------------------------------------
 
-    def cover_href(self, uuids) -> str | None:
+    def _known(self, table: str, uuids):
+        """What by_uuid or info has for the first of a book's UUIDs in it, or None."""
         if not self.configured or self.catalog_url != self.url:
             return None
         with self.lock:
-            for u in uuids:
-                href = self.by_uuid.get(u)
-                if href:
-                    return href
-        return None
+            found = getattr(self, table)
+            return next((found[u] for u in uuids if found.get(u)), None)
+
+    def cover_href(self, uuids) -> str | None:
+        return self._known("by_uuid", uuids)
 
     def metadata(self, uuids) -> dict:
         """What the catalog says about a book: desc, tags, series, series_index,
         series_pos (each only if known). Empty when it isn't in the catalog."""
-        if not self.configured or self.catalog_url != self.url:
-            return {}
-        with self.lock:
-            for u in uuids:
-                if u in self.info:
-                    return self.info[u]
-        return {}
-
-    def description(self, uuids) -> str:
-        return self.metadata(uuids).get("desc", "")
+        return self._known("info", uuids) or {}
 
     def matched(self, books) -> int:
         return sum(1 for b in books if self.cover_href(b.uuids))

@@ -17,13 +17,36 @@ function Util.cutUtf8(s, max)
     return s:sub(1, max) -- not UTF-8
 end
 
---- A file's whole contents, or nil if it can't be opened.
+--- A file's whole contents, or nil and an error if it can't be read.
 function Util.readFile(path)
-    local f = io.open(path, "rb")
-    if not f then return nil end
-    local data = f:read("*a")
+    local f, err = io.open(path, "rb")
+    if not f then return nil, err end
+    local data, rerr = f:read("*a")
     f:close()
+    if not data then return nil, rerr or "couldn't read it" end
     return data
+end
+
+--- Copies a file. Returns true, or nil and an error (with the partial copy
+-- removed).
+function Util.copyFile(from, to)
+    local src = io.open(from, "rb")
+    if not src then return nil, "can't read " .. from end
+    local dst = io.open(to, "wb")
+    if not dst then src:close() return nil, "can't write " .. to end
+    local ok, err = true, nil
+    while ok do
+        local chunk = src:read(65536)
+        if not chunk then break end
+        ok, err = dst:write(chunk)
+    end
+    src:close()
+    local closed, close_err = dst:close()
+    if not ok or not closed then
+        os.remove(to)
+        return nil, "can't write " .. to .. ": " .. tostring(err or close_err)
+    end
+    return true
 end
 
 --- Writes a file whole: into path .. temp_suffix (".tmp" by default), then
@@ -98,6 +121,37 @@ function Util.joinPath(a, b)
     if a == "" then return b end
     if b == "" then return a end
     return a .. "/" .. b
+end
+
+--- s without slashes at either end.
+function Util.trimSlashes(s)
+    return (s:gsub("^/+", ""):gsub("/+$", ""))
+end
+
+--- joinPath of the two with their outer slashes trimmed (nil is "").
+function Util.joinRel(a, b)
+    return Util.joinPath(Util.trimSlashes(a or ""), Util.trimSlashes(b or ""))
+end
+
+local MONTHS = { Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6, Jul = 7, Aug = 8, Sep = 9,
+    Oct = 10, Nov = 11, Dec = 12 }
+
+--- An HTTP date (RFC 1123, as servers give them) in seconds since the
+-- epoch, or nil. Not with os.time, which would use the device's time zone.
+function Util.httpDate(s)
+    if type(s) ~= "string" then return nil end
+    local d, mon, y, h, mi, sec = s:match("(%d+) (%a%a%a) (%d%d%d%d) (%d%d):(%d%d):(%d%d)")
+    local m = MONTHS[mon or ""]
+    if not m then return nil end
+    y, d = tonumber(y), tonumber(d)
+    -- Days from the civil date (no time zones: the dates are GMT).
+    local yy = m <= 2 and y - 1 or y
+    local era = math.floor(yy / 400)
+    local yoe = yy - era * 400
+    local doy = math.floor((153 * (m + (m > 2 and -3 or 9)) + 2) / 5) + d - 1
+    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+    local days = era * 146097 + doe - 719468
+    return days * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(sec)
 end
 
 --- KOReader's translation of s, or s itself outside KOReader.

@@ -28,6 +28,7 @@ Without a UUID there's no sig: the file gives no facts (IdStore:recordScan),
 so its text isn't read.
 --]]
 
+local Codec = require("concordance/core/codec")
 local IdFormat = require("concordance/id/format")
 local Util = require("concordance/util")
 
@@ -49,24 +50,11 @@ end
 
 local ENTITIES = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'" }
 
-local function utf8char(n)
-    if n < 0x80 then return string.char(n) end
-    if n < 0x800 then return string.char(0xC0 + math.floor(n / 0x40), 0x80 + n % 0x40) end
-    if n < 0x10000 then
-        return string.char(0xE0 + math.floor(n / 0x1000), 0x80 + math.floor(n / 0x40) % 0x40, 0x80 + n % 0x40)
-    end
-    if n < 0x110000 then
-        return string.char(0xF0 + math.floor(n / 0x40000), 0x80 + math.floor(n / 0x1000) % 0x40,
-            0x80 + math.floor(n / 0x40) % 0x40, 0x80 + n % 0x40)
-    end
-    return ""
-end
-
 local function unescape(s)
     return (s:gsub("&(#?[xX]?)(%w+);", function(kind, v)
         if kind == "" then return ENTITIES[v] end
         local n = tonumber(v, (kind == "#x" or kind == "#X") and 16 or 10)
-        return n and utf8char(n) or nil
+        return n and (n < 0x110000 and Codec.utf8Char(n) or "") or nil
     end))
 end
 

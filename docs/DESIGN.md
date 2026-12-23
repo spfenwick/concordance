@@ -17,7 +17,7 @@ description, and what couldn't be verified. Written against KOReader
 | `concordance/sync/webdav.lua` | subprocess | WebDAV transport (`list`, `stat`, `get`, `put`, `put_new`, `mkdir`, `delete`) |
 | `concordance/sync/dropbox.lua` | subprocess | Dropbox transport: the same methods, plus `list_tree` (see [Dropbox](#dropbox)) |
 | `concordance/sync/dropboxapi.lua` | subprocess | Dropbox's API: login, calls, uploads, downloads, retries; shared with settings sync |
-| `concordance/core/json.lua` | both | JSON for the Dropbox API |
+| `concordance/sync/http.lua` | subprocess | One HTTP request over LuaSocket; shared with settings sync |
 | `concordance/core/codec.lua` | both | JSON, segment format, validation |
 | `concordance/ann/format.lua` | both | Annotation records, keys, annotation segment format |
 | `concordance/ann/store.lua` | main | Annotations' merged state, change detection, held deletions, export/import |
@@ -25,6 +25,7 @@ description, and what couldn't be verified. Written against KOReader
 | `concordance/book/format.lua` | both | Book data properties, book data segment format |
 | `concordance/book/store.lua` | main | Book data's merged state, change detection, export/import |
 | `concordance/book/sync.lua` | main | Book data in KOReader: open book, sidecar refresh, writing closed books |
+| `concordance/livesync.lua` | main | What the annotation, book data, collection and history syncs share in KOReader |
 | `concordance/id/format.lua` | both | Book identity records, identity segment format |
 | `concordance/id/scan.lua` | subprocess | Reading an EPUB's UUIDs and body signature |
 | `concordance/id/store.lua` | main | Book identity facts, files read, export/import, groups |

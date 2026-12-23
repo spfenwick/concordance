@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_badge, rating, spine, progress, highlight %}
+{% from "_macros.html" import status_badge, rating, spine, progress, highlight, tiles as tile_row %}
 {% block title %}{{ book.title }}{% endblock %}
 {% block content %}
 <article class="book">
@@ -25,14 +25,14 @@
   <section class="description"><h2>Description</h2><div>{{ description }}</div></section>
   {% endif %}
 
-  <section class="tiles small" aria-label="Reading">
-    <div class="tile"><div class="tile-label">Time read</div><div class="tile-value">{{ book.read_time | duration }}</div></div>
-    <div class="tile"><div class="tile-label">Sessions</div><div class="tile-value">{{ sessions | length }}</div></div>
-    <div class="tile"><div class="tile-label">First read</div><div class="tile-value">{{ book.first_read | day or '—' }}</div></div>
-    <div class="tile"><div class="tile-label">Last read</div><div class="tile-value">{{ book.last_read | day or '—' }}</div></div>
-    <div class="tile"><div class="tile-label">Highlights</div><div class="tile-value">{{ book.highlights | length }}</div></div>
-    <div class="tile"><div class="tile-label">Notes</div><div class="tile-value">{{ book.notes_count }}</div></div>
-  </section>
+  {{ tile_row([
+    ("Time read", book.read_time | duration),
+    ("Sessions", sessions | length),
+    ("First read", book.first_read | day or "—"),
+    ("Last read", book.last_read | day or "—"),
+    ("Highlights", book.highlights | length),
+    ("Notes", book.notes_count),
+  ], "Reading", small=true) }}
 
   {% if chart %}
   <section class="panel">

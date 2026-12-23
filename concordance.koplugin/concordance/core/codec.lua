@@ -121,6 +121,7 @@ local function decodeError(s, pos, msg)
     error({ concordance_json = true, msg = string.format("%s at character %d", msg, pos) }, 0)
 end
 
+--- The UTF-8 for a code point (below 0x110000).
 local function utf8char(cp)
     if cp < 0x80 then
         return string.char(cp)
@@ -135,6 +136,8 @@ local function utf8char(cp)
         0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
 end
 
+Codec.utf8Char = utf8char
+
 local unescapes = { ['"'] = '"', ["\\"] = "\\", ["/"] = "/", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" }
 
 local decodeValue
@@ -143,7 +146,8 @@ local function skip(s, pos)
     return s:find("[^ \t\r\n]", pos) or #s + 1
 end
 
-local function decodeString(s, pos)
+-- lenient: see Codec.decode.
+local function decodeString(s, pos, lenient)
     -- pos is at the opening quote
     local parts = {}
     local i = pos + 1
@@ -166,13 +170,14 @@ local function decodeString(s, pos)
                 if cp >= 0xD800 and cp <= 0xDBFF then
                     local lo = s:match("^\\u(%x%x%x%x)", nexti)
                     lo = lo and tonumber(lo, 16)
-                    if not lo or lo < 0xDC00 or lo > 0xDFFF then
-                        decodeError(s, j, "unpaired surrogate")
+                    if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+                        cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
+                        nexti = nexti + 6
                     end
-                    cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
-                    nexti = nexti + 6
-                elseif cp >= 0xDC00 and cp <= 0xDFFF then
-                    decodeError(s, j, "unpaired surrogate")
+                end
+                if cp >= 0xD800 and cp <= 0xDFFF then -- half a pair is no character
+                    if not lenient then decodeError(s, j, "unpaired surrogate") end
+                    cp = 0xFFFD
                 end
                 parts[#parts + 1] = utf8char(cp)
                 i = nexti
@@ -206,7 +211,7 @@ end
 
 local literals = { ["true"] = true, ["false"] = false, ["null"] = Codec.null }
 
-decodeValue = function(s, pos, depth)
+decodeValue = function(s, pos, depth, lenient)
     if depth > 32 then decodeError(s, pos, "too deeply nested") end
     pos = skip(s, pos)
     local c = s:sub(pos, pos)
@@ -217,11 +222,11 @@ decodeValue = function(s, pos, depth)
         while true do
             if s:sub(pos, pos) ~= '"' then decodeError(s, pos, "expected a key") end
             local key
-            key, pos = decodeString(s, pos)
+            key, pos = decodeString(s, pos, lenient)
             pos = skip(s, pos)
             if s:sub(pos, pos) ~= ":" then decodeError(s, pos, "expected ':'") end
             local val
-            val, pos = decodeValue(s, pos + 1, depth + 1)
+            val, pos = decodeValue(s, pos + 1, depth + 1, lenient)
             if obj[key] ~= nil then decodeError(s, pos, "duplicate key " .. key) end
             if val ~= Codec.null then obj[key] = val end
             pos = skip(s, pos)
@@ -236,7 +241,7 @@ decodeValue = function(s, pos, depth)
         if s:sub(pos, pos) == "]" then return arr, pos + 1 end
         while true do
             local val
-            val, pos = decodeValue(s, pos, depth + 1)
+            val, pos = decodeValue(s, pos, depth + 1, lenient)
             arr[#arr + 1] = val
             pos = skip(s, pos)
             local d = s:sub(pos, pos)
@@ -245,7 +250,7 @@ decodeValue = function(s, pos, depth)
             pos = pos + 1
         end
     elseif c == '"' then
-        return decodeString(s, pos)
+        return decodeString(s, pos, lenient)
     elseif c == "-" or c:match("%d") then
         return decodeNumber(s, pos)
     else
@@ -258,9 +263,11 @@ end
 
 --- Decodes JSON text. Returns the value, or nil and an error message.
 -- `null` inside objects drops the key; a top-level null gives Codec.null.
-function Codec.decode(s)
+-- lenient: half a surrogate pair becomes U+FFFD rather than an error (a
+-- server's answer: one odd file name mustn't make a listing unreadable).
+function Codec.decode(s, lenient)
     if type(s) ~= "string" then return nil, "not a string" end
-    local ok, val, pos = pcall(decodeValue, s, 1, 0)
+    local ok, val, pos = pcall(decodeValue, s, 1, 0, lenient)
     if not ok then
         if type(val) == "table" and val.concordance_json then return nil, val.msg end
         return nil, tostring(val)

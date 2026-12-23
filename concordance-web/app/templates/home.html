@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import book_card, highlight, spine %}
+{% from "_macros.html" import book_card, highlight, spine, tiles as tile_row %}
 {% block title %}Home{% endblock %}
 {% block content %}
 {% if not counts %}
@@ -8,11 +8,7 @@
   <p>The first import is running, or Concordance's folder wasn't found. See <a href="/status">Status</a>.</p>
 </section>
 {% else %}
-<section class="tiles" aria-label="Reading time">
-  {% for label, value in tiles %}
-  <div class="tile"><div class="tile-label">{{ label }}</div><div class="tile-value">{{ value }}</div></div>
-  {% endfor %}
-</section>
+{{ tile_row(tiles, "Reading time") }}
 
 <section class="panel">
   <div class="panel-head"><h2>Last 12 months</h2><a href="/stats">All statistics</a></div>

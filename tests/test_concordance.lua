@@ -14,6 +14,7 @@ local Store = require("concordance/stats/store")
 local NetJob = require("concordance/sync/netjob")
 local Engine = require("concordance/sync/engine")
 local WebDav = require("concordance/sync/webdav")
+local Util = require("concordance/util")
 
 local TMP = assert(os.getenv("CONCORDANCE_TMP"), "CONCORDANCE_TMP not set")
 S.rmrf(TMP)
@@ -78,7 +79,6 @@ end
 -- Writing files whole (Util.writeFile) ---------------------------------------------
 
 do
-    local Util = require("concordance/util")
     local path = TMP .. "/whole.txt"
     check(Util.writeFile(path, "first") == true and S.readFile(path) == "first", "writeFile writes the file")
     check(Util.writeFile(path, "second", ".part") and S.readFile(path) == "second"
@@ -2484,10 +2484,10 @@ end
 
 -- Folder dates: unchanged folders are skipped by ordinary syncs.
 do
-    check(NetJob.parseHttpDate("Thu, 05 Nov 2026 21:31:52 GMT") == 1793914312
-        and NetJob.parseHttpDate("Thu, 01 Jan 1970 00:00:10 GMT") == 10
-        and NetJob.parseHttpDate("Sun, 29 Feb 2032 12:00:00 GMT") == 1961668800
-        and NetJob.parseHttpDate("nonsense") == nil, "HTTP dates (GMT, leap years), nonsense refused")
+    check(Util.httpDate("Thu, 05 Nov 2026 21:31:52 GMT") == 1793914312
+        and Util.httpDate("Thu, 01 Jan 1970 00:00:10 GMT") == 10
+        and Util.httpDate("Sun, 29 Feb 2032 12:00:00 GMT") == 1961668800
+        and Util.httpDate("nonsense") == nil, "HTTP dates (GMT, leap years), nonsense refused")
 
     local tmp = TMP .. "/dates"
     S.mkdirp(tmp)
@@ -2628,7 +2628,6 @@ end
 -- Full disks and unreadable files ---------------------------------------------------------
 
 do -- the helpers
-    local Util = require("concordance/util")
     local path = TMP .. "/full.txt"
     S.writeFile(path, "old")
     check(Util.writeFile(path, { "a", "b", "c" }) == true and S.readFile(path) == "abc", "writeFile takes a list")
@@ -2642,7 +2641,6 @@ do -- the helpers
 end
 
 do
-    local Util = require("concordance/util")
     local path = TMP .. "/sink.bin"
     local sink, finish = Util.fileSink(path)
     check(sink("ab") == 1 and sink("c") == 1 and sink(nil) == 1 and finish() == true and S.readFile(path) == "abc",
@@ -2729,7 +2727,7 @@ do -- names and markers with huge numbers don't keep a sync counting
 end
 
 do -- text a server or another tool may send
-    local Json = require("concordance/core/json")
+    local Json = require("concordance/sync/dropboxapi")
     local function text(s) local v = Json.decode('["' .. s .. '"]'); return v and v[1] end
     check(text("\\ud83d\\ude00") == "\240\159\152\128", "a surrogate pair")
     check(text("\\ud83dx") == "\239\191\189x" and text("\\ude00") == "\239\191\189"
@@ -2760,7 +2758,6 @@ do -- what's opened is closed when something raises
 end
 
 do -- cutting text to a length
-    local Util = require("concordance/util")
     check(Util.cutUtf8("abc", 3) == "abc" and Util.cutUtf8("abcd", 3) == "abc" and Util.cutUtf8("ab\195\169", 3) == "ab"
         and Util.cutUtf8("a\240\159\152\128b", 5) == "a\240\159\152\128" and Util.cutUtf8("a\240\159\152\128b", 4) == "a",
         "never in the middle of a character")
