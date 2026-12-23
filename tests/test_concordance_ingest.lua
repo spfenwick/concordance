@@ -7,7 +7,7 @@
 local S = dofile("tests/concordance/support.lua")
 local check = S.check
 if not pcall(require, "lfs") then
-    print("concordance ingester test: skipped (needs LuaFileSystem)")
+    dofile("tests/concordance/skip.lua")("concordance ingester test", "needs LuaFileSystem")
     return
 end
 
@@ -129,7 +129,7 @@ check(r.changed == false, "with nothing new, nothing changed")
 local AnnStore = require("concordance/ann/store")
 local AnnFormat = require("concordance/ann/format")
 if S.sh("command -v python3") == "" then
-    print("web app highlights: skipped (needs Python 3)")
+    dofile("tests/concordance/skip.lua")("web app highlights", "needs Python 3")
 else
     local seed = 7
     local function rand(n) seed = (seed * 1103515245 + 12345) % 2147483648; return math.floor(seed / 65536) % n end

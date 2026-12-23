@@ -3,7 +3,7 @@
 rules matches the plugin's own (concordance/book/format.lua), and the
 formatting helpers.
 
-    python3 concordance-web/tests/test_library.py     (needs luajit)
+    python3 concordance-web/tests/test_library.py     (needs luajit, or set LUA=)
 
 The web app reads the plugin's state database and merges the versions of a
 book itself (library.py), so it keeps its own list of the properties every
@@ -14,6 +14,7 @@ app's does too.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -26,6 +27,8 @@ sys.path[:0] = [str(repo / "concordance-web"), str(repo / "concordance-web/tests
 import sample_data  # noqa: E402
 from app import library  # noqa: E402
 from app.formatting import format_index  # noqa: E402
+
+LUAJIT = os.environ.get("LUA") or "luajit"
 
 failures = 0
 checks = 0
@@ -63,11 +66,11 @@ def plugin_rules() -> dict:
     lib = repo / "concordance.koplugin"
     props = "PROPS = {" + ", ".join(json.dumps(p) for p in SAMPLE_PROPS) + "}"
     out = subprocess.run(
-        ["luajit", "-e", f"package.path = {json.dumps(str(lib) + '/?.lua')} .. ';' .. package.path",
+        [LUAJIT, "-e", f"package.path = {json.dumps(str(lib) + '/?.lua')} .. ';' .. package.path",
          "-e", props, "-e", LUA],
         capture_output=True, text=True, check=False)
     if out.returncode != 0:
-        sys.exit(f"luajit failed: {out.stderr.strip()}")
+        sys.exit(f"{LUAJIT} failed: {out.stderr.strip()}")
     return json.loads(out.stdout)
 
 

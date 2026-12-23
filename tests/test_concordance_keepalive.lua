@@ -5,7 +5,8 @@
 -- again.
 --
 -- Uses KOReader's LuaSocket from an emulator build (KOREADER_EMULATOR, or
--- ../koreader/koreader-emulator-*/koreader); skipped without it or rclone.
+-- ../koreader/koreader-emulator-*/koreader), or else the system's (Debian and
+-- Ubuntu: lua-socket); skipped without either, or without rclone.
 
 package.path = "concordance.koplugin/?.lua;tests/?.lua;" .. package.path
 
@@ -22,15 +23,18 @@ local function emulator()
     return found ~= "" and found or nil
 end
 
-local ko = emulator()
-if not ko or sh("command -v rclone") == "" then
-    print("concordance keep-alive test: skipped (needs a KOReader emulator build and rclone)")
+local skip = dofile("tests/concordance/skip.lua")
+if sh("command -v rclone") == "" then
+    skip("concordance keep-alive test", "needs rclone")
     return
 end
-package.path = ko .. "/common/?.lua;" .. package.path
-package.cpath = ko .. "/common/?.so;" .. ko .. "/libs/?.so;" .. package.cpath
+local ko = emulator()
+if ko then
+    package.path = ko .. "/common/?.lua;" .. package.path
+    package.cpath = ko .. "/common/?.so;" .. ko .. "/libs/?.so;" .. package.cpath
+end
 if not pcall(require, "socket.http") then
-    print("concordance keep-alive test: skipped (KOReader's LuaSocket didn't load)")
+    skip("concordance keep-alive test", "needs LuaSocket: a KOReader emulator build, or lua-socket")
     return
 end
 

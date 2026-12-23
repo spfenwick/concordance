@@ -13,25 +13,31 @@ notify / install, in its menu), or on "Check for updates".
 2. Commit and push to main. A push to main whose version has no `vX.Y.Z`
    release yet releases it, tagging the commit pushed.
 
-To release without a push to main (or again after a failed run): push the
-tag `vX.Y.Z` yourself, or run Actions → "Release" → Run workflow on main.
+To release without a push to main: push the tag `vX.Y.Z` yourself, or run
+Actions → "Release" → Run workflow on main. After a failed run, use its
+"Re-run failed jobs": it carries on from the job that failed, also when the
+release is already there and only the last step failed. If the failure needs
+a change, push the fix; the version is released then.
 
 The workflow (`.github/workflows/release.yml`):
 
-1. checks the tag matches `_meta.lua` (or that the version isn't released
-   yet);
+1. checks that a pushed tag matches `_meta.lua`, does nothing if the version
+   is already released, and refuses one older than the newest release;
 2. runs the tests (`.github/workflows/ci.yml`: `scripts/test.sh`,
    `scripts/test-concordance.sh`, and the web image built and smoke-tested);
 3. builds the web image for amd64 and arm64 and pushes it as
-   `ghcr.io/<owner>/concordance-web:X.Y.Z`, `:latest` and `:sha-<commit>`;
+   `ghcr.io/<owner>/concordance-web:X.Y.Z` and `:sha-<commit>`;
 4. zips `concordance.koplugin` (without its `.md` docs) and publishes it with a `plugin.json`
    (version, URL, SHA-256) on the release `vX.Y.Z`;
-5. last, copies `plugin.json` to the rolling release `concordance`
+5. last, moves the image's `:latest` to this version and copies `plugin.json`
+   to the rolling release `concordance`
    (`releases/download/concordance/plugin.json`). The updater only reads
-   that file, so a release is visible to devices only once its zip is up.
+   that file, so devices and `:latest` only see a release once it's all up.
 
 Every push to main runs the tests, released or not; other branches and pull
-requests run them with `ci.yml`.
+requests run them with `ci.yml`. The tests use KOReader's sources at the
+commits pinned in `concordance-web/Dockerfile` (change them there), and CI
+sets `CONCORDANCE_NO_SKIP=1`, so a test that can't run there fails.
 
 Concordance web shows the release's version at the bottom of every page
 (read from `_meta.lua`). It no longer has a version of its own.

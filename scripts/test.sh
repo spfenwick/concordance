@@ -14,11 +14,15 @@ if [ -z "$lua_bin" ]; then
     exit 1
 fi
 
+LUA=$lua_bin # for the tests that start another Lua
+export LUA
+
 cd "$repo_dir"
 "$lua_bin" tests/check_lua_syntax.lua \
     concordance.koplugin/_meta.lua \
     concordance.koplugin/main.lua \
-    concordance.koplugin/concordance/*.lua concordance.koplugin/concordance/*/*.lua
+    concordance.koplugin/concordance/*.lua concordance.koplugin/concordance/*/*.lua \
+    tools/*.lua tests/*.lua tests/concordance/*.lua concordance-web/ingest/*.lua concordance-web/tests/*.lua
 "$lua_bin" tests/test_updatecore.lua
 # The setup wizard's core is the same file in Athenæum and Concordance:
 # compared when the other repository is checked out beside this one.

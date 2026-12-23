@@ -17,6 +17,22 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A page's text. A page that can't be fetched ends the script, so a check
+# that something isn't on a page can't pass because there was no page.
+page() {
+    curl -sf "$base$1" || { echo "smoke: $1 couldn't be fetched" >&2; docker logs "$name" >&2; return 1; }
+}
+
+# The first link to a book or cover on a page: link <page> <book|cover>
+link() {
+    body=$(page "$1") || return 1
+    found=$(printf '%s\n' "$body" | grep -o "/$2/[0-9a-f]\{32\}" | head -1)
+    [ -n "$found" ] || { echo "smoke: no $2 on $1" >&2; return 1; }
+    echo "$found"
+}
 
 # The fixture, written inside the image (it has LuaJIT, zstd and the plugin's modules).
 docker run --rm --user "$(id -u):$(id -g)" -v "$here:/tests:ro" -v "$work:/work" \
@@ -41,7 +57,7 @@ until curl -sf "$base/status" | grep -q '23 highlights'; do
     sleep 1
 done
 
-book=$(curl -sf "$base/books" | grep -o '/book/[0-9a-f]\{32\}' | head -1)
+book=$(link /books book)
 fail=0
 for path in / /books "$book" "$book/highlights.md" /highlights "/highlights?q=whale" /stats "/stats?year=all" \
             /collections /authors /series /tags "/books?author=Jane%20Austen" /versions /status /health; do
@@ -57,9 +73,10 @@ else
     echo "smoke: $cloud doesn't show as a book without files" >&2
     fail=1
 fi
-moby=$(curl -sf "$base/books?q=Moby" | grep -o '/book/[0-9a-f]\{32\}' | head -1)
+moby=$(link "/books?q=Moby" book)
 for path in /versions "$moby"; do
-    if curl -sf "$base$path" | grep -q 'uuid:'; then
+    body=$(page "$path")
+    if printf '%s\n' "$body" | grep -q 'uuid:'; then
         echo "smoke: a catalog book's key shown as a file on $path" >&2
         fail=1
     fi
@@ -112,7 +129,12 @@ else
 fi
 # Covers: a stand-in CWA server inside the container, set up through the settings form.
 docker exec -d "$name" python3 /tests/fake_cwa.py 8790
-sleep 1
+i=0
+until docker exec "$name" python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8790), 1)' 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -gt 30 ]; then echo "smoke: the stand-in CWA server never started" >&2; exit 1; fi
+    sleep 1
+done
 # Forms need the token of a page, and its cookie.
 jar="$work/cookies"
 token=$(curl -sf -c "$jar" "$base/settings" | sed -n 's/.*name="form_token" value="\([0-9a-f]*\)".*/\1/p' | head -1)
@@ -129,7 +151,7 @@ until curl -sf "$base/books" | grep -q 'class="cover"'; do
     if [ "$i" -gt 30 ]; then echo "smoke: no covers matched" >&2; fail=1; break; fi
     sleep 1
 done
-cover=$(curl -sf "$base/books" | grep -o '/cover/[0-9a-f]\{32\}' | head -1)
+cover=$(link /books cover)
 ctype=$(curl -s -o /dev/null -w '%{content_type}' "$base$cover")
 [ "$ctype" = image/png ] && echo "200 $cover" || { echo "cover $cover: $ctype" >&2; fail=1; }
 # Tags and series: from the catalog (entries, Calibre-Web's entry text, series
@@ -138,7 +160,8 @@ has() { # page, text, what it shows
     if curl -sf "$base$1" | grep -qF -- "$2"; then echo "200 $3"; else echo "$1: no \"$2\" ($3)" >&2; fail=1; fi
 }
 lacks() {
-    if curl -sf "$base$1" | grep -qF -- "$2"; then echo "$1: \"$2\" shouldn't be there ($3)" >&2; fail=1; else echo "200 $3"; fi
+    body=$(page "$1")
+    if printf '%s\n' "$body" | grep -qF -- "$2"; then echo "$1: \"$2\" shouldn't be there ($3)" >&2; fail=1; else echo "200 $3"; fi
 }
 has /tags 'href="/books?tag=Gothic"' "catalog tag listed"
 has /tags 'href="/books?tag=Victorian"' "KOReader keyword listed"
@@ -151,7 +174,7 @@ has "/books?tag=gothic" 'Frankenstein' "books by tag"
 lacks "/books?tag=gothic" 'Moby' "only books with the tag"
 has "/books?series=Penguin%20Classics" 'Penguin Classics #2' "series number from KOReader"
 has "/books?series=Penguin%20Classics" 'title="Read: 37%"' "synced reading progress"
-moby=$(curl -sf "$base/books?q=moby" | grep -o '/book/[0-9a-f]\{32\}' | head -1)
+moby=$(link "/books?q=moby" book)
 has "$moby" 'Call me Ishmael.' "description from the entry text"
 lacks "$moby" 'TAGS:' "entry text's tag line not in the description"
 has "$moby" 'Sea Stories #1' "series number from the entry text"

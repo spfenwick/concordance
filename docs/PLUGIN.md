@@ -212,7 +212,13 @@ The statistics tests need LuaJIT, libsqlite3, LuaFileSystem and (except the
 unit tests) rclone, used as a local WebDAV server. They use KOReader's own
 statistics plugin and lua-ljsqlite3 from KOReader's sources: set
 `KOREADER_SRC` to a folder with `koreader/` and `koreader-base/` checkouts,
-or the script clones them into `.cache/`.
+or the script fetches them into `.cache/`, at the commits pinned in
+`concordance-web/Dockerfile`. The keep-alive test also needs LuaSocket: a
+KOReader emulator build beside this repository, or Debian's `lua-socket`.
+
+A test that lacks what it needs is skipped and says so;
+`CONCORDANCE_NO_SKIP=1` makes that a failure, as in CI. The tests' files are
+removed afterwards, unless one failed.
 
 Settings sync's lock, for WebDAV servers that ignore `If-Match`, is tested
 against rclone too (`tests/test_concordance_settings_dav.lua`, in

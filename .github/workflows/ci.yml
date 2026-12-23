@@ -17,9 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test
+        env:
+          CONCORDANCE_NO_SKIP: 1 # everything the tests need is installed here
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y luajit lua-filesystem libsqlite3-0 libzstd1 rclone
+          sudo apt-get install --no-install-recommends -y luajit lua-filesystem lua-socket libsqlite3-0 libzstd1 rclone
           sh scripts/test.sh
           sh scripts/test-concordance.sh
 

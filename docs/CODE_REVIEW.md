@@ -641,7 +641,7 @@ Full-repository review at `08b195c` covering `concordance.koplugin`, `concordanc
 
 ### Assessment of the follow-up review
 
-Checked against `08b195c`. "Reproduced", "Read" and the priorities are as in the first assessment. **H1, M7, M11, M13, M14, M15 and L4 are now fixed**; see the end of this section.
+Checked against `08b195c`. "Reproduced", "Read" and the priorities are as in the first assessment. **H1 to H5, M7, M11, M13, M14, M15, M20 and L4 are now fixed**; see the end of this section.
 
 **Result:** most are real, but the severities are too high. Only **R2-H1** can lose something of the user's, and it's worse than stated. The other five High findings are about tests, the release workflow and a developer tool: Medium or Low. Fix first: R2-H1, R2-M11 and R2-M15.
 
@@ -717,3 +717,13 @@ Checked against `08b195c`. "Reproduced", "Read" and the priorities are as in the
 - **M13:** a book's chart is by month after three years, by year after ten, and over a century only years with reading are shown.
 - **M14:** a reading after the year 9999 counts in the totals, but has no day.
 - **M15:** a failed load is tried again after every import run, and the problem is shown until it works.
+
+**Fixed: step 2.** Only tests, scripts and workflows changed. Choices made on the way:
+
+- **H2:** the test gives the reader a format and versions, and checks that the error is the one raised.
+- **H3:** `smoke.sh` ends when a page it searches can't be fetched, or has no book or cover link. It also waits for the stand-in CWA server instead of one second, and cleans up when interrupted.
+- **H4:** `test-concordance.sh` uses the KOReader commits pinned in `concordance-web/Dockerfile`, so there is one place to change them. The release workflow refuses a version older than the newest release, does nothing for one already released, and stops if GitHub can't be asked. `:latest` and the updater's `plugin.json` are moved by a last job of their own, once the release exists; it can be run again by itself.
+- **H5:** the keep-alive test falls back to the system's LuaSocket, which CI now installs. CI sets `CONCORDANCE_NO_SKIP=1`, so a test that can't run there fails (`tests/concordance/skip.lua`).
+- **M20:** `test-concordance.sh` removes the folder it made, unless a test failed. `$LUA` is used everywhere, and the syntax check covers the tools, the ingester and the tests.
+
+The release workflow's version checks were run against stand-ins for `gh` and `git`. The workflow itself is only proven by the next release.

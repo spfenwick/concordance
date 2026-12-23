@@ -20,7 +20,7 @@ local LUA = os.getenv("LUA") or "luajit"
 -- The exit status comes from the shell: LuaJIT's close() on a popen
 -- handle doesn't give it (without its Lua 5.2 compatibility).
 local function dump(args)
-    local p = io.popen(LUA .. " tools/concordance-dump.lua " .. args .. " 2>&1; echo \"exit=$?\"")
+    local p = io.popen(S.q(LUA) .. " tools/concordance-dump.lua " .. args .. " 2>&1; echo \"exit=$?\"")
     local out = p:read("*a")
     p:close()
     local status = tonumber(out:match("exit=(%d+)\n?$"))

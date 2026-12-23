@@ -16,7 +16,7 @@ S.rmrf(TMP)
 S.mkdirp(TMP)
 local server, serr = S.startWebDav(TMP .. "/server", "u", "p")
 if not server then
-    print("concordance plugin test: skipped (" .. serr .. ")")
+    dofile("tests/concordance/skip.lua")("concordance plugin test", serr)
     os.exit(0)
 end
 

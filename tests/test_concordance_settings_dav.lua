@@ -8,7 +8,7 @@ package.path = "tests/concordance/?.lua;concordance.koplugin/?.lua;" .. package.
 
 local have_lfs, lfs = pcall(require, "lfs")
 if not have_lfs then
-    print("concordance settings (rclone): skipped (needs LuaFileSystem)")
+    dofile("tests/concordance/skip.lua")("concordance settings (rclone)", "needs LuaFileSystem")
     return
 end
 local S = require("support")
@@ -30,7 +30,7 @@ end
 local base = S.sh("mktemp -d"):gsub("%s+$", "")
 local dav, why = S.startWebDav(base .. "/server", "u", "p")
 if not dav then
-    print("concordance settings (rclone): skipped (" .. tostring(why) .. ")")
+    dofile("tests/concordance/skip.lua")("concordance settings (rclone)", tostring(why))
     return
 end
 

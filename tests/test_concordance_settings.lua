@@ -16,7 +16,7 @@ end
 
 local have_lfs, lfs = pcall(require, "lfs")
 if not have_lfs or sh("command -v md5sum") == "" then
-    print("concordance settings: skipped (needs LuaFileSystem and md5sum)")
+    dofile("tests/concordance/skip.lua")("concordance settings", "needs LuaFileSystem and md5sum")
     return
 end
 package.loaded["libs/libkoreader-lfs"] = lfs

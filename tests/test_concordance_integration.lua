@@ -29,7 +29,7 @@ S.mkdirp(TMP)
 local USER, PASS = "reader", "p%ss:wörd"
 local server, serr = S.startWebDav(TMP .. "/server", USER, PASS)
 if not server then
-    print("concordance integration: skipped (" .. serr .. ")")
+    dofile("tests/concordance/skip.lua")("concordance integration", serr)
     os.exit(0)
 end
 S.mkdirp(server.dir .. "/books") -- the configured folder

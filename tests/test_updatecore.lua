@@ -338,6 +338,8 @@ if has_lfs then
     check(ok and not lfs.attributes(path .. "/linked") and not lfs.attributes(path .. ".old")
         and read(dir .. "/checkout/main.lua") == "mine", "a link inside the old plugin isn't followed: " .. tostring(err))
     sh("rm -rf '" .. dir .. "'")
+else
+    dofile("tests/concordance/skip.lua")("updatecore, installing", "needs LuaFileSystem")
 end
 
 os.remove(tmp)

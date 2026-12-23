@@ -12,11 +12,15 @@
 # pass:
 # - release vX.Y.Z with concordance.koplugin.zip and plugin.json (version,
 #   URL, SHA-256);
-# - ghcr.io/<owner>/concordance-web:X.Y.Z, :latest and :sha-<commit>, for
-#   amd64 and arm64 (smoke-tested first);
-# - and last, plugin.json on the rolling release "concordance", where the
-#   updater looks:
+# - ghcr.io/<owner>/concordance-web:X.Y.Z and :sha-<commit>, for amd64 and
+#   arm64 (smoke-tested first);
+# - and last, once that release exists, what installed copies follow: the
+#   image's :latest, and plugin.json on the rolling release "concordance",
+#   where the updater looks:
 #     https://github.com/<repo>/releases/download/concordance/plugin.json
+#
+# A version older than the newest release is refused, however it's started.
+# After a failure, "Re-run failed jobs" carries on from the job that failed.
 #
 # Tags made here use the workflow's token, so they don't start this
 # workflow again.
@@ -59,6 +63,12 @@ jobs:
           meta="$PLUGIN.koplugin/_meta.lua"
           version=$(sed -n 's/^ *version = "\([0-9]*\.[0-9]*\.[0-9]*\)",$/\1/p' "$meta")
           [ -n "$version" ] || { echo "::error::no version in $meta"; exit 1; }
+          # Stops here if GitHub can't be asked: "no answer" isn't "not released".
+          releases=$(gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')
+          releases=$(printf '%s\n' "$releases" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          newest=$(printf '%s\n' "$releases" | sort -V | tail -n 1)
+          released=no
+          if printf '%s\n' "$releases" | grep -qxF "v$version"; then released=yes; fi
           case "$REF" in
             refs/tags/*)
               if [ "$REF_NAME" != "v$version" ]; then
@@ -67,14 +77,19 @@ jobs:
               fi
               ;;
             refs/heads/main)
-              if gh release view "v$version" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-                  || git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
-                echo "v$version is already released: nothing to do"
-                version=""
-              fi
+              # A tag without a release: its own run releases it.
+              tag=$(git ls-remote --tags origin "refs/tags/v$version")
+              if [ -n "$tag" ]; then released=yes; fi
               ;;
             *) echo "::error::run it on main (not $REF_NAME)"; exit 1 ;;
           esac
+          if [ "$released" = yes ]; then
+            echo "v$version is already released or tagged: nothing to do"
+            version=""
+          elif [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" "v$version" | sort -V | tail -n 1)" != "v$version" ]; then
+            echo "::error::v$version is older than the newest release, $newest"
+            exit 1
+          fi
           echo "Releasing: ${version:-nothing}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -104,8 +119,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
+          # :latest is moved by the last job, once the release exists.
+          flavor: latest=false
           tags: |
-            type=raw,value=latest
             type=raw,value=${{ needs.plan.outputs.version }}
             type=sha,format=long
           labels: |
@@ -158,10 +174,41 @@ jobs:
             --notes "Concordance web: \`ghcr.io/$GITHUB_REPOSITORY_OWNER/concordance-web:$VERSION\`" \
             "out/$PLUGIN.koplugin.zip" out/plugin.json
 
-      # Last, so the updater only sees plugin.json once the zip is up.
-      - name: Point updater at it
+  # Last, what installed copies follow: only once the release is up. A job of
+  # its own, so that it can be run again by itself.
+  point:
+    needs: [plan, release]
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # An old run's job, run again after a newer release, mustn't go back.
+      - name: Check it's the newest
         run: |
           set -euo pipefail
+          releases=$(gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')
+          newest=$(printf '%s\n' "$releases" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          [ "$newest" = "v$VERSION" ] || { echo "::error::the newest release is $newest, not v$VERSION"; exit 1; }
+
+      - name: Point :latest at the image
+        run: docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
+
+      - name: Point updater at the release
+        run: |
+          set -euo pipefail
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p plugin.json -D out
           if ! gh release view "$PLUGIN" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$PLUGIN" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
               --target "$GITHUB_SHA" --title "Concordance updates" \

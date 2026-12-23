@@ -2774,9 +2774,10 @@ do -- reading a segment
     h, err, kind = Codec.readSegment(segment{ HEADER, BOOK, (EV:gsub('"page":1', '"page":1e999')), Codec.trailerLine(1, 1) })
     check(h == nil and err and kind == nil, "an infinite number makes the segment bad (" .. tostring(err) .. ")")
     local Segment = require("concordance/core/segment")
-    ran, h, err, kind = pcall(Segment.read, path, { major = 1, book = function() error("boom") end,
+    ran, h, err, kind = pcall(Segment.read, path, { major = 1, format = Codec.FORMAT,
+        versions = { [Codec.VERSION] = true }, book = function() error("boom") end,
         records = { e = function() return true end }, handler = "event", count = "events", before_book = "x" })
-    check(ran and h == nil and err and kind == nil, "a check that raises makes the segment bad (" .. tostring(err) .. ")")
+    check(ran and h == nil and err and err:find("boom", 1, true) and kind == nil, "a check that raises makes the segment bad (" .. tostring(err) .. ")")
 
     local d = device("BadDisk")
     ran, h, err, kind = S.withBadDisk(path, "read", function() return import(d, path) end)
