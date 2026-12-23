@@ -1000,6 +1000,32 @@ do
     check(#A:sidecar(M) == 1 and #B:sidecar(M) == 1 and B:sidecar(M)[1].text == "text 1.2.0", "removed, it stays removed")
 end
 
+for _, later in ipairs({ false, true }) do
+    -- An item with a removed record under its time and position (edited after
+    -- it had two), then another there with the same time: its own key.
+    local M = string.rep(later and "c4" or "c5", 16)
+    local A, B = newDev(later and "K7" or "K9"), newDev(later and "K8" or "K0")
+    A:open(M); A:highlight(1, 1, 0, 5); A:close()
+    B:open(M); B:highlight(1, 1, 0, 5); B:highlight(1, 2, 0, 5); B:close()
+    rounds(A, B, M, 5)
+    tick(10)
+    B:open(M); B:edit(B.ui.annotation.annotations[1], { note = "first" }); B:close()
+    rounds(A, B, M, 3)
+    B:open(M)
+    local second = deepcopy(B.ui.annotation.annotations[1])
+    second.note, second.datetime_updated = "second", later and "2099-01-01 00:00:00" or nil
+    table.insert(B.ui.annotation.annotations, 2, second)
+    B:close()
+    rounds(A, B, M, 3)
+    for name, dev in pairs({ A = A, B = B }) do
+        local notes = {}
+        for _, x in ipairs(dev:sidecar(M)) do notes[#notes + 1] = x.note end
+        table.sort(notes)
+        check(#dev:sidecar(M) == 3 and table.concat(notes, ",") == "first,second",
+            "two notes at one time and place, both kept on " .. name .. ": " .. table.concat(notes, ","))
+    end
+end
+
 do
     -- One device removes one of two while the other edits the other.
     local M = string.rep("c2", 16)

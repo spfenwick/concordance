@@ -124,7 +124,9 @@ unread: Athenæum's Unread button on a cloud book makes one
 (`Identity.setBookState`). KOReader has no unread status; a book without
 one is "new". So:
 
-- Closed books get their status removed (the rating and review stay).
+- Closed books get their status removed, and their progress on that device,
+  as ZenOS shows a book with only a percentage as being read (the rating,
+  the review and the place stay).
 - The open book keeps its status: it's being read. The clear is written
   once it's closed, unless it's been changed since.
 - Opening a book marked unread is reading it: KOReader's "reading" is then

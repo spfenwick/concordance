@@ -126,6 +126,77 @@ do
     check(not r.fatal and r.uploaded == 1 and r.downloaded == 1, "then the other\n" .. r.log)
 end
 
+-- Requests that fail, or answers without dates, while the lock is taken and
+-- given back. hook(opts, real): the answer instead.
+do
+    local real = Remote.request
+    local function with(hook, fn)
+        Remote.request = function(opts) return hook(opts, real) end
+        local got = { pcall(fn) }
+        Remote.request = real
+        assert(got[1], got[2])
+        return got[2], got[3], got[4], got[5]
+    end
+    local function failing(method)
+        return function(opts)
+            if opts.method == method and opts.url:find("sending.lock", 1, true) then return nil, "timeout" end
+            return real(opts)
+        end
+    end
+    for i, case in ipairs({ { "DELETE", "giving it back" }, { "GET", "reading it" }, { "MOVE", "taking it" } }) do
+        local method, what = case[1], case[2]
+        local root = "/failing" .. i
+        local kodir = base .. root
+        os.execute("mkdir -p " .. S.q(kodir .. "/settings/concordance") .. " " .. S.q(kodir .. "/styletweaks"))
+        local paths = Engine.paths(kodir)
+        Util.writeFile(paths.list, "/styletweaks/**\n")
+        Util.writeFile(kodir .. "/styletweaks/a.css", "1")
+        local function sync() return Engine.sync({ paths = paths, remote = remote(root), device = "Kobo" }) end
+        local hook = failing(method)
+        if method == "MOVE" then
+            -- Done, but the answer is lost.
+            hook = function(opts)
+                if opts.method == "MOVE" then real(opts) return nil, "timeout" end
+                return real(opts)
+            end
+        end
+        with(hook, sync)
+        check(onServer(root, "sending.lock"), what .. " failed: the lock is there")
+        if method ~= "DELETE" then with(function() return nil, "offline" end, sync) end
+        Util.writeFile(kodir .. "/styletweaks/a.css", "22")
+        local r = sync()
+        check(not r.fatal and r.uploaded > 0, what .. " failed: this device isn't kept waiting: " .. tostring(r.fatal))
+        check(not onServer(root, "sending.lock") and not Util.readFile(paths.lock), what .. " failed: gone afterwards")
+    end
+
+    local function without(...)
+        local names = { ... }
+        return function(opts)
+            local code, resp, body = real(opts)
+            if type(resp) == "table" then for _, name in ipairs(names) do resp[name] = nil end end
+            return code, resp, body
+        end
+    end
+    local function take(root, token)
+        local r = remote(root)
+        return r:startSending{ token = token, device = token, versioned = true }
+    end
+    for i, names in ipairs({ { "date" }, { "date", "last-modified" } }) do
+        local root = "/undated" .. i
+        local what = "without " .. table.concat(names, " and ") .. ": "
+        check(with(without(unpack(names)), function() return take(root, "aa") end), what .. "a lock")
+        local ok, err, device, undated = with(without(unpack(names)), function() return take(root, "bb") end)
+        check(not ok and err == "busy" and device == "aa", what .. "one in use isn't taken over")
+        check((undated == true) == (i == 2), what .. "whether its age can be told")
+        Remote.LOCK_STALE = -1
+        ok = with(without(unpack(names)), function() return take(root, "cc") end)
+        Remote.LOCK_STALE = 15 * 60
+        check((ok == true) == (i == 1), what .. "an old one is taken over only if it's known to be old")
+        local left = S.sh("ls -A " .. S.q(dav.dir .. root)):gsub("%s+$", "")
+        check(left == "sending.lock", what .. "nothing else left: " .. left)
+    end
+end
+
 dav.stop()
 os.execute("rm -rf " .. S.q(base))
 print(string.format("concordance settings (rclone): %d checks, %d failures", count, failures))

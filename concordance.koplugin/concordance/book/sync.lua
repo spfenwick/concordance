@@ -552,6 +552,13 @@ function BookSync:writeClosed(path)
         ds:saveSetting("summary", summary)
         dirty = true
         n = n + #summary_ops
+        -- Marked unread: with its progress left, ZenOS would show it as
+        -- being read.
+        if not summary.status then
+            for _, op in ipairs(summary_ops) do
+                if op.prop == "status" then ds:delSetting("percent_finished") end
+            end
+        end
     end
     if progress_op then
         if progress_op.value == nil then

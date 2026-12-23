@@ -17,8 +17,10 @@ Only where the server may not check opts.version and opts.create (WebDAV):
 
     remote:startSending(opts)           → true | nil, "busy" or error, device
         takes the lock if the server needs one (see WebDav:startSending)
+        remote.maybe_locked after an error: it may have taken it all the same
     remote:keepSending(now)             → true | nil, error: still ours?
-    remote:stopSending()                gives the lock back
+    remote:stopSending()                → whether it holds no lock any more
+        gives the lock back
 
 Logins come from KOReader's Cloud storage servers (settings/cloudstorage.lua).
 This runs in a separate process during a sync, so it doesn't touch the UI.
@@ -443,24 +445,27 @@ local function httpDate(text)
 end
 Remote.httpDate = httpDate
 
--- The lock on the server: its token and the device's name, and its age (nil
--- if the server gives no dates). Or nil and an error ("not_found").
+-- The lock on the server: its token and the device's name, when it was made
+-- or renewed (nil if the server doesn't say), and its age (nil without the
+-- server's time too). Or nil and an error ("not_found").
 function WebDav:readLock()
     local code, headers, body = self:send("GET", LOCK)
     if code == 404 then return nil, "not_found" end
     if code ~= 200 then return nil, "couldn't read the lock (" .. tostring(code or headers) .. ")" end
     local token, device = (body or ""):match("^([^\n]*)\n([^\n]*)")
     local now, made = httpDate(headers.date), httpDate(headers["last-modified"])
-    return { token = token or "", device = device or "", age = now and made and now - made or nil }
+    return { token = token or "", device = device or "", made = made, age = now and made and now - made or nil }
 end
 
 --- Before sending: checks that the server refuses writes over another
 -- version, and takes the lock if it doesn't. opts: token (new for each
--- sync), mine (the token of a sync of this device that was cut short, if
--- any), device (its name), versioned (false when the server gives files no
--- version). Returns true; or nil and "busy" with the other device's name,
--- or an error.
+-- sync), mine (a set: the tokens of syncs of this device that were cut
+-- short), device (its name), versioned (false when the server gives files no
+-- version). Returns true; or nil and "busy" with the other device's name
+-- (and true if the server doesn't say how old its lock is), or an error.
 function WebDav:startSending(opts)
+    self.maybe_locked = false
+    local mine = opts.mine or {}
     local ok, err = self:mkdirs("")
     if not ok then return nil, err end
     if opts.versioned then
@@ -479,21 +484,30 @@ function WebDav:startSending(opts)
         if not (code and code >= 200 and code <= 299) then
             return nil, "couldn't lock the folder (" .. tostring(code or resp) .. ")"
         end
+        self.maybe_locked = true -- even if the answer doesn't arrive
         code, resp = self:send("MOVE", tmp, { headers = { ["Destination"] = lock_url, ["Overwrite"] = "F" } })
         local moved = code and code >= 200 and code <= 299
-        if not moved then self:delete(tmp) end
         -- 423: another device's MOVE is under way.
         if not moved and code ~= 412 and code ~= 423 then
+            self:delete(tmp)
             return nil, "couldn't lock the folder (" .. tostring(code or resp) .. ")"
         end
         local lock, lock_err = self:readLock()
+        if lock and lock.made and not lock.age and not moved then
+            -- The server doesn't tell the time, but it has just dated this.
+            local tmp_code, headers = self:send("GET", tmp)
+            local now = tmp_code == 200 and httpDate(headers["last-modified"])
+            lock.age = now and now - lock.made or nil
+        end
+        if not moved then self:delete(tmp) end
         if not lock and lock_err ~= "not_found" then return nil, lock_err end
         if lock and lock.token == opts.token then
             self.lock = { token = opts.token, text = text, checked = os.time(), renewed = os.time() }
             return true
         elseif lock then
-            if lock.token ~= opts.mine and lock.age and lock.age <= Remote.LOCK_STALE then
-                return nil, "busy", lock.device
+            -- Of unknown age: it may well be in use.
+            if not mine[lock.token] and (not lock.age or lock.age <= Remote.LOCK_STALE) then
+                return nil, "busy", lock.device, not lock.made
             end
             self:delete(LOCK)
         end
@@ -522,9 +536,19 @@ function WebDav:keepSending(now)
     return true
 end
 
+--- After sending. False when the lock may still be on the server: its token
+-- must then be kept, or this device would wait for its own lock.
 function WebDav:stopSending()
-    if self.lock and self:keepSending(true) then self:delete(LOCK) end
+    local gone = true
+    if self.lock then
+        if self:keepSending(true) then
+            gone = self:delete(LOCK) == true
+        else
+            gone = self.lock == nil -- another device's now; or it couldn't be read
+        end
+    end
     self.lock = nil
+    return gone
 end
 
 -- Listing ------------------------------------------------------------------

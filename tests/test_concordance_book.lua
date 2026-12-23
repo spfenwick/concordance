@@ -951,6 +951,7 @@ do
     local pa = a:book("unread", { partial_md5_checksum = MD, doc_props = { title = "Unread" },
                                   summary = { status = "complete", rating = 4, modified = "2026-01-01" } })
     local pb = b:book("unread", { partial_md5_checksum = MD, doc_props = { title = "Unread" },
+                                  percent_finished = 0.5, last_xpointer = "/body/x",
                                   summary = { status = "complete", rating = 4, modified = "2026-01-01" } })
     a.sync:refresh(); a:run()
     b.sync:refresh(); b:run()
@@ -964,6 +965,8 @@ do
     b.sync:afterSync(nil); b:run()
     local sb = readSidecar(pb).summary
     check(sb.status == nil and sb.rating == 4, "B's closed book: status removed, rating kept")
+    check(readSidecar(pb).percent_finished == nil and readSidecar(pb).last_xpointer == "/body/x",
+        "and its progress, or ZenOS would show it as being read; the place kept")
     b.sync:refresh(); b:run()
     check(b.store:counts().outbox == 0 and b.store:counts().write == 0, "B: nothing echoed, nothing left to write")
 

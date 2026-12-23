@@ -293,6 +293,14 @@ for path, want in [
 check(f"/day/{TODAY + timedelta(days=1)}" not in c.get(f"/day/{TODAY}").text, "today's page has no next day")
 check("month=1969-11" not in c.get("/?month=1969-12").text, "the first month has no month before it")
 
+# With no readings at all, and with one on the last day there is.
+snap = main.snapshot
+for daily, day, want in [({}, TODAY, 200), ({}, TODAY + timedelta(days=1), 404), ({date.max: 60}, date.max, 200)]:
+    main.snapshot = lambda daily=daily: (*snap()[:4], daily, snap()[5])
+    r = c.get(f"/day/{day}")
+    check(r.status_code == want, f"/day/{day} with {len(daily)} days of reading: {want} (got {r.status_code})")
+main.snapshot = snap
+
 # Titles in a download's name ------------------------------------------------------------------
 
 r = c.get(f"/book/{A}/highlights.md")

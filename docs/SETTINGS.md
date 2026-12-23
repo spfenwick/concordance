@@ -121,7 +121,9 @@ WebDAV servers don't (rclone, for one): the sync finds out with a small
 test file, and then holds a lock while it sends, the file `sending.lock` in
 the sync folder. Another device syncing then is told to try again in a
 moment. A sync that was stopped leaves its lock: the same device just goes
-on at its next sync, others can after 15 minutes. **All devices need this
+on at its next sync, others can after 15 minutes (on a server that doesn't
+say when files were changed, only once `sending.lock` is deleted there by
+hand). **All devices need this
 version:** older ones neither check nor look for the lock.
 
 **Files only ever pulled** (lines starting with `<`, such as fonts) come

@@ -491,8 +491,10 @@ local settings_running = false
 -- Offers the restart when pulled settings wait for it, however the sync
 -- that pulled them ended.
 local function offerRestart(restart)
-    if restart or SettingsEngine.isPending(settingsPaths()) then
+    if SettingsEngine.isPending(settingsPaths()) then
         UIManager:askForRestart(_("Pulled settings are put in place when KOReader restarts."))
+    elseif restart then
+        UIManager:askForRestart(_("The new files are used after KOReader restarts."))
     end
 end
 
@@ -640,7 +642,7 @@ function Concordance:reportSettings(result, preview, previous)
     local log = result.log or ""
     if result.fatal then
         notify(result.fatal)
-        if not preview then offerRestart(previous and previous.restart) end
+        if not preview then offerRestart(result.restart) end
         return
     end
     if not preview and #(result.held or {}) > 0 then

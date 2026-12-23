@@ -425,10 +425,11 @@ async def day_page(request: Request):
     except ValueError:
         raise HTTPException(404, "Not a date")
     books, by_md5, _, annotations, daily, _ = snapshot()
-    last = max(date.today(), *daily)  # later than today: a device's clock is ahead
+    last = max((date.today(), *daily))  # later than today: a device's clock is ahead
     if not FIRST_DAY <= d <= last:
         raise HTTPException(404, "No reading then")
-    stats = await asyncio.to_thread(library.period_stats, ts(d), ts(d + timedelta(days=1)))
+    end = ts(d + timedelta(days=1)) if d < date.max else ts(d) + 86400
+    stats = await asyncio.to_thread(library.period_stats, ts(d), end)
     read = {}
     for md5, (secs, pages) in stats["by_md5"].items():
         b = by_md5.get(md5)

@@ -421,3 +421,77 @@ Test by comparing `library.py` with the Lua stores on the same database, as `tes
 1. **H7 (2):** after discarding pulled settings, should this device's older versions still be sent to the server, as the menu says now? The plan assumes not: it treats them as not yet pulled, so the next sync offers them again. *(Recommended: adopt the plan and update the menu text so discarding never silently deletes or overwrites server files.)*
 2. **H5:** should releases be signed? It protects against a taken-over GitHub release, at the cost of keeping a key. The plan leaves it out. *(Recommended: leave signing out for now and rely on pinning `manifest.url` to `https://github.com/<repo>/releases/download/`.)*
 3. **C3:** should copies already made be removed automatically? The plan assumes yes, for exact copies only. *(Recommended: yes—silently deduplicate exact copies with identical `datetime`, position, `text`, `note`, `color`, and `chapter`, preserving any copy whose note/color/text differs.)*
+
+---
+
+## Verification of Fixes
+
+Audited commits `df20b4f` through `7f6013c` at `f4c349f` (`v0.92.2`).
+
+- **`scripts/test.sh`:** 1,462 checks, 0 failures.
+- **`scripts/test-concordance.sh`:** 3,976 checks across all 15 suites, 0 failures.
+- **`concordance-web/tests/test_app.py`:** audited statically (`starlette` not installed on host).
+
+**Result:** **C1, C2, C4, H1–H6, H7 (2), H8–H10, H11 (1), H12–H16, M1, M4–M7, M9–M10, M12, M14, M16–M17, and Low 1–7** are verified fixed. The audit found **5 newly introduced bugs/regressions** and **2 remaining open items** below.
+
+### Newly introduced bugs / regressions
+
+1. **Web `/day/{day}` HTTP 500 when `daily` is empty (M2 regression)** — [main.py](../concordance-web/app/main.py#L428)
+   - `last = max(date.today(), *daily)` unpacks 0 arguments when `daily` is empty (fresh install or library with no `page_stat_data`), calling 1-arg `max(date.today())` → `TypeError: 'datetime.date' object is not iterable`.
+   - **Fix:** `last = max((date.today(), *daily))`, and guard `d < date.max` before `d + timedelta(days=1)` on line 431 in case a mis-set clock records `9999-12-31`.
+2. **`ann/keys.lua` tombstone reuse bypasses `taken(name)` (C3 edge-case bug)** — [keys.lua](../concordance.koplugin/concordance/ann/keys.lua#L254-L275)
+   - Line 256 (`if view[name] and view[name].deleted and not snap[name] then return name end`) skips `taken(name)` (lines 265–268), which checks whether `snap[e.time]` already holds an item at `e.pos`.
+   - After editing a joined `"T"`/`"T|P"` item (leaving `"T"` live and `"T|P"` tombstoned), a second non-identical highlight at `(T, P)` gets assigned `"T|P"`, causing it to either be silently deleted (when `upd <= tombstone.updated`) or merged into `"T"` while stranding the original unsynced.
+   - **Fix:** Define `first` and `taken` above line 256 and check `not taken(name)`.
+3. **Settings-sync WebDAV lock stolen when `Date` or `Last-Modified` is missing (H7 (1) bug)** — [remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L453-L454), [remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L495-L499)
+   - `if lock.token ~= opts.mine and lock.age and lock.age <= Remote.LOCK_STALE` falls through to `self:delete(LOCK)` whenever `lock.age` is `nil` (a server omitting `Date`/`Last-Modified` or using a non-RFC-1123 date), deleting another device's active lock.
+   - **Fix:** Treat missing `lock.age` as active (`not lock.age or lock.age <= Remote.LOCK_STALE`).
+4. **15-minute self-lockout if `stopSending()` fails over the network (H7 (1) bug)** — [engine.lua](../concordance.koplugin/concordance/settings/engine.lua#L1218-L1221), [remote.lua](../concordance.koplugin/concordance/settings/remote.lua#L525-L528)
+   - `engine.lua:1220` unconditionally runs `os.remove(lock_path)` even when `remote:stopSending()` fails to delete `sending.lock`, erasing `mine` so the same device locks itself out for `LOCK_STALE` (15 min) on retry.
+   - **Fix:** Have `stopSending()` return `true` only when no lock was held or deletion succeeded (or `404`), and remove `lock_path` only then.
+5. **Lost `result.restart` (and counts/conflicts) across retries for direct local files (H7 (1) bug)** — [engine.lua](../concordance.koplugin/concordance/settings/engine.lua#L1227), [engine.lua](../concordance.koplugin/concordance/settings/engine.lua#L1284)
+   - Direct files (`plugins/`, `patches/`, `fonts/`, `data/dict/`) installed or deleted in try 1 are recorded in `ctx.placed` and merged into `ctx.state` on try 2, so try 2 skips them—while line 1227 creates a fresh `result = newResult()`, silently losing `result.restart`, download/delete counts, and conflict entries from try 1.
+   - **Fix:** Preserve `result.restart`, counts, and conflicts for `ctx.placed` across retries.
+
+### Remaining open items & minor hardening nits
+
+- **M15 reading-sync parts (still open, as noted above):** `canRun` in [plugin.lua](../concordance.koplugin/concordance/plugin.lua#L998-L1002) still ignores `plugins_disabled.statistics`, and `Concordance.trigger` in [main.lua](../concordance.koplugin/main.lua#L188-L234) still runs both `annSync:scan` and `book/coll/hist:refresh` when only one is enabled and can strand `"Syncing…"` if Wi-Fi drops mid-refresh.
+- **M8 leftover:** `Identity.setBookState(uuid, { status = false })` still removes `summary.status` without deleting `percent_finished` in [book/sync.lua](../concordance.koplugin/concordance/book/sync.lua#L556-L567).
+- **H13 hardening:** [netjob.lua](../concordance.koplugin/concordance/sync/netjob.lua#L491-L508) (`readOwnMeta`) treats a `200 OK` corrupt/unparseable `meta.json` as `own_meta_known = true`, and [netjob.lua](../concordance.koplugin/concordance/sync/netjob.lua#L615) does not include `highest(def, names)` in the floor if `meta.json` lagged behind a pack.
+- **Web minor nits:** [cwa.py](../concordance-web/app/cwa.py#L105) (`parts.port or ...` treats `:0` as `80`/`443`); [settings.py](../concordance-web/app/settings.py#L37-L44) (`form_key()` check-then-update outside `self.lock`); [main.py](../concordance-web/app/main.py#L103) (`FORM_COOKIE not in request.cookies` misses an empty cookie value); [library.py](../concordance-web/app/library.py#L737) (`recorded` for `superseded` still includes withdrawn-only links).
+- **Intentionally kept as-is per Plan:** `snapshot()` in-place `Book.catalog` update (M3), `json.lua` nesting depth / array-`null` handling (M11), and the non-auth parts of M13.
+
+### Assessment of this section
+
+Checked against `f4c349f`. **All five bugs are valid**; the suggested fix for 3 needs changing, and those for 4 and 5 need widening. All five are in 0.92.2. "Reproduced" and "Read" are as in the first assessment. **Bugs 1 to 5 and M8 are now fixed**, each with a test that fails on `f4c349f`; see the end of this section.
+
+| # | Verdict | Checked | Priority | Notes |
+| --- | --- | --- | --- | --- |
+| **1** | Valid | Reproduced | 1 | Every `/day/…` page gives a 500 until there's a reading. With a reading dated 9999-12-31, that day's page does too. The suggested fix is right. |
+| **2** | Valid, rare | Reproduced | 2 | Both outcomes: the second highlight was removed on the device that made it; and with a later edit time, the first one's note was lost on the other device, leaving the two different. It needs two highlights made in the same second at the same place with different contents: in practice, a copy left by the old C3 bug and edited since. The suggested fix works: with it, both highlights survive on both devices and the annotation tests pass. |
+| **3** | Valid; change the fix | Reproduced | 2 | A second device took a lock in use. It needs a server that ignores `If-Match` and also leaves out a date; rclone sends both. **Treating a lock without an age as active would lock the folder for ever** once a device stops part way there, as nothing could tell that its lock is old. Instead, compare the lock's `Last-Modified` with that of the file just sent, when only `Date` is missing. With no usable dates at all, stay locked out but say so, naming `sending.lock` as the file to delete. |
+| **4** | Valid, wider | Reproduced | 1 | The next sync was refused by this device's own lock, "Another device (K4) is sending", for up to 15 minutes. **There's a second way in:** when the `MOVE` that takes the lock succeeds but reading it back fails, `send()` also forgets the token. The fix has to cover both: forget it only when the lock is known to be gone, or another device's. |
+| **5** | Valid | Reproduced | 1 | A plugin was installed on the first try, another device synced meanwhile, and the result had no restart and one download too few. The same happens when all five tries are used up, as that makes a new result too. So keep `restart`, the counts and the settled conflicts in `ctx`, outside the tries, and add them at the end in both cases. |
+
+The open items and nits:
+
+| Item | Verdict | Priority | Notes |
+| --- | --- | --- | --- |
+| M15 | Valid | 3 | As already noted under phase 6. `Plugin.statsPluginOff` does the right check already: `canRun` can use it. |
+| M8, `percent_finished` | Valid | 2 | Read. Missed in phase 2. ZenOS takes a book with a percentage but no status for one being read, so a book marked unread isn't shown as unread. The caller can't clear it: `setBook` skips `progress`. Remove it wherever a closed book's status is cleared. |
+| H13, corrupt `meta.json` | Valid; add a fallback | 3 | Read. Only treating it as unknown would stop this device's uploads for good, as the file is then never written again. Number from a listing of the device's folder instead, and write the file again. |
+| H13, listing in the floor | Valid | 3 | Read. The newest pack is never deleted and has a higher number than everything in it, so the highest number listed is a safe floor. It also answers the point above. It takes a device restored from a backup to matter. |
+| `cwa.py`, port 0 | No effect | – | Nothing can be reached on port 0. |
+| `settings.py`, `form_key()` | Not a bug today | – | Every page is an `async` function and calls it without waiting in between, so two can't run at once. |
+| `main.py`, empty cookie | Valid | 3 | Reproduced: no new cookie is sent, so forms are refused until it's cleared. Nothing in the app sets an empty one. |
+| `library.py`, `recorded` | Valid, rare | 3 | Read. A file whose only links were withdrawn can still count as replaced, hiding its highlights. Use the same set as `by_title` does. |
+| Kept as planned | Agreed | – | M3, M11 and M13. |
+
+**Fixed: 1 to 5 and M8.** Choices made on the way:
+
+- **3:** as in the table. On a server that gives no dates at all, a lock left by a stopped sync stays until this device syncs again or `sending.lock` is deleted by hand, and the message says so.
+- **4:** the tokens of all the locks that may still be on the server are kept, not only the last. That also covers a `MOVE` whose answer is lost.
+- **5:** the log keeps what earlier tries did, too. A sync that ends with an error now also asks for the restart, when it had put a plugin, patch, font or dictionary in place.
+- **M8:** only on devices where the book is closed, and the place in the book is kept.
+
+The other valid items (M15, H13, the empty cookie and `recorded`) are still open.

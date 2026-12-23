@@ -253,18 +253,20 @@ function Keys.assign(entries, view, alias, prev, observed, kind)
             -- the time alone if nothing else has it; else with the position.
             each(function(e)
                 local name = e.time .. "|" .. e.pos
-                if view[name] and view[name].deleted and not snap[name] then return name end
+                -- Not when the item there is under the time alone: the two
+                -- keys would then be taken for one item.
+                local first = snap[e.time]
+                local function taken(key)
+                    return snap[key] or alias[key]
+                        or (key == name and first and (first.pos or AnnFormat.positionKey(first.item, kind)) == e.pos)
+                end
+                if view[name] and view[name].deleted and not taken(name) then return name end
                 if alone and e.time ~= "" then
                     if #live == 0 and not view[e.time] then return e.time end
                     -- The first look at a book: likely the item recorded
                     -- there, adjusted or removed elsewhere. Later on, it's
                     -- another one (the record's was never here, or has gone).
                     if not observed and (#live == 0 or view[e.time]) then return e.time end
-                end
-                local first = snap[e.time]
-                local function taken(key)
-                    return snap[key] or alias[key]
-                        or (key == name and first and (first.pos or AnnFormat.positionKey(first.item, kind)) == e.pos)
                 end
                 local key, n = name, 1
                 while taken(key) do

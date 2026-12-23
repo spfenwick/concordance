@@ -426,7 +426,7 @@ function Engine.paths(kodir)
         log = state .. "/last.log",
         apply_log = state .. "/apply.log",
         cache = kodir .. "/cache/concordance/settings-cache.tsv",
-        lock = state .. "/lock", -- the token of a lock on the server, while sending
+        lock = state .. "/lock", -- the tokens of locks this device may have on the server
     }
 end
 
@@ -646,6 +646,19 @@ local function fetch(ctx, path, kind)
     return true, nil, hash
 end
 
+-- Notes a change already made here (not one waiting for a restart), counted
+-- in result[count]. If the sync starts again, the next try finds nothing to
+-- do for it, and the result still has to tell of it.
+local function doneHere(ctx, path, count, line, conflict)
+    local staged, restart = Engine.behaviour(path)
+    if staged or ctx.preview then return end
+    local done = ctx.done
+    done[count] = done[count] + 1
+    if restart then done.restart = true end
+    if conflict then table.insert(done.conflicts, conflict) end
+    table.insert(done.lines, line)
+end
+
 local function pulledSay(path)
     local staged = Engine.behaviour(path)
     return "  ↓ " .. path .. (staged and " (at the next start)" or "")
@@ -715,6 +728,7 @@ local function syncTwoWay(ctx, result, L, R)
                 local ok, err = pull(path, r)
                 if ok then
                     result.downloaded = result.downloaded + 1
+                    doneHere(ctx, path, "downloaded", pulledSay(path))
                     newB[path] = r.h
                 else
                     fail(result, path, err)
@@ -739,6 +753,7 @@ local function syncTwoWay(ctx, result, L, R)
                 end
                 if restart then result.restart = true end
                 result.deleted_here = result.deleted_here + 1
+                doneHere(ctx, path, "deleted_here", "  ✕ " .. path .. " (deleted on another device)")
             end
         elseif rh == b then
             -- Changed here only.
@@ -807,6 +822,7 @@ local function syncTwoWay(ctx, result, L, R)
                 local ok, err = pull(path, r)
                 if ok then
                     result.downloaded = result.downloaded + 1
+                    doneHere(ctx, path, "downloaded", pulledSay(path), lh and conflict)
                     newB[path] = r.h
                 else
                     fail(result, path, err)
@@ -943,6 +959,7 @@ local function syncPullOnly(ctx, result, rules, L)
             local ok, err, hash = fetch(ctx, path, "pull")
             if ok then
                 result.downloaded = result.downloaded + 1
+                doneHere(ctx, path, "downloaded", pulledSay(path))
                 local _, restart = Engine.behaviour(path)
                 if restart then result.restart = true end
                 if hash then
@@ -1189,25 +1206,30 @@ end
 local function send(ctx, result)
     local remote, lock_path = ctx.remote, ctx.paths.lock
     if remote.startSending then
-        local mine = (readFile(lock_path) or ""):match("^%x[%w-]*")
+        local before, mine = readFile(lock_path) or "", {}
+        for t in before:gmatch("%x[%w-]*") do mine[t] = true end
         local token = newToken()
         -- Known here first: a sync that's stopped leaves its lock on the
         -- server, and the next one may then take it over at once.
-        local wrote, werr = writeFile(lock_path, token .. "\n")
+        local wrote, werr = writeFile(lock_path, token .. "\n" .. before)
         if not wrote then
             result.fatal = "Couldn't write in Concordance's folder: " .. tostring(werr)
             return nil
         end
-        local ok, err, device = remote:startSending{
+        local ok, err, device, undated = remote:startSending{
             token = token, mine = mine, device = ctx.device,
             versioned = not ctx.had_manifest or ctx.manifest_version ~= nil,
         }
         if not ok then
-            if mine then writeFile(lock_path, mine .. "\n") else os.remove(lock_path) end
+            -- After an error the lock may be on the server all the same.
+            if err == "busy" or not remote.maybe_locked then
+                if next(mine) then writeFile(lock_path, before) else os.remove(lock_path) end
+            end
             if err == "busy" then
                 result.fatal = "Another device" .. (device and device ~= "" and " (" .. device .. ")" or "")
-                    .. " is sending its settings. Try again in a moment. (If its sync was stopped part way,"
-                    .. " this can take " .. math.floor(Remote.LOCK_STALE / 60) .. " minutes.)"
+                    .. " is sending its settings. Try again in a moment. (If its sync was stopped part way, "
+                    .. (undated and "delete the file sending.lock from the settings folder on the server.)"
+                        or "this can take " .. math.floor(Remote.LOCK_STALE / 60) .. " minutes.)")
             else
                 result.fatal = "Couldn't send the files: " .. tostring(err)
             end
@@ -1216,8 +1238,7 @@ local function send(ctx, result)
     end
     local ok, again = pcall(sendAll, ctx, result)
     if remote.stopSending then
-        remote:stopSending()
-        os.remove(lock_path)
+        if remote:stopSending() then os.remove(lock_path) end
     end
     if not ok then error(again, 0) end
     return again
@@ -1375,6 +1396,20 @@ end
 
 local TRIES = 5
 
+-- What a try has already done here (see doneHere).
+local function newDone()
+    return { downloaded = 0, deleted_here = 0, restart = false, conflicts = {}, lines = {} }
+end
+
+-- Adds what was done in an earlier try, before to's own.
+local function addDone(to, done)
+    to.downloaded = to.downloaded + done.downloaded
+    to.deleted_here = to.deleted_here + done.deleted_here
+    to.restart = to.restart or done.restart
+    for i, c in ipairs(done.conflicts) do table.insert(to.conflicts, i, c) end
+    for i, line in ipairs(done.lines) do table.insert(to.lines, i, line) end
+end
+
 --- How a conflict can be settled (opts.resolve).
 Engine.RESOLVE = { server = true, here = true, newest = true }
 
@@ -1407,14 +1442,22 @@ function Engine.sync(ctx, opts)
         result.fatal = "Pulled settings are waiting for a restart."
     else
         ctx.placed, ctx.corrected, ctx.sent, ctx.look_at_all = {}, {}, {}, false
+        local earlier = newDone() -- by the tries before the last
         for _ = 1, TRIES do
+            ctx.done = newDone()
             result = runOnce(ctx)
             if result ~= "retry" then break end
+            addDone(ctx.done, earlier)
+            earlier = ctx.done
         end
         if result == "retry" then
             result = newResult()
             result.fatal = "Another device kept syncing at the same time. Try again in a moment."
+        elseif result.fatal then
+            -- Only for what's in place: the rest is pulled again.
+            result.restart = ctx.done.restart or result.pending
         end
+        addDone(result, earlier)
     end
     local header = os.date("%Y-%m-%d %H:%M:%S") .. (opts.preview and " preview" or " sync")
     result.log = header .. "\n" .. table.concat(result.lines, "\n")

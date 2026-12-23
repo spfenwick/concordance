@@ -682,6 +682,49 @@ do
     check(points > 30, "B syncs at every point of A's sync: " .. points)
 end
 
+-- What a try has put in place is still told of when the sync starts again,
+-- or gives up: a plugin pulled, one deleted, a conflict settled.
+for _, kind in ipairs({ "once", "always" }) do
+    local dir = base .. "/again-" .. kind
+    local function newRemote() return Remote.new({ type = "folder", address = dir, versioner = md5 }, ROOT) end
+    local function rsync(dev, remote, opts)
+        return Engine.sync({ paths = dev.paths, remote = remote or newRemote(), device = dev.name }, opts)
+    end
+    local X, Y = device("RX" .. kind), device("RY" .. kind)
+    write(X.paths.list, "/plugins/**\n/styletweaks/**\n")
+    write(X.kodir .. "/plugins/old.koplugin/main.lua", "old")
+    write(X.kodir .. "/styletweaks/both.css", "0")
+    rsync(X)
+    rsync(Y)
+    os.remove(X.kodir .. "/plugins/old.koplugin/main.lua")
+    write(X.kodir .. "/plugins/new.koplugin/main.lua", "new")
+    write(X.kodir .. "/styletweaks/both.css", "X's")
+    rsync(X)
+    write(Y.kodir .. "/styletweaks/both.css", "Y's edit")
+    write(Y.kodir .. "/styletweaks/mine.css", "mine")
+    -- X changes the file list just before Y checks it again.
+    local remote, lists = newRemote(), 0
+    local get = remote.get
+    remote.get = function(self, path, ...)
+        if path == "manifest.tsv" then
+            lists = lists + 1
+            if lists % 2 == 0 and (lists == 2 or kind == "always") then
+                write(X.kodir .. "/styletweaks/x" .. lists .. ".css", "x")
+                rsync(X)
+            end
+        end
+        return get(self, path, ...)
+    end
+    r = rsync(Y, remote, { resolve = "server" })
+    check((r.fatal ~= nil) == (kind == "always"), kind .. ": " .. tostring(r.fatal))
+    check(r.restart, kind .. ": a restart is still asked for\n" .. r.log)
+    -- The plugin, both.css and what X added before each new try.
+    check(r.downloaded == (kind == "once" and 3 or 6) and r.deleted_here == 1,
+        kind .. ": counted once each: " .. r.downloaded .. ", " .. r.deleted_here .. "\n" .. r.log)
+    check(#r.conflicts == 1 and r.conflicts[1].path == "styletweaks/both.css", kind .. ": the conflict too: " .. #r.conflicts)
+    check(r.log:find("new.koplugin", 1, true), kind .. ": and in the log")
+end
+
 -- Discarding pulled settings: files new here, changed and deleted.
 do
     local dir = base .. "/discard"
@@ -980,7 +1023,7 @@ end
 
 -- Whether the server checks versions; if it doesn't, a lock.
 do
-    local start = { token = "aa11", mine = "bb22", device = "Kobo", versioned = true }
+    local start = { token = "aa11", mine = { bb22 = true }, device = "Kobo", versioned = true }
     local function dates(age)
         return { date = "Wed, 01 Mar 2028 00:10:00 GMT",
             ["last-modified"] = age == 0 and "Wed, 01 Mar 2028 00:10:00 GMT" or "Tue, 29 Feb 2028 23:50:00 GMT" }
@@ -997,7 +1040,7 @@ do
     check(not dav:keepSending(true), "noticed when another device has taken it")
     local function taken(owner, age)
         requests, dav.lock = {}, nil
-        responses = { { 201 }, { 204 }, { 201 }, { 412 }, { 204 }, { 200, body = owner .. "\nKindle\n", headers = dates(age) },
+        responses = { { 201 }, { 204 }, { 201 }, { 412 }, { 200, body = owner .. "\nKindle\n", headers = dates(age) }, { 204 },
             { 204 }, { 201 }, { 201 }, { 200, body = "aa11\nKobo\n", headers = dates(0) } }
         return dav:startSending(start)
     end
