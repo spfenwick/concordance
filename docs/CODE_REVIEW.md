@@ -641,7 +641,7 @@ Full-repository review at `08b195c` covering `concordance.koplugin`, `concordanc
 
 ### Assessment of the follow-up review
 
-Checked against `08b195c`. "Reproduced", "Read" and the priorities are as in the first assessment. **H1 to H5, M7, M11, M13, M14, M15, M20 and L4 are now fixed**; see the end of this section.
+Checked against `08b195c`. "Reproduced", "Read" and the priorities are as in the first assessment. **H1 to H5, M3, M5, M7 to M9, M11, M13 to M16, M20, L4 and L7 are now fixed**; see the end of this section.
 
 **Result:** most are real, but the severities are too high. Only **R2-H1** can lose something of the user's, and it's worse than stated. The other five High findings are about tests, the release workflow and a developer tool: Medium or Low. Fix first: R2-H1, R2-M11 and R2-M15.
 
@@ -707,7 +707,7 @@ Checked against `08b195c`. "Reproduced", "Read" and the priorities are as in the
 3. **Next:** M3, M5, M8, M9, M16, L7, and what's still open from before (M15's reading sync parts, H13, the empty cookie and `recorded`).
 4. The rest when working on that code.
 
-**Decided (R2-M9):** when a kind is off in "What to sync", changes made meanwhile are still recorded, and sent once it's on again. Nothing is applied and no deletions are asked about while it's off. Not done yet: it's in step 3.
+**Decided (R2-M9):** when a kind is off in "What to sync", changes made meanwhile are still recorded, and sent once it's on again. Nothing is applied and no deletions are asked about while it's off. Done in step 3.
 
 **Fixed: step 1.** Each has a test that fails on `08b195c`, except M11, which was checked by eye in Firefox, and the device name in L4. Choices made on the way:
 
@@ -727,3 +727,13 @@ Checked against `08b195c`. "Reproduced", "Read" and the priorities are as in the
 - **M20:** `test-concordance.sh` removes the folder it made, unless a test failed. `$LUA` is used everywhere, and the syntax check covers the tools, the ingester and the tests.
 
 The release workflow's version checks were run against stand-ins for `gh` and `git`. The workflow itself is only proven by the next release.
+
+**Fixed: step 3.** Each has a test that fails on `8eb9421`. This also closes what was open from before (M15's reading sync parts, H13, the empty cookie and `recorded`). Choices made on the way:
+
+- **M3:** the other versions are only marked. They're written after the next sync, like changes from other devices.
+- **M8:** as in `sync/webdav.lua`, properties the server says it doesn't have are left out too.
+- **M9:** the check is in the parts that apply and ask, not in `main.lua`'s hooks, so it also holds for work already under way. The menu's "Removed highlights waiting for you" is hidden while highlights are off.
+- **M15 (reading sync):** the history is only read for highlights when they're on, and collections and the history only looked at when book data is. Changed sidecars are still read with book data off: the changes are kept for later, and highlights need to know the books' files to match versions of a book. "Syncing…" goes away before KOReader asks for Wi-Fi.
+- **M16:** another username drops the catalog and covers, as another address does. Otherwise the catalog is read again and the old one shown meanwhile.
+- **L7:** only exactly "N/A", as KOReader writes it.
+- **H13:** when a device's own `meta.json` is damaged, its folder is listed, the highest number there is used, and the file is written again with it, so that other devices look past a gap. The listing isn't used when the file can be read. That was tried: one stray `seg-900` made the device go on at 901, and the others missed what it sent until their next full listing. It isn't needed either, as `meta.json` is written with a pack's number before a later sync deletes what the pack holds. What's left is a file that can never be written while deletions work.

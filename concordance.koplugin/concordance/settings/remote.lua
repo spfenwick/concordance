@@ -294,6 +294,11 @@ end
 
 function Dropbox:list(rel)
     local prefix = self:path(rel)
+    -- Below the folder: the part after as many folders as it has. Not by
+    -- comparing names: Dropbox ignores case, so the folder may be spelled
+    -- differently, and lower() leaves É as it is.
+    local _, depth = prefix:gsub("/", "")
+    local below = "^" .. ("/[^/]*"):rep(depth) .. "/(.+)$"
     local code, data, body = self.api:rpc("files/list_folder", { path = prefix, recursive = true })
     if code == 409 and DropboxApi.isNotFound(summary(data, body)) then return {} end
     local files = {}
@@ -303,10 +308,9 @@ function Dropbox:list(rel)
             return nil, "listing failed (" .. tostring(code) .. ") " .. summary(data, body)
         end
         for _, entry in ipairs(data.entries or {}) do
-            local path = entry.path_display or ""
-            -- Dropbox ignores case, so the folder may be spelled differently.
-            if entry[".tag"] == "file" and path:sub(1, #prefix):lower() == prefix:lower() then
-                files[path:sub(#prefix + 2)] = {
+            local path = entry[".tag"] == "file" and (entry.path_display or ""):match(below)
+            if path then
+                files[path] = {
                     size = tonumber(entry.size), fp = entry.content_hash or entry.rev,
                 }
             end
@@ -587,7 +591,19 @@ end
 -- A property's text, if it has any.
 local function tag(block, name)
     local text = block:match("<[^>]-" .. name .. "[^>]*>(.-)</[^>]-" .. name .. ">")
-    if text and text:find("%S") then return xmlText(text) end
+    text = text and text:match("^%s*(.-)%s*$") -- some servers indent the text too
+    if text and text ~= "" then return xmlText(text) end
+end
+
+-- A listing's entry without what says nothing about the file: properties
+-- the server doesn't have for it (a propstat that isn't 2xx), and empty ones
+-- (<getetag/>), which would have the text up to the next closing tag.
+local function dropEmpty(block)
+    block = block:gsub("<[%w_.-]*:?propstat[%s>].-</[%w_.-]*:?propstat>", function(propstat)
+        local code = propstat:match("status[^>]*>%s*HTTP/%S+%s+(%d+)")
+        if code and code:sub(1, 1) ~= "2" then return "" end
+    end)
+    return (block:gsub("<[%w_.-]*:?get%a+[^>]*/>", ""))
 end
 
 -- What the server said, briefly, for an error message.
@@ -614,6 +630,7 @@ function WebDav:listInto(rel, files, base_len, depth)
         .. joinPath(self.root, rel)
     folder = folder:gsub("/+$", "")
     for block in body:gmatch("<[^>]-response[^>]*>(.-)</[^>]-response>") do
+        block = dropEmpty(block)
         local href = tag(block, "href")
         if href then
             href = decodePath((href:gsub("^%a+://[^/]+", ""))):gsub("/+$", "")

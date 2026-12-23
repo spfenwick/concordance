@@ -58,6 +58,13 @@ end
 function BookSync:_DocSettings() return self:_mod("docsettings", "docsettings") end
 function BookSync:_lfs() return self:_mod("lfs", "libs/libkoreader-lfs") end
 
+--- Whether this kind is on in "What to sync" (deps.enabled; on without it).
+-- While it's off, changes made here are still recorded, and sent once it's
+-- on again, but nothing is applied and nothing is asked.
+function BookSync:_enabled()
+    return self.deps.enabled == nil or self.deps.enabled() == true
+end
+
 function BookSync:_readerUI()
     if self.deps.readerUI then return self.deps.readerUI() end
     local ok, ReaderUI = pcall(require, "apps/reader/readerui")
@@ -478,6 +485,7 @@ end
 function BookSync:apply(ui, force)
     local book, why = self:bookOf(ui)
     if not book then return nil, why end
+    if not self:_enabled() then return nil, "off" end
     if not force and self:_busy(ui) then return nil, "busy" end
     local store = self.deps.store
     local values = self:readOpen(ui, book)
@@ -695,7 +703,7 @@ end
 function BookSync:writeAll(done)
     -- ZenOS's incognito mode drops sidecar writes: wait until it's off
     -- (the changes stay to do; the next sync writes them).
-    if self:_incognito() then return false end
+    if self:_incognito() or not self:_enabled() then return false end
     if self.writing then return false end
     local lfs, DocSettings
     local paths = self:_start("writing", function()
@@ -707,7 +715,7 @@ function BookSync:writeAll(done)
     if not paths then return false end
     local total = 0
     self:_eachFile(paths, function(path)
-        if self:_incognito() then return end -- turned on since: left to do
+        if self:_incognito() or not self:_enabled() then return end -- changed since: left to do
         if lfs.attributes(path, "mode") ~= "file" then
             self.deps.store:forgetFile(path)
         elseif DocSettings:hasSidecarFile(path) then

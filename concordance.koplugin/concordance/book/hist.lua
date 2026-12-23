@@ -59,6 +59,13 @@ function HistSync.new(deps)
     return self
 end
 
+--- Whether this kind is on in "What to sync" (deps.enabled; on without it).
+-- While it's off, changes made here are still recorded, and sent once it's
+-- on again, but nothing is applied and nothing is asked.
+function HistSync:_enabled()
+    return self.deps.enabled == nil or self.deps.enabled() == true
+end
+
 function HistSync:_lfs() return self.deps.lfs or require("libs/libkoreader-lfs") end
 
 function HistSync:_isFile(path)
@@ -200,6 +207,7 @@ end
 -- while a menu or dialog is open (KOReader's History view keeps its own
 -- copy). Returns the number of entries changed, or nil and why.
 function HistSync:apply(force, unless)
+    if not self:_enabled() then return nil, "off" end
     if not force and not self:_idle() then
         -- Waiting: ZenOS can show them meanwhile (worked out once per sync).
         if self.pending_stale then

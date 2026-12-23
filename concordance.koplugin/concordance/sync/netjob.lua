@@ -29,7 +29,8 @@ With a transport (see sync/webdav.lua and sync/dropbox.lua) rooted at
 A device writes the first number not in use above the highest one it has
 used itself (seen here, or, for a device restored from a backup, the
 highest packed one its meta.json gives, which is read before any upload; if
-that fails, nothing is uploaded in that sync): never a lower free one, as a
+that fails, nothing is uploaded in that sync; if it's damaged, the highest
+one in its folder counts instead): never a lower free one, as a
 number once used may have been imported by others even if its segment has
 since gone into a pack (and been deleted). So numbers stay contiguous, and
 readers can ask for "the next one" by name; a reader that finds a gap (the
@@ -487,6 +488,7 @@ function NetJob.run(params, transport, report)
             if e.name == "meta.json" then own_meta_known = false end
         end
     end
+    local own_meta_damaged = false
     -- True when it was read, or there's none; else nil and why.
     local function readOwnMeta()
         local path = params.tmp_dir .. "/own-meta.json.part"
@@ -499,6 +501,24 @@ function NetJob.run(params, transport, report)
             for k, v in pairs(meta.packed) do
                 if type(v) == "number" then packed_floor[k] = v end
             end
+        end
+        if ok and type(meta) ~= "table" then
+            -- Damaged: what was packed is worked out from the folder instead.
+            -- The newest pack is never deleted, so nothing was ever numbered
+            -- above the highest file there. Written again below, so that
+            -- readers look past the gap this can leave.
+            local entries = listings[own_id]
+            if not entries then
+                local lerr
+                entries, lerr = transport:list(own)
+                if not entries then return nil, "meta.json is damaged; listing own folder: " .. tostring(lerr) end
+            end
+            local names = listedNames(entries)
+            for id, def in pairs(NetJob.STREAMS) do
+                local top = highest(def, names)
+                if top > (packed_floor[id] or 0) then packed_floor[id] = top end
+            end
+            own_meta_damaged = true
         end
         if ok or gcode == 404 then
             own_meta_known = true
@@ -541,7 +561,7 @@ function NetJob.run(params, transport, report)
         if has_meta then ok, merr = readOwnMeta() end
         if not ok then
             segErr(merr) -- not written either: it could lower the packed numbers
-        elseif (not has_meta or params.rewrite_meta) and params.meta_path then
+        elseif (not has_meta or own_meta_damaged or params.rewrite_meta) and params.meta_path then
             writeOwnMeta()
         end
     elseif params.rewrite_meta and params.meta_path then
@@ -630,6 +650,7 @@ function NetJob.run(params, transport, report)
             update("uploaded")
         end
     end
+    if own_meta_damaged and not result.meta_written and params.meta_path then writeOwnMeta() end
 
     -- 4. Downloads, oldest first per device
     local budget = params.max_download_bytes or math.huge

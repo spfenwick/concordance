@@ -47,6 +47,13 @@ function CollSync.new(deps)
     return self
 end
 
+--- Whether this kind is on in "What to sync" (deps.enabled; on without it).
+-- While it's off, changes made here are still recorded, and sent once it's
+-- on again, but nothing is applied and nothing is asked.
+function CollSync:_enabled()
+    return self.deps.enabled == nil or self.deps.enabled() == true
+end
+
 function CollSync:_mod(dep, name)
     if self.deps[dep] then return self.deps[dep] end
     return require(name)
@@ -438,6 +445,7 @@ end
 function CollSync:apply(force, only)
     if not force and not self:_idle() then return nil, "busy" end
     self:observe()
+    if not self:_enabled() then return nil, "off" end
     local store = self.deps.store
     local rc = self:_rc()
     if not rc.coll then return 0 end

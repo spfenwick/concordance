@@ -110,7 +110,7 @@ Tools → Concordance, in the file browser and the reader:
 | Item | What it does |
 | --- | --- |
 | Server: *name* | Where your data is kept: **Set up…** (the setup wizard), the server, and **Folder on server** |
-| What to sync | **Reading statistics**, **Highlights, notes and bookmarks**, **Book status, collections and history**, all on by default. Each applies to every sync |
+| What to sync | **Reading statistics**, **Highlights, notes and bookmarks**, **Book status, collections and history**, all on by default. Each applies to every sync. While highlights or book data are off, your changes are still noted and sent once they're on again; nothing from other devices is put into your books |
 | Status: synced … | When it last synced, or what's wrong. Opens the Status page (server, last syncs and errors, devices seen, books in several versions) with **Sync now** |
 | Settings sync → Sync now / Preview changes / Log | Settings sync |
 | More → Turn on Wi-Fi for automatic syncs | Off by default |

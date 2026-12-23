@@ -198,7 +198,7 @@ function Concordance.trigger(reason, what, interactive, scanned, refreshed)
         end
     end
     if interactive and NetworkMgr:isConnected() then showProgress(what) end
-    if what.ann and not scanned and Plugin.annotationsNeedScan() then
+    if what.ann and not scanned and Plugin.syncHighlights() and Plugin.annotationsNeedScan() then
         -- Before the first sync of highlights and bookmarks: read the
         -- reading history, so books not opened since get sent too.
         if Plugin.annSync():scan(function() Concordance.trigger(reason, what, interactive, true) end) then return end
@@ -206,9 +206,12 @@ function Concordance.trigger(reason, what, interactive, scanned, refreshed)
     if what.ann and not refreshed then
         -- Book data changed in the file browser (status, rating, metadata):
         -- read the sidecars that changed since last time.
+        -- With book data off too: it's recorded for when it's on again, and
+        -- highlights need the books' files, to match versions of a book.
         -- And find the books in collections and the history (their MD5s),
         -- the first time many.
         if Plugin.bookSync():refresh(function()
+            if not Plugin.syncBooks() then return Concordance.trigger(reason, what, interactive, true, true) end
             Plugin.collSync():refresh(function()
                 Plugin.histSync():refresh(function() Concordance.trigger(reason, what, interactive, true, true) end)
             end)
@@ -220,6 +223,8 @@ function Concordance.trigger(reason, what, interactive, scanned, refreshed)
     local engine = Plugin.engine()
     if interactive and not engine.running and not NetworkMgr:isConnected() then
         -- Asked for by the user: do what KOReader does for other network actions.
+        -- Wi-Fi can have dropped since the message went up, and may not come back.
+        hideProgress()
         NetworkMgr:runWhenConnected(function()
             showProgress(what)
             engine:request(reason, opts)
@@ -943,6 +948,7 @@ function Concordance:editRoot(touchmenu_instance)
 end
 
 local function heldCount()
+    if not Plugin.syncHighlights() then return 0 end -- asked about once they're on again
     local ok, n = pcall(function() return #Plugin.annStore():held() end)
     return ok and n or 0
 end

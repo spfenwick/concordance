@@ -386,4 +386,21 @@ do
     check(c.rc:has("favorites", v2), "the other version goes into the collection too")
 end
 
+do -- book data off: changes here are recorded, nothing from elsewhere applied
+    local x, y = newDev("off-x"), newDev("off-y")
+    local x1, y1, y2 = x:book("one"), y:book("one"), y:book("two")
+    x:opened(x1); y:opened(y1); y:opened(y2)
+    x.rc:put("Sci-fi", x1)
+    x:before(); y:before(); x:send(y)
+    local on = false
+    y.sync.deps.enabled = function() return on end
+    y.rc:put("Mine", y2)
+    y.sync:onBookOpened(digest(S.readFile(y1)))
+    check(not y.rc:has("Sci-fi", y1), "off: opening a book doesn't put it in collections from elsewhere")
+    on = true
+    check(y:send(x) > 0, "off: a collection made here is recorded")
+    y:after()
+    check(y.rc:has("Sci-fi", y1), "on again: applied")
+end
+
 S.finish("concordance collection tests")

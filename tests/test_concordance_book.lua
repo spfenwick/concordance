@@ -502,6 +502,31 @@ do
     check(s.status == "abandoned" and s.rating == nil, "B's status and cleared rating reach A's version")
     check(a.store:counts().outbox == 0 and a.store:counts().write == 0, "nothing echoed back from A")
 
+    -- Both versions on one device: a change in one is written into the other.
+    do
+        local px = b:book("saga-x", { partial_md5_checksum = X, doc_props = props,
+                                      summary = { status = "abandoned", modified = "2026-04-01" } })
+        b.sync:refresh(); b:run()
+        b.sync:writeAll(); b:run()
+        check(b.store:counts().write == 0, "both versions alike: nothing to write")
+        tick(100)
+        data = readSidecar(px)
+        data.summary = { status = "complete", rating = 5, modified = "2026-05-01" }
+        writeSidecar(px, data)
+        lfs.touch(sdrDir(px) .. "/metadata.epub.lua", clock, clock)
+        b.sync:refresh(); b:run()
+        check(b.store:counts().write == 1, "changed in one version: the other to write (" .. b.store:counts().write .. ")")
+        local on = false
+        b.sync.deps.enabled = function() return on end
+        check(b.sync:writeAll() == false, "not while book data is off")
+        on = true
+        b.sync:writeAll(); b:run()
+        s = readSidecar(pb).summary
+        check(s.status == "complete" and s.rating == 5 and b.store:counts().write == 0, "written: "
+            .. tostring(s.status) .. ", " .. tostring(s.rating))
+        b.sync.deps.enabled = nil
+    end
+
     -- A clear isn't lost when the book's own MD5 already holds an older clear.
     tick(100)
     local MP, MQ = string.rep("3", 32), string.rep("4", 32)

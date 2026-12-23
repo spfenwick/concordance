@@ -106,6 +106,9 @@ check(main.FORM_COOKIE in c.cookies and "httponly" in browser().get("/").headers
 check("secure" in TestClient(main.app, base_url="https://testserver").get("/").headers["set-cookie"].lower(), "Secure over HTTPS")
 check(main.Settings(DATA / "settings.json").form_key() == main.settings.form_key(), "tokens outlive a restart")
 main.settings.update(cwa_username="")
+e = browser()
+r = e.get("/settings", headers={"Cookie": f"{main.FORM_COOKIE}="})
+check(main.FORM_COOKIE in r.headers.get("set-cookie", ""), "an empty cookie is replaced")
 
 # Settings: the login only goes to the server it was given for --------------------------------
 
@@ -247,6 +250,19 @@ main.settings.update(cwa_url=first)
 crawl_and(remove_and_fail)
 check(cwa.last_error == "", f"nor the old server's errors ({cwa.last_error})")
 main.settings.update(cwa_url=first)
+cwa.refresh_catalog()
+
+# Saved again for the same server.
+check(cwa.by_uuid and not cwa.catalog_due(), "the catalog has just been read")
+r = save(cwa_url=first, cwa_username="reader", cwa_password="secret")
+check("notice=Connected" in r.headers.get("location", "") and cwa.catalog_due() and cwa.by_uuid,
+      "saved again: the catalog is read again, what's there kept meanwhile")
+cwa.refresh_catalog()
+crawl_and(cwa.read_again)
+check(len(crawled) == 2 and not cwa.catalog_due(), f"saved while reading: read again with the new login ({len(crawled)})")
+main.settings.update(cwa_username="someone")
+r = save(cwa_url=first, cwa_username="reader", cwa_password="secret")
+check("notice=Connected" in r.headers.get("location", "") and not cwa.by_uuid, "another account: the old one's catalog is dropped")
 cwa.refresh_catalog()
 
 # Covers forgotten while one is sent.
@@ -410,6 +426,11 @@ async def reload_fails() -> list:
 sample_data.write(DATA, books=[(A, "T", "Au")], readings=[(A, 1, NOON, 60)])
 got = asyncio.run(reload_fails())
 check(got == [(1, True), (2, True), (3, False), (3, False)], f"a failed load is tried again (got {got})")
+
+# "N/A": what KOReader's statistics have for a book without a title or authors.
+sample_data.write(DATA, books=[(A, "N/A", "N/A"), (B, "T", "N/A")], readings=[(A, 1, NOON, 60), (B, 1, NOON, 60)])
+main.library.reload()
+check("N/A" not in c.get("/authors").text and "N/A" not in c.get("/books").text, "N/A isn't an author or a title")
 
 # Times no clock should give: far in the future, and none a date can say.
 sample_data.write(DATA, books=[(A, "T", "Au")], readings=[(A, 1, NOON, 60), (A, 2, 253402250000, 60)],

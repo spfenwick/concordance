@@ -638,10 +638,11 @@ class Library:
             return e
 
         def name(md5: str, title, authors):
+            # "N/A" is what KOReader's statistics have for a book without one.
             e = edition(md5)
-            if title and not e.title:
+            if title and title != "N/A" and not e.title:
                 e.title = title
-            if authors and not e.authors:
+            if authors and authors != "N/A" and not e.authors:
                 e.authors = authors
 
         # Titles, best source first: statistics (the newest row per MD5), then
@@ -743,15 +744,15 @@ class Library:
         for md5, grp in state.execute("SELECT md5, grp FROM id_groups"):
             group_of[md5] = grp
         in_group = set(group_of)
-        recorded = {md5 for (md5,) in state.execute("SELECT DISTINCT md5 FROM id_facts")}
+        # As the plugin has it: a file with only withdrawn links has no record.
+        recorded = set(file_uuids)
         # Files a device read on its disk: a "file" fact. Neither a "sidecar"
         # fact (a sidecar's MD5 whose file was replaced by another) nor a
         # "link" (another plugin matching a file to a catalog book, often by
         # title) says the text with that MD5 is still there.
         on_disk = {md5 for (md5,) in state.execute(
             "SELECT DISTINCT md5 FROM id_facts WHERE src = 'file'")}
-        # As the plugin has it: a file with only withdrawn links has no record.
-        by_title = title_groups(group_of, set(file_uuids), list(stats.execute(
+        by_title = title_groups(group_of, recorded, list(stats.execute(
             "SELECT DISTINCT md5, title, authors FROM book WHERE md5 IS NOT NULL")))
         for md5 in by_title:
             if md5 in editions:

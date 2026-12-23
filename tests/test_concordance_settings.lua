@@ -1014,6 +1014,13 @@ responses = {
 local listed = db:list("fonts")
 check(listed and listed["a.ttf"] and listed["a.ttf"].fp == "h1" and listed["sub/b.ttf"].size == 4,
     "Dropbox listing, any case, two pages")
+do -- a folder typed with other capitals than Dropbox has, outside ASCII
+    local other = Remote.new({ type = "dropbox", password = "refresh", address = "key:secret" }, "/" .. "\195\137dition/Files")
+    responses = { { 200, body = [[{"access_token": "tok", "expires_in": 14400}]] },
+        { 200, body = [[{"entries": [{".tag": "file", "path_display": "/]] .. "\195\169" .. [[dition/files/fonts/a.ttf", "size": 3, "content_hash": "h1"}], "has_more": false}]] } }
+    local got_e = other:list("fonts")
+    check(got_e and got_e["a.ttf"] and got_e["a.ttf"].fp == "h1", "Dropbox listing, É typed where the folder has é")
+end
 responses = { { 409, body = [[{"error_summary": "path_lookup/not_found/"}]] } }
 check(db:delete("x") == true, "Dropbox delete of a missing file")
 
@@ -1059,6 +1066,36 @@ check(requests[1] and requests[1].url == "https://dav.example/remote.php/dav/KOR
     and requests[2] and requests[2].url:sub(-5) == "/sub/", "WebDAV folder URLs end with a slash")
 check(listed and listed["sub/b & c.ttf"] and listed["sub/b & c.ttf"].fp == "3:Tue",
     "WebDAV names with XML entities; an empty ETag isn't an ID")
+-- A server that indents its answer, gives empty properties and ones it doesn't have.
+responses = { { 207, body = [[<?xml version="1.0"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>
+      https://dav.example/remote.php/dav/KOReader/Settings/fonts/
+    </D:href>
+    <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>
+      https://dav.example/remote.php/dav/KOReader/Settings/fonts/d.ttf
+    </D:href>
+    <D:propstat>
+      <D:prop><D:resourcetype/><D:getetag/><D:getcontentlength> 9 </D:getcontentlength><D:getlastmodified>
+        Wed
+      </D:getlastmodified></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response><D:href>/remote.php/dav/KOReader/Settings/fonts/e.ttf</D:href>
+    <D:propstat><D:prop><D:getetag>none</D:getetag></D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>
+    <D:propstat><D:prop><D:getcontentlength>4</D:getcontentlength><D:getlastmodified>Thu</D:getlastmodified></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>]] } }
+listed = dav:list("fonts")
+check(listed and listed["d.ttf"] and listed["d.ttf"].size == 9 and listed["d.ttf"].fp == "9:Wed",
+    "WebDAV listing, indented: " .. tostring(listed and listed["d.ttf"] and listed["d.ttf"].fp))
+check(listed and listed["e.ttf"] and listed["e.ttf"].fp == "4:Thu", "a property the server doesn't have isn't used")
 requests = {}
 responses = { { 400, body = "<html><body><h1>Bad Request</h1><p>Invalid Depth header</p></body></html>" } }
 listed, err = dav:list("fonts")

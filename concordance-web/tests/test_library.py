@@ -200,6 +200,7 @@ with tempfile.TemporaryDirectory() as folder:
     e = next(e for e in book.editions if e.md5 == B)
     check(e.sources == set() and e.reported_by == set(), f"a withdrawn link isn't shown (got {e.sources}, {e.reported_by})")
     check(book is lib.by_md5[A], "and its file joins by title again")
+    check(not e.superseded, "nor does it make the file one that was replaced")
     sample_data.write(folder, books=pair, readings=both, recorded=[A], links=[(B, "link", U, 0), (B, "unlink", U, 0), (B, "link", U, 1)])
     lib.reload()
     check(lib.by_md5[B].editions[0].sources == {"link"} and lib.by_md5[B] is not lib.by_md5[A], "one made again counts")

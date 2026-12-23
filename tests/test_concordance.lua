@@ -2317,6 +2317,23 @@ do
     end)
     check(r.uploaded and r.uploaded.name == Codec.segmentName(31), "a number taken: its packs looked up again ("
         .. tostring(r.uploaded and r.uploaded.name) .. ")")
+    -- Its meta.json is damaged: numbered from what's in the folder.
+    for _, bad in ipairs({ "", '{"packed":{"sta', "[" }) do
+        for _, full in ipairs({ false, true }) do
+            local what = " (" .. bad .. ", " .. tostring(full) .. ")"
+            r, u = upload({ full_list = full }, function(sv) sv.files["devices/dev1/meta.json"] = bad end)
+            check(r.uploaded and r.uploaded.name == n23, "meta.json damaged: above what the folder holds" .. what)
+            local got = Codec.decode(u.files["devices/dev1/meta.json"])
+            check(r.meta_written and type(got) == "table" and type(got.packed) == "table" and (got.packed.stats or 0) >= 22,
+                "and written again, with a number that's safe" .. what)
+        end
+    end
+    r, u = upload(nil, function(sv)
+        sv.files["devices/dev1/meta.json"] = "{"
+        fail(sv, "list", "devices/dev1")
+    end)
+    check(not r.uploaded and r.upload_error and not r.meta_written and u.files["devices/dev1/meta.json"] == "{",
+        "damaged, and the folder can't be listed: nothing uploaded or written")
     S.rmrf(tmp)
     Pack.MIN = PACK_MIN
 end

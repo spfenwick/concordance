@@ -256,7 +256,8 @@ class CWA:
         self.books = 0
         self.last_error = ""
         self.crawling = False
-        self.generation = 0                 # counts forget()s: what was read before one isn't kept
+        # Counts forget()s and read_again()s: what was read before one isn't kept.
+        self.generation = 0
         self._load_catalog()
 
     # Settings ------------------------------------------------------------------------
@@ -501,6 +502,13 @@ class CWA:
             if self.dir.exists():
                 for f in self.dir.iterdir():
                     f.unlink(missing_ok=True)
+
+    def read_again(self) -> None:
+        """Has the catalog read again, with the login as it is now. What's there
+        is shown meanwhile."""
+        with self.lock:
+            self.generation += 1  # a crawl under way has the old login
+            self.read_at = None
 
     # Covers --------------------------------------------------------------------------
 

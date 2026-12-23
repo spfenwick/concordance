@@ -596,6 +596,7 @@ function Plugin.annSync()
     if ann_sync then return ann_sync end
     ann_sync = AnnSync.new{
         store = Plugin.annStore(),
+        enabled = Plugin.syncHighlights,
         getDeviceId = Plugin.deviceId,
         now = os.time,
         logger = logger,
@@ -626,6 +627,7 @@ function Plugin.bookSync()
     if book_sync then return book_sync end
     book_sync = BookSync.new{
         store = Plugin.bookStore(),
+        enabled = Plugin.syncBooks,
         getDeviceId = Plugin.deviceId,
         now = os.time,
         logger = logger,
@@ -671,6 +673,7 @@ function Plugin.collSync()
     if coll_sync then return coll_sync end
     coll_sync = CollSync.new{
         store = Plugin.bookStore(),
+        enabled = Plugin.syncBooks,
         getDeviceId = Plugin.deviceId,
         now = os.time,
         logger = logger,
@@ -757,6 +760,7 @@ function Plugin.histSync()
     if hist_sync then return hist_sync end
     hist_sync = HistSync.new{
         store = Plugin.bookStore(),
+        enabled = Plugin.syncBooks,
         finder = Plugin.collSync(),
         getDeviceId = Plugin.deviceId,
         now = os.time,
@@ -993,8 +997,7 @@ function Plugin.engine()
             if changed then
                 logger.info("Concordance: server or folder changed, syncing everything with", location)
             end
-            local stats_settings = G_reader_settings:readSetting("statistics")
-            if opts.stats ~= false and stats_settings and stats_settings.is_enabled == false then
+            if opts.stats ~= false and Plugin.statsPluginOff() then
                 if opts.ann == false then return false, "reading statistics are disabled" end
                 opts.stats = false -- highlights and bookmarks only
             end

@@ -487,7 +487,9 @@ segments (`sync/pack.lua`, step 5 of `sync/netjob.lua`):
   from an old backup, the highest pack its `meta.json` gives: `"packed"`,
   per stream). It reads that before any upload, one small request, as it
   can't tell that its own record is behind. If there's none (a 404), it's a
-  new device; if it can't be read, nothing is uploaded in that sync. Free
+  new device; if it can't be read, nothing is uploaded in that sync; if
+  it's damaged, the highest number in the folder is used instead, and the
+  file written again with it. Free
   numbers below that are gaps, not to be filled. A
   device about to upload with no record of its own segments lists its
   folder first. Readers asking for the next number by name carry on once

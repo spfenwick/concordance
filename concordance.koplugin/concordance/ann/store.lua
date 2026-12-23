@@ -389,6 +389,9 @@ function AnnStore:observe(opts)
             -- The keys as they are with the new records.
             view, alias = Keys.view(merged, kind, AnnStore.wins)
             snap, copies = Keys.assign(entries, view, alias, snap, true, kind)
+            -- The book's other versions here get them too.
+            local peer_pending = prep(conn, "UPDATE ann_books SET pending = 1 WHERE md5 = ? AND kind = ? AND observed = 1;")
+            for _, peer in ipairs(peersOf(conn, md5)) do peer_pending:reset():bind(peer, kind):step() end
         end
         writeLocal(conn, md5, kind, snap)
         local up = conn:prepare([[UPDATE ann_books SET observed = 1, pending = ?,

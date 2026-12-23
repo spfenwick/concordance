@@ -102,7 +102,7 @@ def form_token(cookie: str) -> str:
 def render(request: Request, name: str, **ctx) -> Response:
     cookie = request.cookies.get(FORM_COOKIE) or secrets.token_urlsafe(24)
     response = templates.TemplateResponse(request, name, {"form_token": form_token(cookie), **ctx})
-    if FORM_COOKIE not in request.cookies:
+    if not request.cookies.get(FORM_COOKIE):  # none, or an empty one
         response.set_cookie(FORM_COOKIE, cookie, httponly=True, samesite="lax", secure=request.url.scheme == "https")
     return response
 
@@ -752,10 +752,10 @@ async def settings_save(request: Request):
         if unsent:
             error += " This is another server than before, so enter the password for it too."
         return await settings_page(request, error, {"cwa_url": url, "cwa_username": user})
-    changed_server = url != settings.get("cwa_url")
+    # Another account may see other books.
+    changed_account = (url, user) != (settings.get("cwa_url"), settings.get("cwa_username"))
     settings.update(cwa_url=url, cwa_username=user, cwa_password=password)
-    if changed_server:
-        await asyncio.to_thread(cwa.forget)
+    await asyncio.to_thread(cwa.forget if changed_account else cwa.read_again)
     catalog_wake.set()
     return RedirectResponse("/settings?notice=" + quote(message + " Reading the catalog for covers…"), 303)
 

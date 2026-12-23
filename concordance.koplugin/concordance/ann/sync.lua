@@ -29,7 +29,7 @@ AnnSync.SCAN_CHUNK = 20
 -- ui_manager (UIManager), and optionally readerUI() (the open
 -- ReaderUI or nil), event (ui/event), docsettings, readhistory, lfs,
 -- confirm(opts) (shows the held-deletion question), saveScanned(time),
--- incognito() (ZenOS's incognito mode is on: the open book isn't read or
+-- enabled() (see _enabled), incognito() (ZenOS's incognito mode is on: the open book isn't read or
 -- written, nor closed books written)
 function AnnSync.new(deps)
     local self = setmetatable({ deps = deps }, AnnSync)
@@ -37,6 +37,12 @@ function AnnSync.new(deps)
     return self
 end
 
+--- Whether this kind is on in "What to sync" (deps.enabled; on without it).
+-- While it's off, changes made here are still recorded, and sent once it's
+-- on again, but nothing is applied and nothing is asked.
+function AnnSync:_enabled()
+    return self.deps.enabled == nil or self.deps.enabled() == true
+end
 function AnnSync:_readerUI()
     if self.deps.readerUI then return self.deps.readerUI() end
     local ok, ReaderUI = pcall(require, "apps/reader/readerui")
@@ -114,6 +120,7 @@ end
 function AnnSync:apply(ui, force)
     local book, why = self:bookOf(ui)
     if not book then return nil, why end
+    if not self:_enabled() then return nil, "off" end
     if not force and self:_busy(ui) then return nil, "busy" end
     local store = self.deps.store
     local list = ui.annotation.annotations
@@ -333,7 +340,7 @@ end
 function AnnSync:writeAll(done)
     -- ZenOS's incognito mode drops sidecar writes: wait until it's off
     -- (the changes stay to do; the next sync writes them).
-    if self:_incognito() then return false end
+    if self:_incognito() or not self:_enabled() then return false end
     if self.writing then return false end
     local list = self:_start("writing", function() return self.deps.store:toWrite() end,
         "ann:write-start", "Writing highlights into books that aren't open couldn't start")
@@ -351,7 +358,7 @@ function AnnSync:writeAll(done)
             end
             local ok, n, h = pcall(function()
                 -- Left to do: opening the book applies it, else the next sync.
-                if w.path == self:_openFile() or self:_incognito() then return 0, 0 end
+                if w.path == self:_openFile() or self:_incognito() or not self:_enabled() then return 0, 0 end
                 return self:writeClosed(w.path, w.md5, w.kind)
             end)
             if ok then
@@ -410,7 +417,7 @@ end
 --- Asks about each book with held deletions in turn. "Ask later" leaves the
 -- rest for the next close or sync.
 function AnnSync:askHeld()
-    if self.asking then return end
+    if self.asking or not self:_enabled() then return end
     local held = self.deps.store:held()
     if #held == 0 then return end
     local i = 0

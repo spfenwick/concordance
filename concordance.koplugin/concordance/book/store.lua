@@ -382,6 +382,8 @@ function BookStore:_observeIn(conn, opts)
         loc[prop] = s.hash
     end
     res.write = updateWrite(conn, md5, eff, loc)
+    -- The book's other versions here get the change too.
+    if res.changed > 0 and #groupOf(conn, md5) > 1 then updateWriteGroups(conn, { [md5] = true }) end
     return res
 end
 

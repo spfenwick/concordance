@@ -819,6 +819,35 @@ do -- a book opened while closed books are written or scanned
     B.sync.deps.confirm, B.store.held = confirm, held
 end
 
+do -- off in "What to sync": changes are recorded, but nothing's applied or asked
+    local A, B = newDev("A"), newDev("B")
+    A:open(M1, "rolling")
+    for i = 1, 7 do A:highlight(1, i, 0, 5); tick() end
+    A:close()
+    local seg = A:export()
+    B:open(M1, "rolling"); B:close()
+    B:import(seg, A.id)
+    local on = false
+    B.sync.deps.enabled = function() return on end
+    B:open(M1, "rolling")
+    check(#B.ui.annotation.annotations == 0, "off: what came in isn't applied on opening")
+    B:highlight(2, 1, 0, 5)
+    B:close()
+    check(B:outbox() == 1, "off: a highlight made here is recorded, to send later")
+    check(B.sync:writeAll() == false, "off: nor written into closed books")
+    on = true
+    B:open(M1, "rolling")
+    check(#B.ui.annotation.annotations == 8, "on again: applied (" .. #B.ui.annotation.annotations .. ")")
+    on = false
+    B.ui.annotation.annotations = {}
+    check(B:close() == 8, "off: many gone at once are still held")
+    B.sync:askHeld()
+    check(#B.asked == 0, "off: but not asked about")
+    on = true
+    B.sync:askHeld()
+    check(#B.asked == 1, "on again: asked")
+end
+
 do -- status counts and requeue
     local A = newDev("A")
     A:open(M1, "rolling"); A:highlight(1, 1, 0, 2); tick(); A:highlight(2, 1, 0, 2); tick(); A:close()
@@ -902,6 +931,24 @@ do -- versions with the same body share annotations; others don't
         F:open(Q, "rolling")
         check(#F.ui.annotation.annotations == 0, "and they don't come back")
         F:close()
+    end
+
+    -- Both versions on one device: a change in one is still to be written
+    -- into the other, closed one.
+    do
+        local P, Q = string.rep("e", 32), string.rep("f", 32)
+        local G = newDev("G")
+        join(G, { P, Q })
+        G:open(Q, "rolling"); G:close()
+        G:open(P, "rolling"); G:close()
+        check(not G.store:isPending(Q, "rolling"), "nothing changed: nothing to write")
+        G:open(P, "rolling"); G:highlight(1, 1, 0, 5); tick(); G:close()
+        check(G.store:isPending(Q, "rolling") and not G.store:isPending(P, "rolling"),
+            "highlighted in one version: to be written into the other")
+        G:open(Q, "rolling")
+        check(#G.ui.annotation.annotations == 1 and not G.store:isPending(Q, "rolling"), "which gets it")
+        G:close()
+        check(not G.store:isPending(P, "rolling"), "and the first has nothing to do")
     end
 
     -- A device that read both before the link: once linked, each gets the other's.

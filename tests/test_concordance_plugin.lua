@@ -979,6 +979,63 @@ do
         .. " book records, " .. tostring(st.last_error))
 end
 
+-- One kind off in "What to sync", for the parts that aren't a sync's own.
+do
+    local s = P.settings()
+    local saved_ann, saved_books, saved_stats = s.auto_annotations, s.sync_books, settings_data.plugins_disabled
+    s.auto_annotations, s.sync_books = false, true
+    local a, b = P.annSync(), P.bookSync()
+    check(not a:_enabled() and b:_enabled() and P.collSync():_enabled() and P.histSync():_enabled(),
+        "highlights off: only they aren't applied")
+    local real_store = P.annStore().held
+    P.annStore().held = function() return { { md5 = MD5, kind = "rolling", count = 6, total = 6 } } end
+    check(not item("Removed highlights waiting"), "highlights off: no item for removed ones")
+    s.auto_annotations, s.sync_books = nil, false
+    check(item("Removed highlights waiting"), "on: there is")
+    P.annStore().held = nil
+    check(P.annStore().held == real_store, "(the real one again)")
+    check(a:_enabled() and not b:_enabled() and not P.collSync():_enabled() and not P.histSync():_enabled(),
+        "book data off: nor collections and the history")
+    local n, why = P.histSync():apply(true)
+    check(n == nil and why == "off", "history not applied")
+
+    -- Only what's on is read before a sync.
+    local scans, colls = 0, 0
+    local needs, scan, refresh = P.annotationsNeedScan, a.scan, P.collSync().refresh
+    P.annotationsNeedScan = function() return true end
+    a.scan = function() scans = scans + 1; return false end
+    P.collSync().refresh = function(self, done) colls = colls + 1; return refresh(self, done) end
+    plugin:onConcordanceAnnotations(); loop:run(60)
+    check(scans == 1 and colls == 0, "book data off: collections not looked at (" .. scans .. ", " .. colls .. ")")
+    check(not P.deviceState().status.last_error, "and it syncs: " .. tostring(P.deviceState().status.last_error))
+    s.auto_annotations, s.sync_books = false, true
+    plugin:onConcordanceAnnotations(); loop:run(60)
+    check(scans == 1 and colls == 1, "highlights off: the history not read for them (" .. scans .. ", " .. colls .. ")")
+    P.annotationsNeedScan, a.scan, P.collSync().refresh = needs, nil, nil
+    s.auto_annotations, s.sync_books = saved_ann, saved_books
+
+    -- KOReader's Reading statistics plugin turned off.
+    settings_data.plugins_disabled = { statistics = true }
+    local ok, reason = P.engine().deps.canRun("manual", { stats = true, ann = false })
+    check(ok == false and tostring(reason):find("statistics are disabled", 1, true), "statistics plugin off: not synced (" .. tostring(reason) .. ")")
+    local opts = { stats = true, ann = true }
+    check(P.engine().deps.canRun("manual", opts) == true and opts.stats == false, "highlights still are")
+    settings_data.plugins_disabled = saved_stats
+
+    -- Wi-Fi drops while the books are read, and isn't turned on again.
+    local nm = package.loaded["ui/network/manager"]
+    local run_when = nm.runWhenConnected
+    local asked = 0
+    nm.runWhenConnected = function() asked = asked + 1 end
+    local real_refresh = b.refresh
+    b.refresh = function(self, done) connected = false; return real_refresh(self, done) end
+    plugin:onConcordanceAnnotations()
+    local message = shown[#shown]
+    loop:run(10)
+    check(message.text:find("^Syncing") and asked == 1 and closed[message], "Wi-Fi dropped: \"Syncing…\" doesn't stay")
+    b.refresh, nm.runWhenConnected, connected = nil, run_when, true
+end
+
 server.stop()
 -- Reset device ID
 item("More", "Troubleshooting", "Reset device ID").callback()
