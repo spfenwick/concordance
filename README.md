@@ -8,11 +8,6 @@ through your own Dropbox or WebDAV server, plus **Concordance web**, a web
 app that shows what Concordance keeps on the server: books, highlights,
 reading statistics.
 
-| | Docs |
-| --- | --- |
-| **Concordance** (`concordance.koplugin`) | [Plugin guide](docs/PLUGIN.md) |
-| **Concordance web** (`concordance-web/`) | [README](concordance-web/README.md) |
-
 See the [user guide](docs/USER_GUIDE.md), which also covers using Concordance
 with [Athenæum](https://github.com/spfenwick/athenaeum).
 
