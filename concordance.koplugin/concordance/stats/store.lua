@@ -686,11 +686,12 @@ end
 
 --- Empties the rows made for other devices' readings of a book's versions
 -- into the row its readings go to (see above). Adds the ids it changed to
--- `affected`; returns the number of rows removed. keep_md5: the open
--- book's MD5 (its rows stay).
+-- `affected`; returns the number of rows removed, and where they went
+-- ({ [id removed] = { id, md5 } of the row }). keep_md5: the open book's
+-- MD5 (its rows stay).
 function Store.joinVersionsIn(stats, state, affected, keep_md5)
     local groups = loadGroups(stats, state)
-    local done, removed = {}, 0
+    local done, removed, moved = {}, 0, {}
     local up = state:prepare(UPSERT_EXPORTED)
     local del_book = stats:prepare("DELETE FROM book WHERE id = ?;")
     local del_foreign = state:prepare("DELETE FROM foreign_books WHERE id_book = ?;")
@@ -708,13 +709,44 @@ function Store.joinVersionsIn(stats, state, affected, keep_md5)
                     del_book:reset():bind(r.id):step()
                     del_foreign:reset():bind(r.id):step()
                     affected[target.id] = true
+                    moved[r.id] = target
                     removed = removed + 1
                 end
             end
         end
     end
     for _, st in ipairs({ up, del_book, del_foreign }) do st:close() end
-    return removed
+    return removed, moved
+end
+
+--- Follows rows joined into others (moved: see joinVersionsIn) in the book
+-- rows of a segment being merged in parts (see mergeSegment), so its next
+-- part carries on with the rows their readings went to. Finding the rows
+-- again instead would make the row of a book joined by title anew, to be
+-- joined again after every part.
+local function followMoved(books, moved)
+    for md5, b in pairs(books) do
+        local ids, seen, any = {}, {}, false
+        for _, id in ipairs(b.ids) do
+            local to = moved[id]
+            if to then
+                any = true
+                b.md5s = b.md5s or {}
+                b.md5s[id], b.md5s[to.id] = nil, to.md5
+                id = to.id
+            end
+            if not seen[id] then
+                seen[id] = true
+                ids[#ids + 1] = id
+            end
+        end
+        if any then b.ids = ids end
+        local to = moved[b.target]
+        if to then
+            b.target = to.id
+            b.target_md5 = to.md5 ~= md5 and to.md5 or nil
+        end
+    end
 end
 
 --- Recomputes book.total_read_pages/total_read_time the way insertDB() does.
@@ -932,7 +964,7 @@ local function mergeSegment(stats, state, path, opts)
     end
 
     -- Carrying on: the book rows found before, if they're all still
-    -- there (and versions weren't joined since: see importSegments);
+    -- there (rows joined since are followed: see importSegments);
     -- otherwise found again from the book records read before.
     if cursor and cursor.map then
         local ids, n = {}, 0
@@ -1160,7 +1192,7 @@ function Store:importSegments(nextItem, now, opts)
         -- a quarter of a second, per segment, as it was).
         if join and next(changed) then
             local joined = {}
-            Store.joinVersionsIn(stats, state, joined, merge_opts.keep_md5)
+            local _, moved = Store.joinVersionsIn(stats, state, joined, merge_opts.keep_md5)
             if next(joined) then
                 Store.consolidate(stats, joined)
                 Store.recomputeTotals(stats, joined)
@@ -1168,9 +1200,11 @@ function Store:importSegments(nextItem, now, opts)
                 -- still being imported when it's done.
                 local into = last_ok or partial
                 for id in pairs(joined) do into.affected[id] = true end
-                -- Rows joined: the one still being imported finds its
-                -- book rows again when it carries on.
-                if partial and merge_opts.cursor then merge_opts.cursor.map = nil end
+                -- Rows joined: the one still being imported carries on
+                -- with the rows they went to.
+                if partial and merge_opts.cursor and merge_opts.cursor.map then
+                    followMoved(merge_opts.cursor.map, moved)
+                end
             end
         end
         if was_clean and imported > 0 then

@@ -345,4 +345,50 @@ do
     end
 end
 
+-- A segment merged in parts, with a book joined by title -------------------------------------
+
+do
+    -- The file without a record has no row here, so its readings make one,
+    -- joined into the book's row after the part: the next parts go on in
+    -- that row, and don't make (and join) it again each time.
+    local A = device("PartsA")
+    local many = {}
+    for i = 1, 500 do many[i] = { i % 300 + 1, 10000 + i * 60, 30 } end
+    A:readBook(Z, many)
+    local path = export(A)
+    local function target(name)
+        local d = device(name)
+        d:readBook(Y, { { 1, 1000, 30 }, { 2, 10060, 90 } }) -- the second is in the segment too, shorter
+        export(d)
+        d:join{ Y }
+        return d
+    end
+    local whole, B = target("PartsWhole"), target("PartsB")
+    import(whole, path)
+    local c = B:open()
+    c:exec("CREATE TABLE made (md5 TEXT);")
+    -- prepare: exec would split it at the semicolon inside.
+    local trigger = c:prepare("CREATE TRIGGER made_row AFTER INSERT ON book BEGIN INSERT INTO made VALUES (new.md5); END;")
+    trigger:step()
+    trigger:close()
+    c:close()
+    local cursor, cache, parts, last = {}, {}, 0, nil
+    repeat
+        local given = false
+        last = assert(B.store:importSegments(function()
+            if given then return nil end
+            given = true
+            return { path = path, device = "other", name = "parts", size = 1, cursor = cursor }
+        end, 1, { stop = function() return true end, cache = cache }))[1]
+        parts = parts + 1
+        check(rows(B, Z) == 0 and rows(B, Y) == 1, "part " .. parts .. ": in the book's row")
+    until not last.partial or parts > 100
+    check(last.summary and last.summary.events == 500 and parts > 3, "merged in parts: " .. parts)
+    check(B:count("SELECT count(*) FROM made") == 1,
+        "its row is made once, not in every part: " .. tostring(B:count("SELECT count(*) FROM made")))
+    check(events(B, Y) == events(whole, Y) and B:dump() == whole:dump(), "the same as merged whole")
+    totalsOk(B, "joined by title, in parts")
+    sendsNothing(B, "joined by title, in parts")
+end
+
 S.finish("concordance version statistics tests")
