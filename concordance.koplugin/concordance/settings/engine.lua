@@ -447,7 +447,7 @@ function Engine.starterList(paths)
     local L = lfs()
     local lines = {
         "# What Concordance's settings sync keeps the same on your devices.",
-        "# One pattern per line, from KOReader's folder: see Concordance's SETTINGS.md.",
+        "# One pattern per line, from KOReader's folder: see Concordance's user guide.",
         "/settings/gestures.lua",
         "/styletweaks/**",
     }

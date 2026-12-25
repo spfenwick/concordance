@@ -1075,7 +1075,7 @@ function Concordance:menuItems()
         local start
         start = {
             text = _("Start a list of what to sync…"),
-            help_text = _([[settings/concordance/sync.txt lists what settings sync keeps the same. This device has none yet: start one with KOReader's gestures and style tweaks, and ZenOS's and Athenæum's settings if they're here. Edit it later to add more (see Concordance's SETTINGS.md).
+            help_text = _([[settings/concordance/sync.txt lists what settings sync keeps the same. This device has none yet: start one with KOReader's gestures and style tweaks, and ZenOS's and Athenæum's settings if they're here. Edit it later to add more (see Concordance's user guide).
 
 If your other devices already sync settings, use Sync now instead: it fetches their list.]]),
             keep_menu_open = true,
